@@ -13,6 +13,7 @@ import (
 	firmwaretool "github.com/Watchdog0x/jabridge/internal/firmware"
 	"github.com/Watchdog0x/jabridge/internal/headsetvolume"
 	"github.com/Watchdog0x/jabridge/internal/modelcatalog"
+	"github.com/Watchdog0x/jabridge/internal/propdefs"
 )
 
 var deviceDiagnosticMu sync.Mutex
@@ -270,6 +271,25 @@ func diagnoseSettings(device *jabra_DeviceInfo, capabilities *modelcatalog.Capab
 				return "text read; value omitted for privacy", err
 			})
 			annotateSettingQuery(checks, definition.Key, device, definition.Destination, definition.Class, definition.Op)
+		}
+	}
+	// Catalog properties without a hand-written row, read through Jabra's
+	// property definitions. Read-only; the read proves the definition answers,
+	// not that any write works.
+	for _, candidate := range definitionCandidates(device, scope, capabilities) {
+		run(candidate.key, 0, []string{candidate.name}, false, func() (string, error) {
+			value, err := propdefs.Read(propdefs.QuerierFunc(definitionDeviceQuery(device)), candidate.property)
+			if err != nil {
+				return "", err
+			}
+			row, ok := definitionSettingRow(device, scope, candidate.key, candidate.property, candidate.catalog, capabilities, value)
+			if !ok {
+				return "", errors.New("value kind is not presented")
+			}
+			return row.valueName() + "; read through published property definition", nil
+		})
+		if first, ok := propdefs.FirstQuery(candidate.property); ok {
+			annotateSettingQuery(checks, candidate.key, device, 0, first.Class, first.Op)
 		}
 	}
 	checks = append(checks, catalogCoverageChecks(capabilities, covered)...)
