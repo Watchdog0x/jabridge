@@ -1,0 +1,105 @@
+package propdefs
+
+import (
+	"errors"
+	"strings"
+	"testing"
+)
+
+func TestEmbeddedDefinitionsArePinned(t *testing.T) {
+	if got := Checksum(); got != SHA256 {
+		t.Fatalf("properties.json SHA-256 = %s, want %s; update Version, SHA256 and THIRD_PARTY_NOTICES.md together", got, SHA256)
+	}
+	if got := len(Names()); got != 435 {
+		t.Fatalf("definitions = %d, want 435", got)
+	}
+	if _, ok := Lookup("ancAmbienceMode"); !ok {
+		t.Fatal("ancAmbienceMode missing")
+	}
+	if _, ok := Lookup("noSuchProperty"); ok {
+		t.Fatal("unknown name resolved")
+	}
+}
+
+func TestEligibleNeverTouchesSideEffectClasses(t *testing.T) {
+	denied := map[[2]int]bool{{0x0d, 0x11}: true, {0x0d, 0x12}: true, {0x0d, 0x13}: true, {0x0d, 0x20}: true, {0x0d, 0x30}: true}
+	eligible, kinds := 0, map[Kind]int{}
+	for _, name := range Names() {
+		p, _ := Lookup(name)
+		if err := Eligible(p); err != nil {
+			if !errors.Is(err, ErrUnsupported) {
+				t.Fatalf("%s: %v is not ErrUnsupported", name, err)
+			}
+			continue
+		}
+		eligible++
+		kinds[p.Kind()]++
+		for _, op := range p.Read {
+			if op.Kind != "gnpRead" {
+				continue
+			}
+			r := op.GNPRead
+			if r.Address != nil {
+				t.Fatalf("%s: eligible with an address override", name)
+			}
+			switch r.Command {
+			case 0x03, 0x07, 0x0f:
+				t.Fatalf("%s: eligible read on file or firmware class 0x%02x", name, r.Command)
+			}
+			if denied[[2]int{r.Command, r.Subcommand}] {
+				t.Fatalf("%s: eligible read on denied command 0x%02x/0x%02x", name, r.Command, r.Subcommand)
+			}
+		}
+	}
+	t.Logf("eligible %d of %d: bool %d, enum %d, integer %d, other %d", eligible, len(Names()), kinds[KindBool], kinds[KindEnum], kinds[KindInteger], kinds[KindOther])
+	if eligible < 200 {
+		t.Fatalf("only %d eligible definitions", eligible)
+	}
+}
+
+func TestEligibleKnownProperties(t *testing.T) {
+	for _, name := range []string{"ancAmbienceMode", "sidetoneLevelDsp", "radioPower", "automaticAudioDetection", "softphoneIntegrationEnabled", "currentLanguage", "inactivityDelay", "boomArmRotateInCallAction", "powerSaveEnabled", "hidDevice", "voicePrompts", "batteryLevel"} {
+		p, ok := Lookup(name)
+		if !ok {
+			t.Fatalf("%s missing", name)
+		}
+		if err := Eligible(p); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	for name, want := range map[string]string{
+		"getRebootPermission":          "class 0x0d/0x11",
+		"controllerName":               "address override",
+		"nextFileBlock":                "class 0x03",
+		"firmwareUpdateVersion":        "class 0x0f",
+		"factoryDefault":               "no read operations",
+		"lifetimeTelemetryReadContext": "class 0x03",
+	} {
+		p, ok := Lookup(name)
+		if !ok {
+			t.Fatalf("%s missing", name)
+		}
+		err := Eligible(p)
+		if !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), want) {
+			t.Fatalf("%s: got %v, want %s", name, err, want)
+		}
+	}
+}
+
+func TestKindsAndSensitiveNames(t *testing.T) {
+	for name, want := range map[string]Kind{"ancAmbienceMode": KindEnum, "softphoneIntegrationEnabled": KindBool, "currentLanguage": KindInteger, "skuId": KindOther, "equalizerConfig": KindOther, "ancSoundModeLoop": KindOther} {
+		p, _ := Lookup(name)
+		if got := p.Kind(); got != want {
+			t.Fatalf("%s kind = %v, want %v", name, got, want)
+		}
+	}
+	p, _ := Lookup("radioPower")
+	if got := strings.Join(p.EnumValues(), ","); got != "normal,low,veryLow,ultraLow" {
+		t.Fatalf("radioPower enum = %s", got)
+	}
+	for name, want := range map[string]bool{"serialNumber": true, "bluetoothMacAddress": true, "wlanSsid": true, "ancLevel": false, "radioPower": false} {
+		if Sensitive(name) != want {
+			t.Fatalf("Sensitive(%s) = %v, want %v", name, !want, want)
+		}
+	}
+}

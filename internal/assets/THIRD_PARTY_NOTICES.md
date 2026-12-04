@@ -30,3 +30,16 @@ PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
 LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
 NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+## Jabra property definitions 14.8.0
+
+Jabridge embeds the unmodified `properties.json` from the npm package
+`@gnaudio/jabra-properties-definition` to read device settings that have no
+hand-written definition.
+Source: https://www.npmjs.com/package/@gnaudio/jabra-properties-definition
+
+Copyright GN Audio A/S
+
+Licensed under the Apache License, Version 2.0, the same license as Jabridge.
+The full license text is in Jabridge's LICENSE file and at
+https://www.apache.org/licenses/LICENSE-2.0

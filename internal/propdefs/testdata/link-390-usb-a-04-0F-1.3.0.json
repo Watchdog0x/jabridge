@@ -1,0 +1,139 @@
+{
+  "device": {
+    "firmware": "1.3.0",
+    "pid": "0x2e51",
+    "product": "Jabra Link 390 USB-A",
+    "variant": "04-0F"
+  },
+  "properties": {
+    "automaticAudioDetection": {
+      "exchanges": [
+        {
+          "class": 13,
+          "op": 15,
+          "request": "",
+          "reply": "01"
+        }
+      ],
+      "sdk": "enabled",
+      "jabridge": "enabled"
+    },
+    "bluetoothName": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 86,
+          "request": "",
+          "reply": "4a61627261204c696e6b20333930"
+        }
+      ],
+      "sdk": "Jabra Link 390",
+      "jabridge": "Jabra Link 390"
+    },
+    "firmwareVersion": {
+      "exchanges": [
+        {
+          "class": 2,
+          "op": 3,
+          "request": "",
+          "reply": "05312e332e30"
+        }
+      ],
+      "sdk": "1.3.0",
+      "jabridge": "1.3.0"
+    },
+    "leAudioCallProfile": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 251,
+          "request": "",
+          "reply": "",
+          "error": "GNP NAK: 0xff"
+        }
+      ],
+      "sdkError": "The device does not support CONFIG.FB",
+      "jabridgeError": "leAudioCallProfile step 1 (gnpRead): device query failed: GNP NAK: 0xff"
+    },
+    "radioPower": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 14,
+          "request": "",
+          "reply": "01"
+        }
+      ],
+      "sdk": "normal",
+      "jabridge": "normal"
+    },
+    "ringer": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 19,
+          "request": "00",
+          "reply": "0000"
+        }
+      ],
+      "sdk": false,
+      "jabridge": false
+    },
+    "skuId": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 29,
+          "request": "",
+          "reply": "31343230382d343100"
+        }
+      ],
+      "sdk": "14208-41",
+      "jabridge": "14208-41"
+    },
+    "softphoneIntegrationEnabled": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 76,
+          "request": "",
+          "reply": "01"
+        }
+      ],
+      "sdk": true,
+      "jabridge": true
+    },
+    "variantCode": {
+      "exchanges": null,
+      "sdk": "04-0F",
+      "jabridgeError": "property definition is not supported: variantCode: value converter \"join\""
+    },
+    "variantType": {
+      "exchanges": [
+        {
+          "class": 2,
+          "op": 2,
+          "request": "",
+          "reply": "02040f"
+        }
+      ],
+      "sdk": {
+        "typeGroupValue": 4,
+        "typeIdentifier": 15,
+        "configVariant": 0,
+        "typeGroupName": "dongle"
+      },
+      "jabridge": {
+        "configVariant": 0,
+        "typeGroupName": "dongle",
+        "typeGroupValue": 4,
+        "typeIdentifier": 15
+      }
+    }
+  },
+  "sdk": {
+    "jabra-js": "4.4.6",
+    "jabra-js-properties": "1.2.2",
+    "jabra-properties-definition": "14.8.0"
+  }
+}

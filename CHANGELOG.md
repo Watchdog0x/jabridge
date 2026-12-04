@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+Settings that Jabra's device catalog lists but that have no hand-written row
+in Jabridge now appear in the settings list, read-only, read through Jabra's
+published property definitions (`@gnaudio/jabra-properties-definition`,
+Apache-2.0, embedded). On/off settings show as on/off rows, enumerations as
+choices limited to the catalog's values, and whole numbers as text; free text,
+structured values and anything that identifies the unit are never listed. The
+reads use only the device-info, status and configuration command classes plus
+the dongle computer-audio query; configuration mode, pairing, reset, file and
+firmware commands are never sent. The debug report marks those properties as
+covered and shows the value it read. Checked against the values Jabra's
+official SDK reads on the same hardware: 33 of 33 comparable values on an
+Evolve2 75 (`24db`, firmware 1.11.7) and 8 of 8 on a Link 390 (`2e51`,
+firmware 1.3.0); replay fixtures of those exchanges run in the test suite.
+
 ## 1.7.1 — 2026-11-12
 
 Fix the firmware menu refusing an official shared package for Evolve2 65 Flex
