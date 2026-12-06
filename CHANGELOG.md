@@ -1,52 +1,51 @@
 # Changelog
 
-## Unreleased
+## 1.8.0 (2026-12-06)
 
-Fix Engage 75 and Engage 75 SE DECT base discovery, catalog matching and
-wireless headset reads (#71). Direct USB discovery now probes base address `1`
-before display address `3`, resolves the `01-` headset catalog variant from the
-base's docked or wireless headset (with a single-variant fallback when
-undocked), allows DECT bases as parents for wireless-child (`1149`) reads with
-async-event draining and longer address-`4` timeouts, splits `smart-ringer` so
+Fix Engage 75 and Engage 75 SE DECT base discovery, catalog matching, and
+wireless headset reads (#71). Direct USB discovery now checks base address `1`
+before display address `3`, looks up the `01-` headset catalog variant from the
+docked or wireless headset (with a single variant fallback when undocked),
+allows DECT bases as parents for wireless headset (`1149`) reads with extra
+event skipping and longer address `4` timeouts, splits `smart-ringer` so
 `baseSmartRingerEnabled` routes to base address `1` while `smartRingerEnabled`
-stays on address `3`, and adds a read-only `reverse-stereo` row at address `4`.
-Also clean up follow-ups from #70 so Engage 50 II controller rows do not shadow
-line-0 ring settings, duplicate `AUDIO_BANDWIDTH` labels are disambiguated, and
-nil comparisons and strict numeric parsing are guarded in property definitions.
-These changes have unit and replay tests; physical testing on Engage 75 SE
-hardware is still needed.
+stays on address `3`, and adds a view only `reverse-stereo` row at address `4`.
+Also cleans up small items from #70 so Engage 50 II controller rows do not hide
+line `0` ring settings, duplicate `AUDIO_BANDWIDTH` labels get clear names, and
+property lookups guard nil comparisons and strict numeric parsing. These
+changes have unit and replay tests; physical testing on Engage 75 SE hardware
+is still needed.
 
-Extend read-only DECT component diagnostics in `jabridge debug` and
+Extend safe DECT component checks in `jabridge debug` and
 `jabridge debug --dect-image-info` beyond Engage 75 (`1113`) to all recognized
 Sitel DECT bases, including Engage 65 (`1123`) and Engage 75 SE (`1142`)
-(#62, #68). Fix the Sitel mode-switch polling loop so an idle timeout on an
+(#62, #68). Fix the Sitel mode switch polling loop so an idle timeout on an
 early poll does not close the link or block the rest of the switch window,
-retry the initial handshake query without replaying the mode-switch command,
+retry the first handshake check without resending the mode switch command,
 accept updated headset product IDs at address `10` after flashing, and report
-the exact stage, phase, address and opcode when a switch or transfer fails. The
-Engage 75 update compatibility flow remains disabled in normal release builds.
+the exact stage, phase, address, and opcode if a switch or transfer fails. The
+Engage 75 update preview flow stays turned off in normal release builds.
 
-Add a default-off opt-in fresh-pairing preview for Link 390 USB ID `0b0e:2e56`
-(#59). Starting the daemon with
-`JABRIDGE_ENABLE_LINK390_2E56_SEARCH_CONNECT=I_ACCEPT_UNTESTED_PAIRING` enables
-read-only pairing-list reads and fresh search/connect bound to the original USB
-attachment; disconnect, forget, dongle settings writes and factory reset stay
-off. Normal runs remain unchanged while physical testing on `2e56` hardware is
-pending.
+Add an opt in pairing preview for Link 390 USB ID `0b0e:2e56` (#59), turned off
+by default. Starting the daemon with
+`JABRIDGE_ENABLE_LINK390_2E56_SEARCH_CONNECT=I_ACCEPT_UNTESTED_PAIRING` turns
+on view only pairing list reads and fresh headset search and connect tied to
+the original USB port; disconnect, forget, dongle settings writes, and factory
+reset stay off. Normal runs stay unchanged while physical testing on `2e56`
+hardware is still pending.
 
-Settings that Jabra's device catalog lists but that have no hand-written row
-in Jabridge now appear in the settings list, read-only, read through Jabra's
-published property definitions (`@gnaudio/jabra-properties-definition`,
-Apache-2.0, embedded). On/off settings show as on/off rows, enumerations as
-choices limited to the catalog's values, and whole numbers as text; free text,
-structured values and anything that identifies the unit are never listed. The
-reads use only the device-info, status and configuration command classes plus
-the dongle computer-audio query; configuration mode, pairing, reset, file and
-firmware commands are never sent. The debug report marks those properties as
-covered and shows the value it read. Checked against the values Jabra's
-official SDK reads on the same hardware: 33 of 33 comparable values on an
-Evolve2 75 (`24db`, firmware 1.11.7) and 8 of 8 on a Link 390 (`2e51`,
-firmware 1.3.0); replay fixtures of those exchanges run in the test suite.
+Settings that Jabra's device catalog lists without a custom row in Jabridge now
+appear in the settings list as view only, read through Jabra's published
+property definitions (`@gnaudio/jabra-properties-definition`, Apache 2.0,
+embedded) (#70). Switches show as on or off rows, lists show only the catalog's
+named choices, and whole numbers show as text; free text, structured values,
+and anything that identifies the unit are never listed. Reads only ask the
+device for info, status, and settings values plus the dongle computer audio
+query; setup mode, pairing, reset, file, and firmware commands are never sent.
+The debug report marks these properties as covered and shows the value it read.
+Checked against Jabra's official SDK on real hardware: 33 of 33 matching values
+on an Evolve2 75 (`24db`, firmware `1.11.7`) and 8 of 8 on a Link 390 (`2e51`,
+firmware `1.3.0`), with replay tests in the test suite.
 
 ## 1.7.1 — 2026-11-12
 
