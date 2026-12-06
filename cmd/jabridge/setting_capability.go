@@ -9,6 +9,7 @@ const (
 	settingSourceExactProfile
 	settingSourceDeviceRead
 	settingSourceHardwareReport
+	settingSourceDefinition
 )
 
 // A successful read proves that a control answered, not that every possible
@@ -51,6 +52,7 @@ func (p settingProvenance) info(editable bool) *ipc.SettingSupport {
 		{settingSourceExactProfile, "exact-firmware-profile"},
 		{settingSourceDeviceRead, "device-read"},
 		{settingSourceHardwareReport, "hardware-report"},
+		{settingSourceDefinition, "property-definition"},
 	} {
 		if p.Sources&source.flag != 0 {
 			info.Sources = append(info.Sources, source.name)

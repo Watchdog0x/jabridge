@@ -1,0 +1,510 @@
+{
+  "device": {
+    "firmware": "1.11.7",
+    "pid": "0x24db",
+    "product": "Jabra Evolve2 75",
+    "variant": "01-6D"
+  },
+  "properties": {
+    "ancAmbienceMode": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 190,
+          "request": "01",
+          "reply": "02"
+        }
+      ],
+      "sdk": "hearThrough",
+      "jabridge": "hearThrough"
+    },
+    "ancHearThroughLevel": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 190,
+          "request": "02",
+          "reply": "00"
+        }
+      ],
+      "sdk": 0,
+      "jabridge": 0
+    },
+    "ancHearThroughMixEnabled": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 190,
+          "request": "04",
+          "reply": "01"
+        }
+      ],
+      "sdk": true,
+      "jabridge": true
+    },
+    "ancLevel": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 190,
+          "request": "03",
+          "reply": "00"
+        }
+      ],
+      "sdk": 0,
+      "jabridge": 0
+    },
+    "ancSoundModeLoop": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 191,
+          "request": "",
+          "reply": "020201"
+        }
+      ],
+      "sdk": [
+        "anc",
+        "hearThrough"
+      ],
+      "jabridge": [
+        "anc",
+        "hearThrough"
+      ]
+    },
+    "autoMuteCallAudio": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 143,
+          "request": "00",
+          "reply": "0000"
+        }
+      ],
+      "sdk": false,
+      "jabridge": false
+    },
+    "autoPauseMusicOnHeadEnabled": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 142,
+          "request": "00",
+          "reply": "0001"
+        }
+      ],
+      "sdk": true,
+      "jabridge": true
+    },
+    "autoRejectBgWaitingEnabled": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 60,
+          "request": "",
+          "reply": "00"
+        }
+      ],
+      "sdk": false,
+      "jabridge": false
+    },
+    "bluetoothName": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 86,
+          "request": "",
+          "reply": "4a616272612045766f6c766532203735"
+        }
+      ],
+      "sdk": "Jabra Evolve2 75",
+      "jabridge": "Jabra Evolve2 75"
+    },
+    "boomArmRotateAcceptCall": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 152,
+          "request": "",
+          "reply": "03"
+        }
+      ],
+      "sdk": true,
+      "jabridge": true
+    },
+    "boomArmRotateInCallAction": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 152,
+          "request": "",
+          "reply": "03"
+        }
+      ],
+      "sdk": "mute",
+      "jabridge": "mute"
+    },
+    "busyStatePresence": {
+      "exchanges": [
+        {
+          "class": 18,
+          "op": 8,
+          "request": "",
+          "reply": "00"
+        }
+      ],
+      "sdk": false,
+      "jabridge": false
+    },
+    "buttonSoundsEnabled": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 63,
+          "request": "",
+          "reply": "ff"
+        }
+      ],
+      "sdk": true,
+      "jabridge": true
+    },
+    "callAcceptedSound": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 188,
+          "request": "",
+          "reply": "00"
+        }
+      ],
+      "sdk": "soundEffects",
+      "jabridge": "soundEffects"
+    },
+    "currentLanguage": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 8,
+          "request": "",
+          "reply": "0904"
+        }
+      ],
+      "sdk": 1033,
+      "jabridge": 1033
+    },
+    "earcupMicsEnabled": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 172,
+          "request": "",
+          "reply": "00"
+        }
+      ],
+      "sdk": false,
+      "jabridge": false
+    },
+    "equalizerConfig": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 125,
+          "request": "00",
+          "reply": "0500001e00b4000006c21802ee00000676180bb800000629182ee00000063d28591000000828"
+        }
+      ],
+      "sdk": {
+        "masterGain": 0,
+        "bands": [
+          {
+            "centerFrequency": 60,
+            "gain": 0,
+            "_Q": 0.42236328125,
+            "maxGain": 7.5
+          },
+          {
+            "centerFrequency": 250,
+            "gain": 0,
+            "_Q": 0.40380859375,
+            "maxGain": 6
+          },
+          {
+            "centerFrequency": 1000,
+            "gain": 0,
+            "_Q": 0.385009765625,
+            "maxGain": 6
+          },
+          {
+            "centerFrequency": 4000,
+            "gain": 0,
+            "_Q": 0.389892578125,
+            "maxGain": 6
+          },
+          {
+            "centerFrequency": 7600,
+            "gain": 0,
+            "_Q": 0.509765625,
+            "maxGain": 10
+          }
+        ]
+      },
+      "jabridge": {
+        "bands": [
+          {
+            "_Q": 0.42236328125,
+            "centerFrequency": 60,
+            "gain": 0,
+            "maxGain": 7.5
+          },
+          {
+            "_Q": 0.40380859375,
+            "centerFrequency": 250,
+            "gain": 0,
+            "maxGain": 6
+          },
+          {
+            "_Q": 0.385009765625,
+            "centerFrequency": 1000,
+            "gain": 0,
+            "maxGain": 6
+          },
+          {
+            "_Q": 0.389892578125,
+            "centerFrequency": 4000,
+            "gain": 0,
+            "maxGain": 6
+          },
+          {
+            "_Q": 0.509765625,
+            "centerFrequency": 7600,
+            "gain": 0,
+            "maxGain": 10
+          }
+        ],
+        "masterGain": 0
+      }
+    },
+    "firmwareUpgradeLock": {
+      "exchanges": null,
+      "sdk": false,
+      "jabridgeError": "property definition is not supported: firmwareUpgradeLock queries class 0x0f/0x34"
+    },
+    "firmwareVersion": {
+      "exchanges": [
+        {
+          "class": 2,
+          "op": 3,
+          "request": "",
+          "reply": "06312e31312e37"
+        }
+      ],
+      "sdk": "1.11.7",
+      "jabridge": "1.11.7"
+    },
+    "hidDevice": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 121,
+          "request": "",
+          "reply": "00"
+        }
+      ],
+      "sdk": "disable",
+      "jabridge": "disable"
+    },
+    "inCallBusyLightEnabled": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 57,
+          "request": "",
+          "reply": "01"
+        }
+      ],
+      "sdk": true,
+      "jabridge": true
+    },
+    "inactivityDelay": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 144,
+          "request": "",
+          "reply": "60"
+        }
+      ],
+      "sdk": 96,
+      "jabridge": 96
+    },
+    "intellitoneLevel": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 1,
+          "request": "",
+          "reply": "00"
+        }
+      ],
+      "sdk": "peakStopOnly",
+      "jabridge": "peakStopOnly"
+    },
+    "muteReminderInterval": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 30,
+          "request": "",
+          "reply": "00"
+        }
+      ],
+      "sdk": 0,
+      "jabridge": 0
+    },
+    "onHeadDetectionEnabled": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 146,
+          "request": "",
+          "reply": "01"
+        }
+      ],
+      "sdk": true,
+      "jabridge": true
+    },
+    "prioritizedComputerAudioEnabled": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 153,
+          "request": "",
+          "reply": "01"
+        }
+      ],
+      "sdk": true,
+      "jabridge": true
+    },
+    "ringer": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 19,
+          "request": "00",
+          "reply": "0001"
+        }
+      ],
+      "sdk": true,
+      "jabridge": true
+    },
+    "sidetoneEnabledDsp": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 124,
+          "request": "",
+          "reply": "0000"
+        }
+      ],
+      "sdk": true,
+      "jabridge": true
+    },
+    "sidetoneLevelDsp": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 124,
+          "request": "",
+          "reply": "0000"
+        }
+      ],
+      "sdk": "_0dB",
+      "jabridge": "_0dB"
+    },
+    "skuId": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 29,
+          "request": "",
+          "reply": "32373539392d3939392d39393900"
+        }
+      ],
+      "sdk": "27599-999-999",
+      "jabridge": "27599-999-999"
+    },
+    "softphoneIntegrationEnabled": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 76,
+          "request": "",
+          "reply": "01"
+        }
+      ],
+      "sdk": true,
+      "jabridge": true
+    },
+    "soundMode": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 21,
+          "request": "",
+          "reply": "00"
+        }
+      ],
+      "sdk": "normal",
+      "jabridge": "normal"
+    },
+    "variantCode": {
+      "exchanges": null,
+      "sdk": "01-6D",
+      "jabridgeError": "property definition is not supported: variantCode: value converter \"join\""
+    },
+    "variantType": {
+      "exchanges": [
+        {
+          "class": 2,
+          "op": 2,
+          "request": "",
+          "reply": "02016d"
+        }
+      ],
+      "sdk": {
+        "typeGroupValue": 1,
+        "typeIdentifier": 109,
+        "configVariant": 0,
+        "typeGroupName": "headset"
+      },
+      "jabridge": {
+        "configVariant": 0,
+        "typeGroupName": "headset",
+        "typeGroupValue": 1,
+        "typeIdentifier": 109
+      }
+    },
+    "voiceAssistantLock": {
+      "exchanges": null,
+      "sdk": "default",
+      "jabridgeError": "property definition is not supported: voiceAssistantLock queries class 0x0d/0x4d"
+    },
+    "voicePrompts": {
+      "exchanges": [
+        {
+          "class": 19,
+          "op": 58,
+          "request": "",
+          "reply": "01"
+        }
+      ],
+      "sdk": "voice",
+      "jabridge": "voice"
+    }
+  },
+  "sdk": {
+    "jabra-js": "4.4.6",
+    "jabra-js-properties": "1.2.2",
+    "jabra-properties-definition": "14.8.0"
+  }
+}

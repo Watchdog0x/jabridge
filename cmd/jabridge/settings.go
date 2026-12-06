@@ -258,19 +258,23 @@ var dongleBoolSettingDefinitions = []boolSettingDefinition{
 	{
 		Key: "auto-pairing", Label: "Auto pairing", Scope: settingScopeDongle,
 		Class: gnpClassConfig, Op: 0x40, Writable: true, ValidatedLink380: true, ValidatedLink390: true,
+		CatalogProperties: []string{"autoPairingEnabled"},
 	},
 	{
 		Key: "prioritize-computer-audio", Label: "Prioritize computer audio", Scope: settingScopeDongle,
 		Class: gnpClassConfig, Op: 0x99, Writable: true, ValidatedLink380: true,
+		CatalogProperties: []string{"prioritizedComputerAudioEnabled"},
 	},
 	{
 		Key: "dedicated-call", Label: "Dedicated call mode", Scope: settingScopeDongle,
 		Class: gnpClassConfig, Op: 0x88, Writable: true, ValidatedLink380: true,
+		CatalogProperties: []string{"dedicatedCallEnabled"},
 	},
 	{
 		Key: "bluetooth-radio", Label: "Bluetooth radio", Scope: settingScopeDongle,
 		Class: gnpClassConfig, Op: 0x63, Request: []byte{0}, ResponseIndex: 1,
 		WritePrefix: []byte{0}, Writable: true, NeedsConfigMode: true, ValidatedLink380: true,
+		CatalogProperties: []string{"bluetoothRadioEnabled"},
 	},
 	{
 		Key: "softphone-integration", Label: "Softphone integration", Scope: settingScopeDongle,
@@ -925,17 +929,22 @@ func readSupportedDeviceSettings(device *jabra_DeviceInfo, scope settingScope) [
 	if scope == settingScopeController {
 		return filterControllerSettings(device, readSupportedDeviceSettings(device, settingScopeHeadset), true)
 	}
-	// One snapshot lookup per exact dongle listing, including failures. Without
-	// this, an offline catalog adds a second six-second wait for the choice rows.
+	// One catalog lookup per listing, including failures. Without this, an
+	// offline catalog adds a six-second wait for every snapshot that needs
+	// model data. Dongles without an exact profile keep their hand-written
+	// rows catalog-free; the lookup only feeds their definition rows.
 	var booleans []boolSettingValue
 	var choices []choiceSettingValue
-	if scope == settingScopeDongle && exactDongleSettingProfile(device) {
-		capabilities, catalogErr := lookupDeviceModel(device)
+	var capabilities *modelcatalog.Capabilities
+	var catalogErr error
+	if scope == settingScopeHeadset || exactDongleSettingProfile(device) {
+		capabilities, catalogErr = lookupDeviceModel(device)
 		booleans = readBoolSettingsSnapshot(device, scope, capabilities, catalogErr, readBoolSetting)
 		choices = readChoiceSettingsSnapshot(device, choiceSettingDefinitions(scope), capabilities, catalogErr, readChoiceSettingPayload)
 	} else {
 		booleans = readSupportedBoolSettings(device, scope)
 		choices = readSupportedChoiceSettings(device, scope)
+		capabilities, catalogErr = lookupDeviceModel(device)
 	}
 	settings := make([]deviceSettingValue, 0, len(booleans)+len(choices))
 	for _, value := range booleans {
@@ -946,24 +955,19 @@ func readSupportedDeviceSettings(device *jabra_DeviceInfo, scope settingScope) [
 		copy := value
 		settings = append(settings, deviceSettingValue{Choice: &copy})
 	}
-	if scope == settingScopeHeadset {
+	if scope == settingScopeHeadset && catalogErr == nil {
 		if value, err := readVoiceLanguageSetting(device); err == nil {
 			settings = append(settings, value)
 		}
-		for _, value := range readSupportedTextSettings(device) {
+		for _, value := range readTextSettingsSnapshot(device, capabilities, readTextSetting) {
 			copy := value
 			settings = append(settings, deviceSettingValue{Text: &copy})
 		}
 	}
-	return settings
-}
-
-func readSupportedTextSettings(device *jabra_DeviceInfo) []textSettingValue {
-	capabilities, err := lookupDeviceModel(device)
-	if err != nil {
-		return nil
+	if catalogErr == nil {
+		settings = append(settings, readDefinitionSettings(device, scope, capabilities)...)
 	}
-	return readTextSettingsSnapshot(device, capabilities, readTextSetting)
+	return settings
 }
 
 func readTextSettingsSnapshot(device *jabra_DeviceInfo, capabilities *modelcatalog.Capabilities, read func(*jabra_DeviceInfo, textSettingDefinition) (string, error)) []textSettingValue {
