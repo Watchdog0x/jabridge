@@ -88,11 +88,13 @@ func TestDECTImageInfoStrictObservationsAndSingleAttempts(t *testing.T) {
 	}{
 		{"17-byte", "", "measured runtime GetInfo image ID 0b0e:1116", 17},
 		{"19-byte", "", "measured runtime GetInfo image ID 0b0e:1116", 19},
+		{"20-byte", "", "measured runtime GetInfo image ID 0b0e:1116", 20},
 		{"correlation", "correlation", "measured runtime GetInfo image ID 0b0e:1116", 19},
 		{"NAK", "rejected", "rejected", 19},
 		{"timeout", "timeout", "timeout", 19},
 		{"truncated", "", "invalid device-info", 16},
-		{"extra", "", "invalid device-info", 20},
+		{"gap-18", "", "invalid device-info", 18},
+		{"extra", "", "invalid device-info", 21},
 		{"geometry", "geometry", "invalid device-info", 19},
 		{"mode", "mode", "invalid device-info", 19},
 		{"wrong-image", "wrong-id", "does not match the expected image", 19},
@@ -324,4 +326,82 @@ func (p *profiledDECTInfoPeer) Write(ctx context.Context, request []byte) error 
 		binary.LittleEndian.PutUint32(p.queue[len(p.queue)-1][7:11], p.baseImage)
 	}
 	return nil
+}
+
+func TestDecodeSitelInfo20ByteTriplet(t *testing.T) {
+	// Real Engage 75 SE (0b0e:1142) headset (5.19.3) address 10 runtime GetInfo reply.
+	raw := []byte{
+		0x16, 0x11, 0x0e, 0x0b, // ID: 0x0b0e1116
+		0x00, 0x01, 0x00, 0x00, // ImageInfoOffset: 0x100
+		0x00, 0x10, 0x00, 0x00, // SectorSize: 4096
+		0xf6, 0x03, 0x00, 0x00, // WriteSize: 1014
+		0x01,             // Mode: 1 (Main)
+		0x05, 0x13, 0x03, // Version: 5.19.3
+	}
+	info, err := decodeSitelInfo(raw)
+	if err != nil {
+		t.Fatalf("decodeSitelInfo(20-byte 5.19.3) failed: %v", err)
+	}
+	if info.ID != 0x0b0e1116 || info.ImageInfoOffset != 0x100 || info.SectorSize != 4096 || info.WriteSize != 1014 || info.Mode != 1 || info.VersionTriplet != "5.19.3" {
+		t.Fatalf("unexpected decoded info: %+v", info)
+	}
+
+	// Patch-only non-zero version (0.0.1) must not trigger legacy 4096 -> 65536 rewrite.
+	patchOnly := bytes.Clone(raw)
+	patchOnly[17], patchOnly[18], patchOnly[19] = 0, 0, 1
+	info, err = decodeSitelInfo(patchOnly)
+	if err != nil || info.SectorSize != 4096 || info.VersionTriplet != "0.0.1" {
+		t.Fatalf("unexpected 0.0.1 decode: %+v %v", info, err)
+	}
+
+	// All-zero 20-byte version still applies legacy 4096 -> 65536 normalization.
+	allZero := bytes.Clone(raw)
+	allZero[17], allZero[18], allZero[19] = 0, 0, 0
+	info, err = decodeSitelInfo(allZero)
+	if err != nil || info.SectorSize != 65536 || info.VersionTriplet != "0.0.0" {
+		t.Fatalf("unexpected 0.0.0 decode: %+v %v", info, err)
+	}
+
+	for _, badLen := range []int{0, 16, 18, 21} {
+		if _, err := decodeSitelInfo(make([]byte, badLen)); err == nil {
+			t.Fatalf("decodeSitelInfo accepted invalid length %d", badLen)
+		}
+	}
+
+	// Verify inspectDECTImageInfo formats the 3-byte version on 20-byte headset replies.
+	_, _, device := newReporterDECT(false)
+	device.ProductID = 0x1142
+	peer := &captured20ByteDECTInfoPeer{headsetPayload: raw}
+	checks, err := inspectDECTImageInfo(context.Background(), device, peer, func() error { return nil }, 100*time.Millisecond, time.Second)
+	if err != nil || len(checks) != 3 {
+		t.Fatalf("inspectDECTImageInfo failed: %+v %v", checks, err)
+	}
+	if checks[1].State != "INFO" || !strings.Contains(checks[1].Detail, "measured runtime GetInfo image ID 0b0e:1116; mode 1; sector 4096 bytes; write block 1014 bytes; version 5.19.3;") {
+		t.Fatalf("unexpected headset observation: %+v", checks[1])
+	}
+}
+
+type captured20ByteDECTInfoPeer struct {
+	queue          [][]byte
+	headsetPayload []byte
+}
+
+func (p *captured20ByteDECTInfoPeer) Write(_ context.Context, request []byte) error {
+	address := request[1]
+	if address != 10 {
+		p.queue = append(p.queue, []byte{5, 0, address, request[3], 0xc5, 0xfe})
+		return nil
+	}
+	reply := append([]byte{5, 0, address, request[3], 0xc0 | byte(6+len(p.headsetPayload)), 15, 0}, p.headsetPayload...)
+	p.queue = append(p.queue, reply)
+	return nil
+}
+
+func (p *captured20ByteDECTInfoPeer) Read(context.Context) ([]byte, error) {
+	if len(p.queue) == 0 {
+		return nil, errors.New("fixture has no reply")
+	}
+	reply := p.queue[0]
+	p.queue = p.queue[1:]
+	return reply, nil
 }

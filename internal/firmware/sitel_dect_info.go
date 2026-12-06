@@ -144,7 +144,11 @@ func inspectDECTImageInfo(ctx context.Context, device USBDevice, io csrStageIO, 
 			if decodeErr != nil {
 				check.State, check.Detail = "BLOCKED", fmt.Sprintf("invalid device-info (%d bytes or unsupported geometry/mode); no image ID established", len(data))
 			} else {
-				check.Detail = fmt.Sprintf("measured runtime GetInfo image ID %04x:%04x; mode %d; sector %d bytes; write block %d bytes; expected image %04x:%04x; observation only, not update approval", info.ID>>16, info.ID&0xffff, info.Mode, info.SectorSize, info.WriteSize, JabraVendorID, target.image)
+				versionDetail := ""
+				if info.VersionTriplet != "" {
+					versionDetail = fmt.Sprintf("; version %s", info.VersionTriplet)
+				}
+				check.Detail = fmt.Sprintf("measured runtime GetInfo image ID %04x:%04x; mode %d; sector %d bytes; write block %d bytes%s; expected image %04x:%04x; observation only, not update approval", info.ID>>16, info.ID&0xffff, info.Mode, info.SectorSize, info.WriteSize, versionDetail, JabraVendorID, target.image)
 				if info.ID != uint32(JabraVendorID)<<16|uint32(target.image) {
 					check.State = "BLOCKED"
 					check.Detail += "; does not match the expected image"
