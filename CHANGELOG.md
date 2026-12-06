@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+Accept 20 byte Sitel device info replies carrying a 3 byte version triplet
+(such as `5.19.3` on Engage 75 SE headsets at address `10`) without rewriting
+the reported `4096` byte sector size, and show that version in
+`jabridge debug --dect-image-info` (#62).
+
+Record @njsecuro's Jabridge 1.8.0 Engage 75 SE hardware test results in
+`docs/HARDWARE_TESTING.md` (#71).
+
 ## 1.8.0 (2026-12-06)
 
 Fix Engage 75 and Engage 75 SE DECT base discovery, catalog matching, and

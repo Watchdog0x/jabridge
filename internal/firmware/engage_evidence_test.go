@@ -179,6 +179,8 @@ func TestSitelCollectionCannotBeMistakenForRuntimeGNP(t *testing.T) {
 
 func FuzzSitelReplyMetadata(f *testing.F) {
 	f.Add([]byte{0})
+	f.Add(make([]byte, 20))
+	f.Add([]byte{0x16, 0x11, 0x0e, 0x0b, 0x00, 0x01, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0xf6, 0x03, 0x00, 0x00, 0x01, 0x05, 0x13, 0x03})
 	f.Add(make([]byte, 19))
 	f.Add(make([]byte, 17))
 	f.Fuzz(func(t *testing.T, data []byte) {

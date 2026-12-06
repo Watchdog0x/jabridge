@@ -11,6 +11,7 @@ type sitelDeviceInfo struct {
 	ID, ImageInfoOffset, SectorSize, WriteSize uint32
 	Mode                                       byte
 	Version                                    uint16
+	VersionTriplet                             string `json:",omitempty"`
 }
 type sitelArea struct {
 	Address, Size uint32
@@ -24,14 +25,21 @@ type sitelPreparedImage struct {
 }
 
 func decodeSitelInfo(data []byte) (sitelDeviceInfo, error) {
-	if len(data) != 17 && len(data) != 19 {
+	if len(data) != 17 && len(data) != 19 && len(data) != 20 {
 		return sitelDeviceInfo{}, errors.New("invalid Sitel device-info reply")
 	}
 	info := sitelDeviceInfo{ID: binary.LittleEndian.Uint32(data), ImageInfoOffset: binary.LittleEndian.Uint32(data[4:]), SectorSize: binary.LittleEndian.Uint32(data[8:]), WriteSize: binary.LittleEndian.Uint32(data[12:]), Mode: data[16]}
-	if len(data) == 19 {
+	zeroVersion := true
+	switch len(data) {
+	case 19:
 		info.Version = uint16(data[17])<<8 | uint16(data[18])
+		zeroVersion = info.Version == 0
+	case 20:
+		info.Version = uint16(data[17])<<8 | uint16(data[18])
+		info.VersionTriplet = fmt.Sprintf("%d.%d.%d", data[17], data[18], data[19])
+		zeroVersion = data[17] == 0 && data[18] == 0 && data[19] == 0
 	}
-	if info.Version == 0 && info.SectorSize == 4096 {
+	if zeroVersion && info.SectorSize == 4096 {
 		info.SectorSize = 65536
 	}
 	if info.ID == 0 || info.SectorSize == 0 || info.SectorSize > 1<<20 || info.SectorSize&(info.SectorSize-1) != 0 || info.WriteSize == 0 || info.WriteSize > 1014 || info.Mode > 3 {
