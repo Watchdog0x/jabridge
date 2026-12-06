@@ -161,3 +161,79 @@ func TestValueConverters(t *testing.T) {
 		t.Fatal("join reported as supported")
 	}
 }
+
+func TestConverterDefensiveValidation(t *testing.T) {
+	neg := -1
+	badByteConverters := []struct {
+		name string
+		conv ByteConverter
+	}{
+		{"nil number", ByteConverter{Kind: "number"}},
+		{"nil string", ByteConverter{Kind: "string"}},
+		{"unknown string encoding", ByteConverter{Kind: "string", String: &StringConverter{Encoding: "utf-16"}}},
+		{"nil list", ByteConverter{Kind: "list"}},
+		{"negative fixedLength", ByteConverter{Kind: "list", List: &ListConverter{FixedLength: &neg, Convert: ByteConverter{Kind: "number", Number: &NumberConverter{SizeByte: 1}}}}},
+		{"negative skip", ByteConverter{Kind: "skip", Skip: -1}},
+	}
+	for _, tc := range badByteConverters {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.conv.supported(); err == nil {
+				t.Fatalf("%s unexpectedly supported", tc.name)
+			}
+			if _, _, err := tc.conv.decode([]byte{0x01, 0x02}); err == nil {
+				t.Fatalf("%s decode unexpectedly succeeded", tc.name)
+			}
+			if _, err := tc.conv.encode(int64(1)); err == nil {
+				t.Fatalf("%s encode unexpectedly succeeded", tc.name)
+			}
+		})
+	}
+
+	skip := ByteConverter{Kind: "skip", Skip: 1}
+	if err := skip.supported(); err != nil {
+		t.Fatalf("skip decode support = %v, want nil", err)
+	}
+	if err := skip.supportedForEncode(); err == nil {
+		t.Fatal("skip encode support unexpectedly succeeded")
+	}
+	if _, err := skip.encode(nil); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("skip encode = %v, want ErrUnsupported", err)
+	}
+
+	badValueConverters := []struct {
+		name string
+		conv JSONConverter
+	}{
+		{"nil translate", JSONConverter{Kind: "translate"}},
+		{"nil bitmask", JSONConverter{Kind: "bitmaskExtract"}},
+		{"empty map", JSONConverter{Kind: "map"}},
+	}
+	for _, tc := range badValueConverters {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.conv.supported(); err == nil {
+				t.Fatalf("%s unexpectedly supported", tc.name)
+			}
+			if _, err := tc.conv.apply(int64(1)); err == nil {
+				t.Fatalf("%s apply unexpectedly succeeded", tc.name)
+			}
+		})
+	}
+
+	// Whitespace around map convert JSON should unmarshal cleanly.
+	wsList := valueConverter(t, `{"typeName":"map","convert":   [{"typeName":"scale","by":2}]}`)
+	if got, err := wsList.apply([]any{int64(3)}); err != nil || !reflect.DeepEqual(got, []any{6.0}) {
+		t.Fatalf("whitespace map list = %#v, %v", got, err)
+	}
+	wsFields := valueConverter(t, `{"typeName":"map","convert":   {"x":[{"typeName":"scale","by":2}]}}`)
+	if got, err := wsFields.apply(map[string]any{"x": int64(3)}); err != nil || !reflect.DeepEqual(got, map[string]any{"x": 6.0}) {
+		t.Fatalf("whitespace map fields = %#v, %v", got, err)
+	}
+
+	// Null or empty map convert must fail unmarshaling.
+	for _, raw := range []string{`{"typeName":"map","convert":null}`, `{"typeName":"map"}`} {
+		var c JSONConverter
+		if err := json.Unmarshal([]byte(raw), &c); err == nil {
+			t.Fatalf("unmarshal %s unexpectedly succeeded", raw)
+		}
+	}
+}

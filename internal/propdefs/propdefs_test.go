@@ -103,3 +103,52 @@ func TestKindsAndSensitiveNames(t *testing.T) {
 		}
 	}
 }
+
+func TestEligibleRejectsMalformedOperations(t *testing.T) {
+	validRead := Operation{
+		Kind: "gnpRead",
+		GNPRead: &GNPRead{
+			Command:      0x13,
+			Subcommand:   0x0e,
+			VariableName: "return",
+			Convert: &ByteConverter{
+				Kind:   "number",
+				Number: &NumberConverter{SizeByte: 1},
+			},
+		},
+	}
+	tests := []struct {
+		name string
+		ops  []Operation
+	}{
+		{"nil gnpRead", []Operation{{Kind: "gnpRead"}}},
+		{"nil assign", []Operation{validRead, {Kind: "assign"}}},
+		{"nil concat", []Operation{validRead, {Kind: "concat"}}},
+		{"nil compare", []Operation{validRead, {Kind: "compare"}}},
+		{"nil assignIf", []Operation{validRead, {Kind: "assignIf"}}},
+		{"nil bitmaskInsert", []Operation{validRead, {Kind: "bitmaskInsert"}}},
+		{"invalid bitmaskInsert bitCount", []Operation{validRead, {Kind: "bitmaskInsert", BitmaskInsert: &BitmaskInsert{Offset: 0, BitCount: 0}}}},
+		{"invalid bitmaskInsert overflow", []Operation{validRead, {Kind: "bitmaskInsert", BitmaskInsert: &BitmaskInsert{Offset: 60, BitCount: 8}}}},
+		{"skip in requestConvert", []Operation{{
+			Kind: "gnpRead",
+			GNPRead: &GNPRead{
+				Command:      0x13,
+				Subcommand:   0x0e,
+				VariableName: "return",
+				Convert:      &ByteConverter{Kind: "number", Number: &NumberConverter{SizeByte: 1}},
+				RequestConvert: &RequestConvert{
+					InputName: "input",
+					Convert:   ByteConverter{Kind: "skip", Skip: 1},
+				},
+			},
+		}}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := Eligible(Property{Name: tc.name, Read: tc.ops})
+			if !errors.Is(err, ErrUnsupported) {
+				t.Fatalf("Eligible(%s) = %v, want ErrUnsupported", tc.name, err)
+			}
+		})
+	}
+}

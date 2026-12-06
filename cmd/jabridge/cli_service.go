@@ -209,7 +209,16 @@ func runServiceCLI(client *ipc.Client, args []string, out *bytes.Buffer) error {
 	case "model":
 		for _, d := range devices {
 			fmt.Fprintf(out, "%s (0b0e:%04x)\n", d.Name, d.PID)
-			capabilities, err := deviceModelClient.Lookup(ctx, d.PID, d.Variant, d.Firmware)
+			variant := catalogVariantForDevice(d.PID, d.Variant)
+			if variant == "" && d.Connection == "usb" {
+				for _, child := range devices {
+					if child.Connection == "dongle" && child.ParentID == d.ID && strings.HasPrefix(strings.ToUpper(child.Variant), "01-") {
+						variant = child.Variant
+						break
+					}
+				}
+			}
+			capabilities, err := deviceModelClient.Lookup(ctx, d.PID, variant, d.Firmware)
 			if err != nil {
 				fmt.Fprintln(out, "  Catalog unavailable:", err)
 				continue

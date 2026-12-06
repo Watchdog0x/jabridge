@@ -207,6 +207,9 @@ func Eligible(p Property) error {
 		switch op.Kind {
 		case "gnpRead":
 			r := op.GNPRead
+			if r == nil {
+				return fmt.Errorf("%w: %s has nil gnpRead", ErrUnsupported, p.Name)
+			}
 			if r.Address != nil {
 				return fmt.Errorf("%w: %s reads through an address override", ErrUnsupported, p.Name)
 			}
@@ -222,17 +225,38 @@ func Eligible(p Property) error {
 				}
 			}
 			if r.RequestConvert != nil {
-				if err := r.RequestConvert.Convert.supported(); err != nil {
+				if err := r.RequestConvert.Convert.supportedForEncode(); err != nil {
 					return fmt.Errorf("%w: %s request: %v", ErrUnsupported, p.Name, err)
 				}
 			}
 		case "assign":
+			if op.Assign == nil {
+				return fmt.Errorf("%w: %s has nil assign", ErrUnsupported, p.Name)
+			}
 			for _, converter := range op.Assign.Convert {
 				if err := converter.supported(); err != nil {
 					return fmt.Errorf("%w: %s: %v", ErrUnsupported, p.Name, err)
 				}
 			}
-		case "concat", "equals", "notEquals", "assignIf", "bitmaskInsert":
+		case "concat":
+			if op.Concat == nil {
+				return fmt.Errorf("%w: %s has nil concat", ErrUnsupported, p.Name)
+			}
+		case "equals", "notEquals":
+			if op.Compare == nil {
+				return fmt.Errorf("%w: %s has nil %s", ErrUnsupported, p.Name, op.Kind)
+			}
+		case "assignIf":
+			if op.AssignIf == nil {
+				return fmt.Errorf("%w: %s has nil assignIf", ErrUnsupported, p.Name)
+			}
+		case "bitmaskInsert":
+			if op.BitmaskInsert == nil {
+				return fmt.Errorf("%w: %s has nil bitmaskInsert", ErrUnsupported, p.Name)
+			}
+			if op.BitmaskInsert.BitCount < 1 || op.BitmaskInsert.BitCount > 63 || op.BitmaskInsert.Offset < 0 || op.BitmaskInsert.Offset+op.BitmaskInsert.BitCount > 64 {
+				return fmt.Errorf("%w: %s bitmaskInsert out of range", ErrUnsupported, p.Name)
+			}
 		default:
 			return fmt.Errorf("%w: %s uses %q", ErrUnsupported, p.Name, op.Kind)
 		}

@@ -127,7 +127,7 @@ func runGNPRead(q Querier, env map[string]any, read *GNPRead) error {
 		if errors.Is(err, errProbe) {
 			return err
 		}
-		return fmt.Errorf("%w: %v", ErrDevice, err)
+		return fmt.Errorf("%w: %w", ErrDevice, err)
 	}
 	var value any
 	if read.Convert != nil {

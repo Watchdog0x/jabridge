@@ -180,3 +180,41 @@ func TestHidrawTransportWriteLengthCheck(t *testing.T) {
 		t.Errorf("Close on zero-value returned %v, want nil", err)
 	}
 }
+
+func TestQueryChildSkipsAsyncEventsAndStaleReplies(t *testing.T) {
+	ft := &fakeTransport{
+		replies: [][]byte{
+			// Unrelated async GNP event (flags=0x06 -> event, not response 0xc0).
+			padTo63([]byte{0x05, 0x00, 0x04, 0x05, 0x06, 0x12, 0x02, 0x00, 0x64}),
+			// Response from a different source endpoint (base addr 1 instead of 4).
+			padTo63([]byte{0x05, 0x00, 0x01, 0x05, 0xc8, 0x02, 0x11, 0x42, 0x11}),
+			// Stale reply from an earlier sequence number (seq 0x04 != 0x05).
+			padTo63([]byte{0x05, 0x00, 0x04, 0x04, 0xc8, 0x02, 0x11, 0x99, 0x99}),
+			// Matching reply with HID Report ID 0x05 prefix: Engage 75 SE headset 0x1149.
+			padTo63([]byte{0x05, 0x00, 0x04, 0x05, 0xc8, 0x02, 0x11, 0x49, 0x11}),
+		},
+	}
+	pid, err := QueryChildProductID(ft, 0x05, time.Second)
+	if err != nil {
+		t.Fatalf("QueryChildProductID failed: %v", err)
+	}
+	if pid != 0x1149 {
+		t.Fatalf("PID = 0x%04x, want 0x1149", pid)
+	}
+}
+
+func TestQueryChildFailsFastOnNAK(t *testing.T) {
+	nak := padTo63([]byte{0x05, 0x00, 0x04, 0x09, 0xc5, 0xfe, 0x17})
+	ft := &fakeTransport{replies: [][]byte{nak}}
+	if _, err := QueryChildProductID(ft, 0x09, time.Second); err == nil || !bytes.Contains([]byte(err.Error()), []byte("NAK 0x17")) {
+		t.Fatalf("QueryChildProductID NAK = %v, want NAK 0x17", err)
+	}
+	ft = &fakeTransport{replies: [][]byte{nak}}
+	if _, err := QueryChildName(ft, 0x09, time.Second); err == nil || !bytes.Contains([]byte(err.Error()), []byte("NAK 0x17")) {
+		t.Fatalf("QueryChildName NAK = %v, want NAK 0x17", err)
+	}
+	ft = &fakeTransport{replies: [][]byte{nak}}
+	if _, err := QueryChildSerial(ft, 0x09, time.Second); err == nil || !bytes.Contains([]byte(err.Error()), []byte("NAK 0x17")) {
+		t.Fatalf("QueryChildSerial NAK = %v, want NAK 0x17", err)
+	}
+}

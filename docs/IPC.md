@@ -210,7 +210,8 @@ dongle's own USB audio controls do not authorize this direct headset route.
 and `reason`. The state is `available`, `read-only` or `unavailable`. Available
 means the existing write checks allow editing; it does not promise physical
 validation of every choice. Sources distinguish `model-catalog`,
-`exact-firmware-profile`, `device-read` and `hardware-report`. Older clients can
+`exact-firmware-profile`, `device-read`, `hardware-report` and
+`property-definition`. Older clients can
 ignore this additive field. A successful current-value read is not proof that
 all values or combinations work. The same constrained choices apply to
 `settings.set`, the command line and the menu.

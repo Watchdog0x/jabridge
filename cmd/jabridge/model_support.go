@@ -8,18 +8,55 @@ import (
 	"sync"
 	"time"
 
+	firmwaretool "github.com/Watchdog0x/jabridge/internal/firmware"
 	"github.com/Watchdog0x/jabridge/internal/modelcatalog"
 )
 
 type modelCacheEntry struct {
 	capabilities *modelcatalog.Capabilities
+	err          error
+	expiresAt    time.Time
 }
 
 var (
-	deviceModelClient = modelcatalog.NewClient()
-	deviceModelCache  = map[string]modelCacheEntry{}
-	deviceModelMu     sync.Mutex
+	deviceModelClient    = modelcatalog.NewClient()
+	deviceModelCache     = map[string]modelCacheEntry{}
+	deviceModelMu        sync.Mutex
+	modelFailureCacheTTL = 30 * time.Second
+	modelClock           = time.Now
 )
+
+// catalogVariantForDevice normalizes the variant passed to Jabra's model
+// catalog. Engage DECT bases report a base-component variant (00-xx) on
+// address 1 and a display variant (03-xx) on address 3, while the catalog
+// indexes them by headset variant (01-46/01-47/01-48). When no 01-xx variant
+// is available, omitting the component variant lets single-variant PIDs resolve
+// uniquely while keeping multi-variant PIDs safely ambiguous.
+func catalogVariantForDevice(pid uint16, variant string) string {
+	if firmwaretool.IsEngageDECTBase(pid) && variant != "" && !strings.HasPrefix(strings.ToUpper(variant), "01-") {
+		return ""
+	}
+	return variant
+}
+
+func resolveCatalogVariant(device *jabra_DeviceInfo) string {
+	if device == nil {
+		return ""
+	}
+	variant := catalogVariantForDevice(device.productID, device.variantType)
+	if variant != "" || !firmwaretool.IsEngageDECTBase(device.productID) {
+		return variant
+	}
+	for _, candidate := range deviceSnapshots() {
+		if candidate != nil &&
+			candidate.deviceConnection == deviceConnectionType_BT &&
+			candidate.parentDeviceID == device.deviceID &&
+			strings.HasPrefix(strings.ToUpper(candidate.variantType), "01-") {
+			return candidate.variantType
+		}
+	}
+	return ""
+}
 
 func lookupDeviceModel(device *jabra_DeviceInfo) (*modelcatalog.Capabilities, error) {
 	if device == nil {
@@ -39,21 +76,36 @@ func lookupDeviceModel(device *jabra_DeviceInfo) (*modelcatalog.Capabilities, er
 			firmware = version
 		}
 	}
-	key := fmt.Sprintf("%04x:%s:%s", device.productID, device.variantType, firmware)
+	variant := resolveCatalogVariant(device)
+	rawKey := fmt.Sprintf("%04x:%s:%s", device.productID, device.variantType, firmware)
+	key := fmt.Sprintf("%04x:%s:%s", device.productID, variant, firmware)
+	now := modelClock()
 	deviceModelMu.Lock()
 	entry, exists := deviceModelCache[key]
+	if !exists && rawKey != key {
+		if rawEntry, rawExists := deviceModelCache[rawKey]; rawExists && rawEntry.err == nil && rawEntry.capabilities != nil {
+			entry, exists = rawEntry, true
+		}
+	}
 	deviceModelMu.Unlock()
 	if exists {
-		return entry.capabilities, nil
+		if entry.err == nil {
+			return entry.capabilities, nil
+		}
+		if now.Before(entry.expiresAt) {
+			return nil, entry.err
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
-	capabilities, err := deviceModelClient.Lookup(ctx, device.productID, device.variantType, firmware)
+	capabilities, err := deviceModelClient.Lookup(ctx, device.productID, variant, firmware)
+	deviceModelMu.Lock()
 	if err == nil {
-		deviceModelMu.Lock()
 		deviceModelCache[key] = modelCacheEntry{capabilities: capabilities}
-		deviceModelMu.Unlock()
+	} else {
+		deviceModelCache[key] = modelCacheEntry{err: err, expiresAt: modelClock().Add(modelFailureCacheTTL)}
 	}
+	deviceModelMu.Unlock()
 	return capabilities, err
 }
 

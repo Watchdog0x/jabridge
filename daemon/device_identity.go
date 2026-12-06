@@ -4,6 +4,7 @@ import (
 	"sort"
 
 	"github.com/Watchdog0x/jabridge/daemon/ipc"
+	"github.com/Watchdog0x/jabridge/internal/firmware"
 )
 
 // Numeric device IDs can be reused, including for children behind a dongle
@@ -28,7 +29,7 @@ func changedControlProducts(previous, current map[uint16]ipc.DeviceInfo) []uint1
 	products := map[uint16]bool{}
 	add := func(device ipc.DeviceInfo, snapshot map[uint16]ipc.DeviceInfo) {
 		if device.Connection == "dongle" {
-			if parent, ok := snapshot[device.ParentID]; ok && parent.IsDongle && parent.Connection == "usb" {
+			if parent, ok := snapshot[device.ParentID]; ok && parent.Connection == "usb" && (parent.IsDongle || firmware.WirelessFirmwareParent(parent.PID)) {
 				products[parent.PID] = true
 			}
 			return

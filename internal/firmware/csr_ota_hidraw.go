@@ -256,18 +256,47 @@ func parseDongleChildResponse(buf []byte, wantSeq, wantSub byte) ([]byte, error)
 	return buf[6:], nil
 }
 
+func queryDongleChild(tr OtaTransport, seq, sub byte, timeout time.Duration) ([]byte, error) {
+	if err := tr.Write(buildDongleQuery(seq, sub)); err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return nil, fmt.Errorf("dongle child query 0x02/0x%02x timed out", sub)
+		}
+		resp, err := tr.Read(remaining)
+		if err != nil {
+			return nil, err
+		}
+		packet := resp
+		if len(packet) >= 1 && packet[0] == GnpReportID {
+			packet = packet[1:]
+		}
+		// Ignore unrelated asynchronous events or stale replies in the shared
+		// hidraw queue until the matching reply or NAK for this sequence arrives.
+		if len(packet) < 5 || packet[0] != 0x00 || packet[1] != GnpSrcDongle || packet[2] != seq || packet[3]&0xc0 != 0xc0 {
+			continue
+		}
+		if packet[4] == 0xfe {
+			errCode := byte(0)
+			if len(packet) > 5 {
+				errCode = packet[5]
+			}
+			return nil, fmt.Errorf("dongle child query 0x02/0x%02x rejected (NAK 0x%02x)", sub, errCode)
+		}
+		if len(packet) >= 6 && packet[4] == 0x02 && packet[5] == sub {
+			return parseDongleChildResponse(resp, seq, sub)
+		}
+	}
+}
+
 // QueryChildProductID sends a sub-op 0x11 query and returns the paired
 // headset's PID as a uint16. For a Link 380 paired with an Evolve2 85,
 // this returns 0x24b9.
 func QueryChildProductID(tr OtaTransport, seq byte, timeout time.Duration) (uint16, error) {
-	if err := tr.Write(buildDongleQuery(seq, DongleChildProductID)); err != nil {
-		return 0, err
-	}
-	resp, err := tr.Read(timeout)
-	if err != nil {
-		return 0, err
-	}
-	payload, err := parseDongleChildResponse(resp, seq, DongleChildProductID)
+	payload, err := queryDongleChild(tr, seq, DongleChildProductID, timeout)
 	if err != nil {
 		return 0, err
 	}
@@ -282,14 +311,7 @@ func QueryChildProductID(tr OtaTransport, seq byte, timeout time.Duration) (uint
 // headset's name as a UTF-8 string. Payload layout: [0]=length,
 // [1..length]=ASCII/UTF-8 bytes.
 func QueryChildName(tr OtaTransport, seq byte, timeout time.Duration) (string, error) {
-	if err := tr.Write(buildDongleQuery(seq, DongleChildName)); err != nil {
-		return "", err
-	}
-	resp, err := tr.Read(timeout)
-	if err != nil {
-		return "", err
-	}
-	payload, err := parseDongleChildResponse(resp, seq, DongleChildName)
+	payload, err := queryDongleChild(tr, seq, DongleChildName, timeout)
 	if err != nil {
 		return "", err
 	}
@@ -306,14 +328,7 @@ func QueryChildName(tr OtaTransport, seq byte, timeout time.Duration) (string, e
 // QueryChildSerial is analogous to QueryChildName but returns the
 // device serial number string.
 func QueryChildSerial(tr OtaTransport, seq byte, timeout time.Duration) (string, error) {
-	if err := tr.Write(buildDongleQuery(seq, DongleChildSerial)); err != nil {
-		return "", err
-	}
-	resp, err := tr.Read(timeout)
-	if err != nil {
-		return "", err
-	}
-	payload, err := parseDongleChildResponse(resp, seq, DongleChildSerial)
+	payload, err := queryDongleChild(tr, seq, DongleChildSerial, timeout)
 	if err != nil {
 		return "", err
 	}

@@ -116,9 +116,10 @@ func TestReadErrors(t *testing.T) {
 		}
 	})
 	t.Run("device error", func(t *testing.T) {
-		_, err := Read(&fakeQuerier{err: errors.New("GNP NAK")}, mustLookup(t, "radioPower"))
-		if !errors.Is(err, ErrDevice) {
-			t.Fatalf("got %v, want ErrDevice", err)
+		sentinel := errors.New("GNP NAK")
+		_, err := Read(&fakeQuerier{err: sentinel}, mustLookup(t, "radioPower"))
+		if !errors.Is(err, ErrDevice) || !errors.Is(err, sentinel) {
+			t.Fatalf("got %v, want wrapped ErrDevice and sentinel", err)
 		}
 	})
 	t.Run("ineligible sends nothing", func(t *testing.T) {

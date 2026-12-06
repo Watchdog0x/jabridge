@@ -76,8 +76,10 @@ func selectRegistryDeviceState(registryID int) (name, audioTarget string, switch
 		selectedHeadset = registryID
 		if device.deviceConnection == deviceConnectionType_BT {
 			for id, candidate := range deviceManager {
-				if candidate != nil && candidate.isDongle && candidate.deviceID == device.parentDeviceID {
-					selectedDongle = id
+				if candidate != nil && candidate.deviceID == device.parentDeviceID && isWirelessChildParent(candidate) {
+					if candidate.isDongle {
+						selectedDongle = id
+					}
 					audioTarget = candidate.deviceName
 					break
 				}

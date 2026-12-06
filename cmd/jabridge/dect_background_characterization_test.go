@@ -193,13 +193,13 @@ func TestDECTFallbackFirmwareIsNotAttributedToConfiguredDisplay(t *testing.T) {
 	}
 	fixture.mu.Lock()
 	defer fixture.mu.Unlock()
-	if len(fixture.packets) < 3 {
+	if len(fixture.packets) < 2 {
 		t.Fatal("fallback not exercised")
 	}
-	for i, address := range []byte{3, 8, 1} {
+	for i, address := range []byte{3, 1} {
 		p := fixture.packets[i]
 		if p[1] != address || p[5] != 2 || p[6] != 3 {
-			t.Fatal("existing fallback packet order changed", i, p[:7])
+			t.Fatal("fallback packet order changed", i, p[:7])
 		}
 	}
 }

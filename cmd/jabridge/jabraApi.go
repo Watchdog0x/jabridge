@@ -59,6 +59,7 @@ type jabra_DeviceInfo struct {
 	gnpDestination      byte
 	gnpDestinationKnown bool
 	metadataProbeAt     time.Time
+	childIdentityAt     time.Time
 	controlDiagnostic   string
 	controlParts        []controlPart
 	controlTopology     string
@@ -747,6 +748,22 @@ func findPowerSupplyPaths(vid, pid uint16, serial string) []string {
 
 // ── Dongle detection ─────────────────────────────────────────────────
 
+const (
+	gnpDefaultTimeout  = 900 * time.Millisecond
+	gnpAddress4Timeout = 1500 * time.Millisecond
+)
+
+func gnpQueryTimeout(destination byte) time.Duration {
+	if destination == 4 {
+		return gnpAddress4Timeout
+	}
+	return gnpDefaultTimeout
+}
+
+func isWirelessChildParent(device *jabra_DeviceInfo) bool {
+	return device != nil && (device.isDongle || firmwaretool.WirelessFirmwareParent(device.productID))
+}
+
 func isKnownDonglePID(pid uint16) bool {
 	switch pid {
 	// Current public model-catalog IDs.
@@ -901,14 +918,8 @@ func enrichUSBDevice(device *jabra_DeviceInfo) {
 			}
 		}
 	}
-	for _, destination := range firmwareReadDestinations(device) {
-		payload, err := gnpQueryPayloadWithDataTimeout(h, destination, nextSeq(), gnpClassDevInfo, gnpOpDeviceInfo, nil, probeTimeout)
-		if err == nil {
-			if variant, ok := decodeDeviceVariant(payload); ok {
-				device.variantType = variant
-				break
-			}
-		}
+	if variant := readUSBDeviceVariant(h, device, probeTimeout); variant != "" {
+		device.variantType = variant
 	}
 	for _, destination := range firmwareReadDestinations(device) {
 		payload, err := gnpQueryPayloadWithDataTimeout(h, destination, nextSeq(), gnpClassDevInfo, gnpOpFirmwareVer, nil, probeTimeout)
@@ -928,6 +939,34 @@ func enrichUSBDevice(device *jabra_DeviceInfo) {
 		stored.variantType = device.variantType
 		stored.firmwareVersion = device.firmwareVersion
 	})
+}
+
+func readUSBDeviceVariant(h *hidrawConn, device *jabra_DeviceInfo, probeTimeout time.Duration) string {
+	if device != nil && !device.isDongle && device.deviceConnection == deviceConnectionType_USB && firmwaretool.IsEngageDECTBase(device.productID) {
+		// Engage DECT bases report base component 00-xx on address 1, whereas
+		// Jabra's model catalog indexes them by headset variant (01-46/47/48).
+		// Try the docked headset (address 10) first, then wireless (address 4).
+		for _, probe := range []struct {
+			address byte
+			timeout time.Duration
+		}{{10, probeTimeout}, {4, gnpAddress4Timeout}} {
+			payload, err := gnpQueryPayloadWithDataTimeout(h, probe.address, nextSeq(), gnpClassDevInfo, gnpOpDeviceInfo, nil, probe.timeout)
+			if err == nil {
+				if variant, ok := decodeDeviceVariant(payload); ok && strings.HasPrefix(variant, "01-") {
+					return variant
+				}
+			}
+		}
+	}
+	for _, destination := range firmwareReadDestinations(device) {
+		payload, err := gnpQueryPayloadWithDataTimeout(h, destination, nextSeq(), gnpClassDevInfo, gnpOpDeviceInfo, nil, probeTimeout)
+		if err == nil {
+			if variant, ok := decodeDeviceVariant(payload); ok {
+				return variant
+			}
+		}
+	}
+	return ""
 }
 
 func discoverGNPControlEndpoint(device *jabra_DeviceInfo) (string, byte, bool) {
@@ -1142,6 +1181,45 @@ func refreshSelectedDeviceData() {
 	}
 }
 
+const dectChildIdentityRefreshInterval = 30 * time.Second
+
+func queryDongleChildIdentity(
+	transport firmwaretool.OtaTransport,
+	parent *jabra_DeviceInfo,
+	existing *jabra_DeviceInfo,
+	now time.Time,
+) (productID uint16, name, serial string, refreshedIdentity bool, err error) {
+	productID, err = firmwaretool.QueryChildProductID(transport, nextSeq(), gnpAddress4Timeout)
+	if err != nil || productID == 0 {
+		return productID, "", "", false, err
+	}
+	needsSerial := firmwaretool.SupportsWirelessFirmware(parent.productID, productID)
+	// Address-4 replies on DECT bases take ~500ms each. When the paired child's
+	// PID has not changed and its name/serial were recently confirmed, skip the
+	// extra two address-4 queries on every 2-second poll so gnpIOMu stays free.
+	if firmwaretool.IsEngageDECTBase(parent.productID) &&
+		existing != nil &&
+		existing.productID == productID &&
+		existing.deviceName != "" &&
+		(!needsSerial || existing.serialNumber != "") &&
+		!existing.childIdentityAt.IsZero() &&
+		now.Sub(existing.childIdentityAt) >= 0 &&
+		now.Sub(existing.childIdentityAt) < dectChildIdentityRefreshInterval {
+		return productID, existing.deviceName, existing.serialNumber, false, nil
+	}
+	name, err = firmwaretool.QueryChildName(transport, nextSeq(), gnpAddress4Timeout)
+	if err != nil {
+		return productID, "", "", false, err
+	}
+	if needsSerial {
+		serial, err = firmwaretool.QueryChildSerial(transport, nextSeq(), gnpAddress4Timeout)
+		if err == nil && serial == "" {
+			err = errors.New("wireless headset serial is unavailable")
+		}
+	}
+	return productID, name, serial, true, err
+}
+
 func refreshDongleChildDevice() {
 	defer applySelectedConnectionPreference()
 	dongle, exists := selectedDongleSnapshot()
@@ -1164,6 +1242,15 @@ func refreshDongleChildDevice() {
 	}
 	defer permit.release()
 
+	var existingChild *jabra_DeviceInfo
+	for _, device := range deviceSnapshots() {
+		if device != nil && device.deviceConnection == deviceConnectionType_BT && device.parentDeviceID == dongle.deviceID {
+			existingChild = device
+			break
+		}
+	}
+
+	now := time.Now()
 	gnpIOMu.Lock()
 	transport, err := firmwaretool.OpenControlHidraw(dongle.hidrawPath)
 	if err == nil {
@@ -1172,17 +1259,9 @@ func refreshDongleChildDevice() {
 	var productID uint16
 	var name string
 	var serial string
+	var refreshedIdentity bool
 	if err == nil {
-		productID, err = firmwaretool.QueryChildProductID(transport, nextSeq(), 750*time.Millisecond)
-	}
-	if err == nil && productID != 0 {
-		name, err = firmwaretool.QueryChildName(transport, nextSeq(), 750*time.Millisecond)
-	}
-	if err == nil && firmwaretool.SupportsWirelessFirmware(dongle.productID, productID) {
-		serial, err = firmwaretool.QueryChildSerial(transport, nextSeq(), 750*time.Millisecond)
-		if err == nil && serial == "" {
-			err = errors.New("wireless headset serial is unavailable")
-		}
+		productID, name, serial, refreshedIdentity, err = queryDongleChildIdentity(transport, dongle, existingChild, now)
 	}
 	gnpIOMu.Unlock()
 	if errors.Is(err, errControlBusy) {
@@ -1195,7 +1274,7 @@ func refreshDongleChildDevice() {
 	if strings.TrimSpace(name) == "" {
 		name = fmt.Sprintf("Jabra headset (PID %04x)", productID)
 	}
-	changed := upsertDongleChildIdentity(dongle.deviceID, productID, name, serial)
+	changed := upsertDongleChildIdentityAt(dongle.deviceID, productID, name, serial, refreshedIdentity, now)
 	if refreshDongleChildMetadata(dongle.deviceID) {
 		changed = true
 	}
@@ -1209,6 +1288,10 @@ func upsertDongleChild(parentID, productID uint16, name string) bool {
 }
 
 func upsertDongleChildIdentity(parentID, productID uint16, name, serial string) bool {
+	return upsertDongleChildIdentityAt(parentID, productID, name, serial, true, time.Now())
+}
+
+func upsertDongleChildIdentityAt(parentID, productID uint16, name, serial string, refreshedIdentity bool, now time.Time) bool {
 	deviceStateMu.Lock()
 	defer deviceStateMu.Unlock()
 	dongleChildMisses = 0
@@ -1226,6 +1309,9 @@ func upsertDongleChildIdentity(parentID, productID uint16, name, serial string) 
 				device.instance = newDeviceInstance()
 				device.firmwareVersion, device.variantType, device.serialNumber = "", "", ""
 				device.metadataProbeAt = time.Time{}
+				device.childIdentityAt = now
+			} else if refreshedIdentity {
+				device.childIdentityAt = now
 			}
 			if serial != "" {
 				device.serialNumber = serial
@@ -1254,11 +1340,28 @@ func upsertDongleChildIdentity(parentID, productID uint16, name, serial string) 
 		parentDeviceID:   parentID,
 		deviceConnection: deviceConnectionType_BT,
 		featureFlags:     &featureFlags{},
+		childIdentityAt:  now,
 	}
 	if selectedHeadset == -1 {
 		selectedHeadset = id
 	}
 	return true
+}
+
+func propagateDECTHeadsetVariant(parentID uint16, variant string) bool {
+	if !strings.HasPrefix(strings.ToUpper(variant), "01-") {
+		return false
+	}
+	propagated := false
+	updateDeviceByID(parentID, func(stored *jabra_DeviceInfo) {
+		if stored.deviceConnection == deviceConnectionType_USB &&
+			firmwaretool.IsEngageDECTBase(stored.productID) &&
+			!strings.HasPrefix(strings.ToUpper(stored.variantType), "01-") {
+			stored.variantType = variant
+			propagated = true
+		}
+	})
+	return propagated
 }
 
 func refreshDongleChildMetadata(parentID uint16) bool {
@@ -1273,10 +1376,10 @@ func refreshDongleChildMetadata(parentID uint16) bool {
 		return false
 	}
 	if child.firmwareVersion != "" && child.variantType != "" {
-		return false
+		return propagateDECTHeadsetVariant(parentID, child.variantType)
 	}
 	if !child.metadataProbeAt.IsZero() && time.Since(child.metadataProbeAt) < 30*time.Second {
-		return false
+		return propagateDECTHeadsetVariant(parentID, child.variantType)
 	}
 	now := time.Now()
 	updateDeviceByID(child.deviceID, func(stored *jabra_DeviceInfo) {
@@ -1294,8 +1397,9 @@ func refreshDongleChildMetadata(parentID uint16) bool {
 			variant = value
 		}
 	}
+	propagated := propagateDECTHeadsetVariant(parentID, variant)
 	if version == child.firmwareVersion && variant == child.variantType {
-		return false
+		return propagated
 	}
 	updateDeviceByID(child.deviceID, func(stored *jabra_DeviceInfo) {
 		stored.firmwareVersion = version
@@ -1802,7 +1906,7 @@ func readGNPBatteryStatus(device *jabra_DeviceInfo) (*batteryStatus, error) {
 	}
 	defer h.close()
 	payload, err := gnpQueryPayloadWithDataTimeout(
-		h, destination, nextSeq(), gnpClassStatus, gnpOpBattery, nil, 900*time.Millisecond,
+		h, destination, nextSeq(), gnpClassStatus, gnpOpBattery, nil, gnpQueryTimeout(destination),
 	)
 	if err != nil {
 		return nil, err
@@ -1973,7 +2077,7 @@ func readFirmwareVersion(dev *jabra_DeviceInfo) (string, error) {
 	destinations = uniqueDestinations(destinations)
 	for _, destination := range destinations {
 		payload, readErr := gnpQueryPayloadWithDataTimeout(
-			h, destination, nextSeq(), gnpClassDevInfo, gnpOpFirmwareVer, nil, 900*time.Millisecond,
+			h, destination, nextSeq(), gnpClassDevInfo, gnpOpFirmwareVer, nil, gnpQueryTimeout(destination),
 		)
 		if readErr != nil {
 			failures = append(failures, fmt.Sprintf("address %d: %v", destination, readErr))
@@ -1995,7 +2099,7 @@ func readDeviceVariant(dev *jabra_DeviceInfo) (string, error) {
 	}
 	defer h.close()
 	payload, err := gnpQueryPayloadWithDataTimeout(
-		h, destination, nextSeq(), gnpClassDevInfo, gnpOpDeviceInfo, nil, 900*time.Millisecond,
+		h, destination, nextSeq(), gnpClassDevInfo, gnpOpDeviceInfo, nil, gnpQueryTimeout(destination),
 	)
 	if err != nil {
 		return "", err
@@ -2049,6 +2153,14 @@ func firmwareReadDestinations(dev *jabra_DeviceInfo) []byte {
 	}
 	if dev != nil && dev.deviceConnection == deviceConnectionType_BT {
 		appendDestination(4)
+		return destinations
+	}
+	if dev != nil && firmwaretool.IsEngageDECTBase(dev.productID) {
+		// Engage DECT bases manage settings and firmware on address 1 (or 8).
+		// Never lock onto address 3 (the display controller on Engage 75 / 75 SE).
+		for _, destination := range []byte{1, gnpSrcHost} {
+			appendDestination(destination)
+		}
 		return destinations
 	}
 	// Direct headsets normally answer at HS_BT_USB (8), while controllers,

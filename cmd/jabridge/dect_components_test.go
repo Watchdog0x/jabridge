@@ -217,12 +217,25 @@ func TestDECTDebugOldServiceIsExplicitlyNotTested(t *testing.T) {
 		t.Fatal(out.String())
 	}
 }
-func TestDECTPrimaryDiscoveryRemainsDeferred(t *testing.T) {
-	d := &jabra_DeviceInfo{productID: 0x1113, deviceConnection: deviceConnectionType_USB}
-	var seen []byte
-	_, address, ok := firstResponsiveGNPEndpoint([]string{"fixture"}, firmwareReadDestinations(d), func(_ string, a byte) bool { seen = append(seen, a); return a == 3 })
-	if !ok || address != 3 || len(seen) != 2 || seen[0] != 8 || seen[1] != 3 {
-		t.Fatal("stage1 changed primary discovery", address, seen)
+func TestDECTPrimaryDiscoveryPrefersBaseOverDisplay(t *testing.T) {
+	for _, pid := range []uint16{0x1113, 0x1142, 0x1123} {
+		d := &jabra_DeviceInfo{productID: pid, deviceConnection: deviceConnectionType_USB}
+		var seen []byte
+		_, address, ok := firstResponsiveGNPEndpoint([]string{"fixture"}, firmwareReadDestinations(d), func(_ string, a byte) bool {
+			seen = append(seen, a)
+			return a == 1 || a == 3
+		})
+		if !ok || address != 1 || len(seen) != 1 || seen[0] != 1 {
+			t.Fatalf("PID 0x%04x primary discovery = addr %d seen %v, want addr 1 seen [1]", pid, address, seen)
+		}
+		seen = nil
+		_, address, ok = firstResponsiveGNPEndpoint([]string{"fixture"}, firmwareReadDestinations(d), func(_ string, a byte) bool {
+			seen = append(seen, a)
+			return a == 3
+		})
+		if ok || len(seen) != 2 || seen[0] != 1 || seen[1] != 8 {
+			t.Fatalf("PID 0x%04x unexpectedly probed display addr 3: ok=%v addr=%d seen=%v", pid, ok, address, seen)
+		}
 	}
 }
 func TestDECTPortClassUsesExistingRuntimeMap(t *testing.T) {

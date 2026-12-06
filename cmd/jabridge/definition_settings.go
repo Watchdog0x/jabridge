@@ -74,35 +74,61 @@ func definitionCoveredProperties(device *jabra_DeviceInfo, scope settingScope, c
 	return covered
 }
 
-// staticSettingKeys lists the keys hand-written rows use.
+// staticSettingKeys lists the keys hand-written rows use for a scope.
 func staticSettingKeys(scope settingScope) map[string]bool {
-	keys := map[string]bool{"equalizer": true, "voice-language": true}
+	keys := map[string]bool{}
 	for _, definition := range settingDefinitions(scope) {
 		keys[definition.Key] = true
 	}
 	for _, definition := range choiceSettingDefinitions(scope) {
 		keys[definition.Key] = true
 	}
-	for _, definition := range headsetTextSettingDefinitions {
-		keys[definition.Key] = true
+	if scope == settingScopeHeadset {
+		keys["equalizer"] = true
+		keys["voice-language"] = true
+		for _, definition := range headsetTextSettingDefinitions {
+			keys[definition.Key] = true
+		}
 	}
 	return keys
 }
 
-// staticSettingReads lists the queries hand-written rows send on a device.
+func staticSettingActiveForCatalog(scope settingScope, capabilities *modelcatalog.Capabilities, properties []string) bool {
+	if capabilities == nil || scope != settingScopeHeadset || len(properties) == 0 {
+		return true
+	}
+	_, ok := firstCatalogProperty(capabilities, properties)
+	return ok
+}
+
+// staticSettingReads lists the default-address queries hand-written rows send
+// on a device. Rows with an explicit non-zero Destination target a separate
+// endpoint (such as a controller or docked headset) and must not shadow
+// default-address property definitions.
 func staticSettingReads(device *jabra_DeviceInfo, scope settingScope, capabilities *modelcatalog.Capabilities) map[definitionReadKey]bool {
 	reads := map[definitionReadKey]bool{}
 	for _, definition := range settingDefinitions(scope) {
+		if definition.Destination != 0 || !staticSettingActiveForCatalog(scope, capabilities, definition.CatalogProperties) {
+			continue
+		}
 		reads[definitionReadKey{definition.Class, definition.Op, string(definition.Request)}] = true
 	}
 	for _, definition := range activeChoiceDefinitions(device, scope, capabilities) {
+		if definition.Destination != 0 || !staticSettingActiveForCatalog(scope, capabilities, definition.CatalogProperties) {
+			continue
+		}
 		reads[definitionReadKey{definition.Class, definition.Op, string(definition.Request)}] = true
 	}
 	if scope == settingScopeHeadset {
 		for _, definition := range headsetTextSettingDefinitions {
+			if definition.Destination != 0 || !staticSettingActiveForCatalog(scope, capabilities, definition.CatalogProperties) {
+				continue
+			}
 			reads[definitionReadKey{definition.Class, definition.Op, ""}] = true
 		}
-		reads[definitionReadKey{gnpClassConfig, 0x74, ""}] = true
+		if staticSettingActiveForCatalog(scope, capabilities, []string{"currentVoiceLanguage"}) {
+			reads[definitionReadKey{gnpClassConfig, 0x74, ""}] = true
+		}
 	}
 	return reads
 }
@@ -150,6 +176,29 @@ func definitionSettingLabel(property modelcatalog.Property, name string) string 
 	return modelcatalog.DisplayText(strings.Join(words, " "))
 }
 
+func sharedCatalogSettingID(capabilities *modelcatalog.Capabilities, settingID string) bool {
+	if capabilities == nil || strings.TrimSpace(settingID) == "" {
+		return false
+	}
+	count := 0
+	for _, property := range capabilities.Properties {
+		if strings.EqualFold(property.SettingID, settingID) {
+			count++
+			if count > 1 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func definitionSettingLabelForCatalog(capabilities *modelcatalog.Capabilities, property modelcatalog.Property, name string) string {
+	if sharedCatalogSettingID(capabilities, property.SettingID) {
+		return definitionSettingLabel(modelcatalog.Property{}, name)
+	}
+	return definitionSettingLabel(property, name)
+}
+
 // readDefinitionSettings lists the catalog properties of a device that no
 // hand-written row covers, read through Jabra's property definitions.
 func readDefinitionSettings(device *jabra_DeviceInfo, scope settingScope, capabilities *modelcatalog.Capabilities) []deviceSettingValue {
@@ -163,7 +212,7 @@ func definitionDeviceQuery(device *jabra_DeviceInfo) definitionQuery {
 			return nil, err
 		}
 		defer h.close()
-		return gnpQueryPayloadWithDataTimeout(h, destination, nextSeq(), class, op, request, 900*time.Millisecond)
+		return gnpQueryPayloadWithDataTimeout(h, destination, nextSeq(), class, op, request, gnpQueryTimeout(destination))
 	}
 }
 
@@ -262,7 +311,7 @@ func readDefinitionSettingsSnapshot(device *jabra_DeviceInfo, scope settingScope
 // kinds: booleans as on/off rows, enums as choices, whole numbers as text.
 // Every row is read-only.
 func definitionSettingRow(device *jabra_DeviceInfo, scope settingScope, key string, property propdefs.Property, catalog modelcatalog.Property, capabilities *modelcatalog.Capabilities, value any) (deviceSettingValue, bool) {
-	label := definitionSettingLabel(catalog, property.Name)
+	label := definitionSettingLabelForCatalog(capabilities, catalog, property.Name)
 	metadata := bindSettingCatalogMetadata(device, key, 0, catalog, capabilities)
 	provenance := settingProvenance{Sources: settingSourceCatalog | settingSourceDeviceRead | settingSourceDefinition, Reason: definitionReadOnlyReason}
 	if exactSettingProfile(capabilities) {
