@@ -30,7 +30,7 @@ import (
 // Debug reports are assembled from selected fields, never raw logs or packets.
 func runDebug(args []string) error {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		fmt.Println("Usage: jabridge debug [--buttons | --guided] [--dect-image-info] [--output FILE]\nCollects device/report layouts, model settings/events/commands, native reads and service history.\nInteractive terminals include a 20-second passive observation; --buttons=false skips it.\n--guided lets you choose the physical controls to test, including no buttons/wheel.\n--dect-image-info adds opt-in image information reads for Engage 75 USB 1113; no restart or update is requested.\nNormal device controls still act. Private identities, typed text and raw device payloads are omitted.")
+		fmt.Println("Usage: jabridge debug [--buttons | --guided] [--dect-image-info] [--output FILE]\nCollects device/report layouts, model settings/events/commands, native reads and service history.\nInteractive terminals include a 20-second passive observation; --buttons=false skips it.\n--guided lets you choose the physical controls to test, including no buttons/wheel.\n--dect-image-info adds opt-in image information reads for supported Engage DECT bases; no restart or update is requested.\nNormal device controls still act. Private identities, typed text and raw device payloads are omitted.")
 		return nil
 	}
 	flags := flag.NewFlagSet("debug", flag.ContinueOnError)
@@ -38,7 +38,7 @@ func runDebug(args []string) error {
 	path := flags.String("output", "", "save report")
 	buttons := flags.Bool("buttons", term.IsTerminal(int(os.Stdin.Fd())), "observe button events")
 	guided := flags.Bool("guided", false, "guided button mapping")
-	imageInfo := flags.Bool("dect-image-info", false, "opt-in runtime firmware image reads for Engage 75 USB 1113")
+	imageInfo := flags.Bool("dect-image-info", false, "opt-in runtime firmware image reads for supported Engage DECT bases")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}

@@ -35,11 +35,11 @@ func sitelAreaKind(target byte) (byte, error) {
 func prepareSitelTransfer(ctx context.Context, peer sitelRequest, images []sitelPlannedImage, wanted string) (sitelDeviceInfo, []sitelPreparedImage, error) {
 	body, err := peer.request(ctx, 0, nil)
 	if err != nil {
-		return sitelDeviceInfo{}, nil, err
+		return sitelDeviceInfo{}, nil, fmt.Errorf("sitel bootloader info (op 0x00): %w", err)
 	}
 	info, err := decodeSitelInfo(body)
 	if err != nil {
-		return info, nil, err
+		return info, nil, fmt.Errorf("decode sitel bootloader info (op 0x00): %w", err)
 	}
 	if info.Mode == 1 {
 		return info, nil, errors.New("sitel endpoint is still in application mode")
@@ -75,15 +75,15 @@ func prepareSitelTargets(ctx context.Context, peer sitelRequest, images []sitelP
 		}
 		body, err := peer.request(ctx, 1, []byte{mode, kind})
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("sitel target %d (address %s, area %d, op 0x01): %w", target, address, kind, err)
 		}
 		area, err := decodeSitelArea(body)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("sitel target %d (address %s, decode area %d, op 0x01): %w", target, address, kind, err)
 		}
 		value, err := prepareSitelImage(target, image.Segments, area, info, image.File.Version)
 		if err != nil {
-			return nil, fmt.Errorf("target %d: %w", target, err)
+			return nil, fmt.Errorf("target %d (address %s): %w", target, address, err)
 		}
 		for _, prior := range prepared {
 			if uint64(area.Address) < uint64(prior.Area.Address)+uint64(prior.Area.Size) && uint64(prior.Area.Address) < uint64(area.Address)+uint64(area.Size) {
@@ -106,10 +106,10 @@ func sitelCRCMatches(ctx context.Context, peer sitelRequest, segment hexImageSeg
 		binary.LittleEndian.PutUint32(payload[4:], uint32(end-start))
 		body, err := peer.request(ctx, 4, payload)
 		if err != nil {
-			return false, err
+			return false, fmt.Errorf("sitel CRC check at 0x%x+%d (op 0x04): %w", segment.Address+uint32(start), end-start, err)
 		}
 		if len(body) != 2 {
-			return false, errors.New("invalid Sitel CRC reply")
+			return false, fmt.Errorf("invalid Sitel CRC reply at 0x%x+%d (op 0x04)", segment.Address+uint32(start), end-start)
 		}
 		got := binary.LittleEndian.Uint16(body)
 		legacy = legacy && got == sitelCRC(segment.Data[start:end], true)
@@ -190,14 +190,14 @@ func transferSitelImage(ctx context.Context, peer sitelRequest, image sitelPrepa
 	}
 	for index, address := range addresses {
 		if err := ctx.Err(); err != nil {
-			return err
+			return fmt.Errorf("transfer target %d before sector 0x%x: %w", image.Target, address, err)
 		}
 		pieces := sectors[address]
 		changed := false
 		for _, piece := range pieces {
 			match, err := sitelCRCMatches(ctx, peer, piece)
 			if err != nil {
-				return err
+				return fmt.Errorf("transfer target %d pre-erase CRC (sector 0x%x): %w", image.Target, address, err)
 			}
 			changed = changed || !match
 		}
@@ -205,7 +205,7 @@ func transferSitelImage(ctx context.Context, peer sitelRequest, image sitelPrepa
 			payload := make([]byte, 4)
 			binary.LittleEndian.PutUint32(payload, address)
 			if err := sitelStatus(peer.request(ctx, 2, payload)); err != nil {
-				return fmt.Errorf("erase sector %x: %w", address, err)
+				return fmt.Errorf("transfer target %d erase sector %x (op 0x02): %w", image.Target, address, err)
 			}
 			for _, piece := range pieces {
 				for offset := 0; offset < len(piece.Data); {
@@ -214,16 +214,16 @@ func transferSitelImage(ctx context.Context, peer sitelRequest, image sitelPrepa
 					binary.LittleEndian.PutUint32(payload, piece.Address+uint32(offset))
 					copy(payload[4:], piece.Data[offset:offset+count])
 					if err := sitelStatus(peer.request(ctx, 3, payload)); err != nil {
-						return fmt.Errorf("write %x: %w", piece.Address+uint32(offset), err)
+						return fmt.Errorf("transfer target %d write %x (op 0x03): %w", image.Target, piece.Address+uint32(offset), err)
 					}
 					offset += count
 				}
 				match, err := sitelCRCMatches(ctx, peer, piece)
 				if err != nil {
-					return err
+					return fmt.Errorf("transfer target %d post-write CRC (0x%x): %w", image.Target, piece.Address, err)
 				}
 				if !match {
-					return fmt.Errorf("sitel verification failed at %x", piece.Address)
+					return fmt.Errorf("sitel verification failed for target %d at %x", image.Target, piece.Address)
 				}
 			}
 		}
@@ -243,10 +243,10 @@ func verifySitelImage(ctx context.Context, peer sitelRequest, image sitelPrepare
 		for _, piece := range sectors[address] {
 			match, err := sitelCRCMatches(ctx, peer, piece)
 			if err != nil {
-				return err
+				return fmt.Errorf("final verify target %d CRC (0x%x): %w", image.Target, piece.Address, err)
 			}
 			if !match {
-				return fmt.Errorf("final Sitel image verification failed at %x", piece.Address)
+				return fmt.Errorf("final Sitel image verification failed for target %d at %x", image.Target, piece.Address)
 			}
 		}
 	}

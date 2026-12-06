@@ -100,9 +100,11 @@ func TestDECTImageInfoOldServiceAndUnsupportedNoIO(t *testing.T) {
 		calls++
 		return nil, nil
 	}
-	updateDeviceByID(0, func(d *jabra_DeviceInfo) { d.productID = 0x1110 })
-	if _, err := (&jabraAPIBridge{}).DECTImageInfo(context.Background(), 0); err == nil || calls != 0 {
-		t.Fatal("unqualified variant queried", err, calls)
+	for _, unsupported := range []uint16{0x1111, 0x1119, 0x1021, 0x1016} {
+		updateDeviceByID(0, func(d *jabra_DeviceInfo) { d.productID = unsupported })
+		if _, err := (&jabraAPIBridge{}).DECTImageInfo(context.Background(), 0); err == nil || calls != 0 {
+			t.Fatalf("unsupported PID 0x%04x queried: err=%v calls=%d", unsupported, err, calls)
+		}
 	}
 	updateDeviceByID(0, func(d *jabra_DeviceInfo) { d.productID = 0x1113; d.isDongle = true })
 	if _, err := (&jabraAPIBridge{}).DECTImageInfo(context.Background(), 0); err == nil || calls != 0 {

@@ -18,12 +18,16 @@ const (
 	engage75RadioAddress   byte = 2
 )
 
-// Inspection uses the published Engage 75 component map, never a sibling PID.
-func DECTInspectionSupported(pid uint16) bool { return engage75Profile.runtime(pid) }
+// Inspection covers published Sitel DECT runtime bases from sitelDECTProfileForPID.
+func DECTInspectionSupported(pid uint16) bool {
+	profile, ok := sitelDECTProfileForPID(pid)
+	return ok && profile.runtime(pid)
+}
 
-// Addresses describe roles only for this family, not for every GNP device.
+// Addresses describe roles only for the matched Sitel DECT family, not every GNP device.
 func DECTComponentRole(pid uint16, address byte) string {
-	if !DECTInspectionSupported(pid) {
+	profile, ok := sitelDECTProfileForPID(pid)
+	if !ok || !profile.runtime(pid) {
 		return ""
 	}
 	switch address {
@@ -32,9 +36,16 @@ func DECTComponentRole(pid uint16, address byte) string {
 	case dectHeadsetAddress:
 		return "headset"
 	case engage75DisplayAddress:
-		return "display controller"
+		if profile.MMIImagePID != 0 {
+			return "display controller"
+		}
 	case engage75RadioAddress:
-		return "radio"
+		if profile.MMIImagePID != 0 {
+			return "radio"
+		}
+		if profile.USBImagePID != 0 {
+			return "USB controller"
+		}
 	}
 	return ""
 }
@@ -242,30 +253,52 @@ type dectReadOnlyIO struct {
 	next      csrStageIO
 	validate  func() error
 	usbSerial bool
+	profile   *sitelDECTProfile
 	changed   bool
 }
 
 func allowedDECTIdentityQuery(address, op byte, usbSerial bool) bool {
+	return allowedDECTIdentityQueryForProfile(engage75Profile, address, op, usbSerial)
+}
+
+func allowedDECTIdentityQueryForProfile(profile sitelDECTProfile, address, op byte, usbSerial bool) bool {
 	switch address {
 	case 1, 8:
 		switch op {
-		case 0x11, 2, 3, 0x13, 0x14, 9, 6, 7, 0x22, 0x21:
+		case 0x11, 2, 3, 0x13, 0x14:
 			return true
 		case 1:
 			return !usbSerial
+		case 9, 6, 7:
+			return profile.MMIImagePID != 0
+		case 0x22, 0x21:
+			return !profile.Legacy
 		}
 	case dectHeadsetAddress:
 		switch op {
-		case 0x11, 1, 2, 3, 0x13, 0x22, 0x21:
+		case 0x11, 1, 2, 3, 0x13:
 			return true
+		case 0x22, 0x21:
+			return !profile.Legacy
 		}
 	case engage75DisplayAddress:
+		if profile.MMIImagePID == 0 {
+			return false
+		}
 		switch op {
 		case 0x11, 1, 2, 3, 0x13:
 			return true
 		}
 	case engage75RadioAddress:
-		return op == 3
+		if profile.MMIImagePID != 0 {
+			return op == 3
+		}
+		if profile.USBImagePID != 0 {
+			switch op {
+			case 0x11, 1, 2, 3, 0x13:
+				return true
+			}
+		}
 	}
 	return false
 }
@@ -273,7 +306,11 @@ func (io *dectReadOnlyIO) Write(ctx context.Context, report []byte) error {
 	if io.changed {
 		return managementNotSent(ErrDECTInspectionChanged)
 	}
-	if len(report) < 7 || report[0] != 5 || report[4] != 0x46 || report[5] != 2 || !allowedDECTIdentityQuery(report[1], report[6], io.usbSerial) {
+	profile := engage75Profile
+	if io.profile != nil {
+		profile = *io.profile
+	}
+	if len(report) < 7 || report[0] != 5 || report[4] != 0x46 || report[5] != 2 || !allowedDECTIdentityQueryForProfile(profile, report[1], report[6], io.usbSerial) {
 		return managementNotSent(errors.New("request is outside the DECT identity read allowlist"))
 	}
 	if err := io.validate(); err != nil {
@@ -298,7 +335,7 @@ func (io *dectReadOnlyIO) Read(ctx context.Context) ([]byte, error) {
 // Its attachment is freshly bound by the service; results are not cached.
 func InspectDECTComponents(ctx context.Context, binding *ControlBinding) (DECTComponentReport, error) {
 	if binding == nil || binding.device.VendorID != JabraVendorID || binding.device.ViaDongle || !DECTInspectionSupported(binding.device.ProductID) {
-		return DECTComponentReport{}, errors.New("DECT component inspection requires a bound Engage 75 runtime base")
+		return DECTComponentReport{}, errors.New("DECT component inspection requires a bound Sitel DECT runtime base")
 	}
 	if err := binding.Validate(); err != nil {
 		return DECTComponentReport{}, ErrDECTInspectionChanged
@@ -326,6 +363,9 @@ func (d *dectInspector) skip(role string, address, op byte, step, reason string)
 	d.report.Checks = append(d.report.Checks, DECTComponentCheck{Role: role, Address: address, Query: fmt.Sprintf("%s (0x%02x)", dectQueryName(op), op), Step: step, State: "NOT TESTED", Detail: reason})
 }
 func (d *dectInspector) read(role string, address, op byte, step string, blocking bool, decode func([]byte) (string, error)) ([]byte, error) {
+	return d.readWithPolicy(role, address, op, step, blocking, false, decode)
+}
+func (d *dectInspector) readWithPolicy(role string, address, op byte, step string, blocking, optionalReject bool, decode func([]byte) (string, error)) ([]byte, error) {
 	if d.timedOut[address] || d.invalidBase[address] || d.ctx.Err() != nil {
 		reason := "skipped after timeout"
 		if d.invalidBase[address] {
@@ -343,6 +383,11 @@ func (d *dectInspector) read(role string, address, op byte, step string, blockin
 	}
 	started := time.Now()
 	data, err := d.runtime.exchangeTimeout(d.ctx, address, 2, 0x40, []byte{op}, d.queryTimeout)
+	if optionalReject && errors.Is(err, errSitelRejected) {
+		detail := dectFailure(role, address, op, err).Error() + " (optional on legacy DECT base)"
+		d.report.Checks = append(d.report.Checks, DECTComponentCheck{Role: role, Address: address, Query: fmt.Sprintf("%s (0x%02x)", dectQueryName(op), op), Step: step, State: "INFO", Detail: detail, ElapsedMS: time.Since(started).Milliseconds()})
+		return nil, nil
+	}
 	detail := ""
 	if err == nil {
 		detail, err = decode(data)
@@ -385,7 +430,7 @@ func dectVersionDetail(data []byte) (string, error) {
 	}
 	return value, nil
 }
-func (d *dectInspector) component(role string, address byte, boot uint16, usbSerial bool) {
+func (d *dectInspector) component(role string, address byte, boot uint16, usbSerial, legacy bool) {
 	const step = "component identity"
 	if address == 0 {
 		for _, op := range []byte{0x11, 1, 2, 3, 0x13} {
@@ -402,12 +447,15 @@ func (d *dectInspector) component(role string, address byte, boot uint16, usbSer
 	} else if usbSerial {
 		d.report.Checks = append(d.report.Checks, DECTComponentCheck{Role: role, Address: address, Query: "serial", Step: step, State: "INFO", Detail: "present (bound USB serial; no serial query sent)"})
 	} else {
-		_, _ = d.read(role, address, 1, step, true, func(data []byte) (string, error) {
+		_, _ = d.readWithPolicy(role, address, 1, step, true, legacy, func(data []byte) (string, error) {
 			value, err := decodeDECTSerial(data)
 			if err != nil {
 				return "", err
 			}
 			if value == "" {
+				if legacy {
+					return "absent (optional on legacy DECT base)", nil
+				}
 				return "", dectValueError("component has no readable serial")
 			}
 			return "present", nil
@@ -415,7 +463,7 @@ func (d *dectInspector) component(role string, address byte, boot uint16, usbSer
 	}
 	_, _ = d.read(role, address, 2, step, true, func(data []byte) (string, error) { return decodeDECTVariant(data) })
 	_, _ = d.read(role, address, 3, step, true, dectVersionDetail)
-	_, _ = d.read(role, address, 0x13, step, true, func(data []byte) (string, error) {
+	_, _ = d.readWithPolicy(role, address, 0x13, step, true, legacy, func(data []byte) (string, error) {
 		pid, err := decodeDECTBootID(data, boot)
 		if err != nil {
 			return "", err
@@ -424,7 +472,8 @@ func (d *dectInspector) component(role string, address byte, boot uint16, usbSer
 	})
 }
 func inspectDECTComponents(ctx context.Context, device USBDevice, io csrStageIO, validate func() error, queryTimeout, totalTimeout time.Duration) (DECTComponentReport, error) {
-	if device.VendorID != JabraVendorID || device.ViaDongle || !DECTInspectionSupported(device.ProductID) {
+	profile, ok := sitelDECTProfileForPID(device.ProductID)
+	if device.VendorID != JabraVendorID || device.ViaDongle || !ok || !profile.runtime(device.ProductID) {
 		return DECTComponentReport{}, errors.New("unsupported DECT inspection target")
 	}
 	if err := validate(); err != nil {
@@ -432,7 +481,7 @@ func inspectDECTComponents(ctx context.Context, device USBDevice, io csrStageIO,
 	}
 	bounded, cancel := context.WithTimeout(ctx, totalTimeout)
 	defer cancel()
-	guard := &dectReadOnlyIO{next: io, validate: validate, usbSerial: device.Serial != ""}
+	guard := &dectReadOnlyIO{next: io, validate: validate, usbSerial: device.Serial != "", profile: &profile}
 	d := &dectInspector{ctx: bounded, runtime: &sitelRuntime{io: guard}, queryTimeout: queryTimeout, timedOut: map[byte]bool{}, invalidBase: map[byte]bool{}}
 	var base byte
 	var probes []error
@@ -442,7 +491,7 @@ func inspectDECTComponents(ctx context.Context, device USBDevice, io csrStageIO,
 			if err != nil {
 				return "", err
 			}
-			if pid != device.ProductID && pid != engage75Profile.BootPID {
+			if pid != device.ProductID && pid != profile.BootPID {
 				return "", dectValueError("base identity does not match USB")
 			}
 			return fmt.Sprintf("0x%04x", pid), nil
@@ -456,9 +505,9 @@ func inspectDECTComponents(ctx context.Context, device USBDevice, io csrStageIO,
 	if base == 0 {
 		d.stop = fmt.Errorf("DECT base identity does not match USB: %w", errors.Join(probes...))
 	}
-	d.component("base", base, engage75Profile.BootPID, device.Serial != "")
+	d.component("base", base, profile.BootPID, device.Serial != "", profile.Legacy)
 	if base != 0 {
-		_, _ = d.read("base", base, 0x14, "base protocols", true, func(data []byte) (string, error) {
+		_, _ = d.readWithPolicy("base", base, 0x14, "base protocols", true, profile.Legacy, func(data []byte) (string, error) {
 			if err := validateDECTProtocols(data); err != nil {
 				return "", err
 			}
@@ -467,59 +516,67 @@ func inspectDECTComponents(ctx context.Context, device USBDevice, io csrStageIO,
 	} else {
 		d.skip("base", 0, 0x14, "base protocols", "no matching base")
 	}
-	d.component("headset", dectHeadsetAddress, engage75Profile.HeadsetImagePID, false)
-	d.component("display", engage75DisplayAddress, engage75Profile.MMIImagePID, false)
-	_, radioErr := d.read("radio", engage75RadioAddress, 3, "radio version", false, dectVersionDetail)
-	var radioValue *dectParsedError
-	if errors.As(radioErr, &radioValue) && radioValue.label == "invalid version format" {
-		d.report.Checks[len(d.report.Checks)-1].State = "BLOCKED"
-		if d.stop == nil {
-			d.stop = radioErr
-		}
+	d.component("headset", dectHeadsetAddress, profile.HeadsetImagePID, false, profile.Legacy)
+	if profile.USBImagePID != 0 {
+		d.component("USB controller", engage75RadioAddress, profile.USBImagePID, false, profile.Legacy)
 	}
-	for _, op := range []byte{9, 6, 7} {
-		if base == 0 {
-			d.skip("base", 0, op, "base resources", "no matching base")
-			continue
-		}
-		decode := dectVersionDetail
-		if op == 7 {
-			decode = func(data []byte) (string, error) {
-				v, err := decodeDECTRegion(data)
-				if err != nil {
-					return "", err
-				}
-				if v != 7 {
-					return "", dectValueError("engage 75 language region does not match its archive")
-				}
-				return fmt.Sprint(v), nil
+	var radioErr error
+	if profile.MMIImagePID != 0 {
+		d.component("display", engage75DisplayAddress, profile.MMIImagePID, false, false)
+		_, radioErr = d.read("radio", engage75RadioAddress, 3, "radio version", false, dectVersionDetail)
+		var radioValue *dectParsedError
+		if errors.As(radioErr, &radioValue) && radioValue.label == "invalid version format" {
+			d.report.Checks[len(d.report.Checks)-1].State = "BLOCKED"
+			if d.stop == nil {
+				d.stop = radioErr
 			}
 		}
-		_, _ = d.read("base", base, op, "base resources", true, decode)
-	}
-	for _, target := range []struct {
-		role    string
-		address byte
-	}{{"headset", dectHeadsetAddress}, {"base", base}} {
-		for _, op := range []byte{0x22, 0x21} {
-			if target.address == 0 {
-				d.skip(target.role, 0, op, "sound prompts", "no matching base")
+		for _, op := range []byte{9, 6, 7} {
+			if base == 0 {
+				d.skip("base", 0, op, "base resources", "no matching base")
 				continue
 			}
 			decode := dectVersionDetail
-			if op == 0x22 {
+			if op == 7 {
 				decode = func(data []byte) (string, error) {
 					v, err := decodeDECTRegion(data)
 					if err != nil {
 						return "", err
 					}
-					if v == 0 {
-						return "", dectValueError("sound-prompt region is unavailable")
+					if v != 7 {
+						return "", dectValueError("engage 75 language region does not match its archive")
 					}
-					return fmt.Sprintf("%d (checked against the archive at install time)", v), nil
+					return fmt.Sprint(v), nil
 				}
 			}
-			_, _ = d.read(target.role, target.address, op, "sound prompts", true, decode)
+			_, _ = d.read("base", base, op, "base resources", true, decode)
+		}
+	}
+	if !profile.Legacy {
+		for _, target := range []struct {
+			role    string
+			address byte
+		}{{"headset", dectHeadsetAddress}, {"base", base}} {
+			for _, op := range []byte{0x22, 0x21} {
+				if target.address == 0 {
+					d.skip(target.role, 0, op, "sound prompts", "no matching base")
+					continue
+				}
+				decode := dectVersionDetail
+				if op == 0x22 {
+					decode = func(data []byte) (string, error) {
+						v, err := decodeDECTRegion(data)
+						if err != nil {
+							return "", err
+						}
+						if v == 0 {
+							return "", dectValueError("sound-prompt region is unavailable")
+						}
+						return fmt.Sprintf("%d (checked against the archive at install time)", v), nil
+					}
+				}
+				_, _ = d.read(target.role, target.address, op, "sound prompts", true, decode)
+			}
 		}
 	}
 	if err := validate(); err != nil {
@@ -530,11 +587,15 @@ func inspectDECTComponents(ctx context.Context, device USBDevice, io csrStageIO,
 	}
 	if d.stop != nil {
 		d.report.InstallerIdentity = "would stop at " + d.stop.Error()
-	} else if radioErr != nil {
+	} else if profile.MMIImagePID != 0 && radioErr != nil {
 		d.report.InstallerIdentity = "identity reads passed, but a new install would stop: the radio version is unavailable (only an unfinished, bound recovery accepts that)"
 	} else {
 		d.report.IdentityPassed = true
-		d.report.InstallerIdentity = "one installer identity attempt would pass with these replies (sound-prompt regions are checked against the archive at install time)"
+		if profile.Legacy {
+			d.report.InstallerIdentity = "one installer identity attempt would pass with these replies"
+		} else {
+			d.report.InstallerIdentity = "one installer identity attempt would pass with these replies (sound-prompt regions are checked against the archive at install time)"
+		}
 	}
 	d.report.summarizeEvidence(d.stop)
 	return d.report, nil

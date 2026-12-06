@@ -95,53 +95,55 @@ func (l *sitelLink) start(ctx context.Context) error {
 // pump consumes one frame and returns a link acknowledgement, if any. Input
 // messages are acknowledged immediately and kept in a bounded queue for the
 // request layer, including replies received before our outgoing link ACK.
-func (l *sitelLink) pump(ctx context.Context) (ack byte, isAck bool, err error) {
+// idleTimeout is true only when reading before any partial frame timed out,
+// leaving HP link state intact for callers that retry bounded polls.
+func (l *sitelLink) pump(ctx context.Context) (ack byte, isAck bool, idleTimeout bool, err error) {
 	raw, err := l.io.Read(ctx)
 	if err != nil {
-		return 0, false, err
+		return 0, false, !l.rx.active && errors.Is(err, context.DeadlineExceeded), err
 	}
 	if len(raw) != l.in.ReportBytes || raw[0] != l.in.ReportID {
-		return 0, false, errors.New("invalid Sitel input report")
+		return 0, false, false, errors.New("invalid Sitel input report")
 	}
 	if bytes.Equal(raw, l.rx.lastFragment) {
-		return 0, false, nil
+		return 0, false, false, nil
 	}
 	kind := raw[1] >> 4
 	if kind <= 1 {
 		l.ready = false
-		return 0, false, errors.New("sitel link reset during update")
+		return 0, false, false, errors.New("sitel link reset during update")
 	}
 	if raw[1]&15 != l.rx.nextFragment {
-		return 0, false, errors.New("sitel link fragment sequence mismatch")
+		return 0, false, false, errors.New("sitel link fragment sequence mismatch")
 	}
 	if kind == 2 || kind == 5 {
 		l.rx.nextFragment = (raw[1] + 1) & 15
 		l.rx.lastFragment = append(l.rx.lastFragment[:0], raw...)
-		return raw[2], kind == 5, nil
+		return raw[2], kind == 5, false, nil
 	}
 	message, err := l.rx.Push(raw)
 	if err != nil {
-		return 0, false, err
+		return 0, false, false, err
 	}
 	if !message.Complete {
-		return 0, false, nil
+		return 0, false, false, nil
 	}
 	if message.Sequence != l.rxMessage && message.Sequence != l.rxMessage-1 {
-		return 0, false, errors.New("sitel message sequence mismatch")
+		return 0, false, false, errors.New("sitel message sequence mismatch")
 	}
 	if err := l.control(ctx, 5, message.Sequence); err != nil {
-		return 0, false, err
+		return 0, false, false, err
 	}
 	if message.Sequence == l.rxMessage {
 		l.rxMessage++
 		if len(message.Payload) > 0 {
 			if len(l.queued) >= 32 {
-				return 0, false, errors.New("sitel reply queue overflow")
+				return 0, false, false, errors.New("sitel reply queue overflow")
 			}
 			l.queued = append(l.queued, message.Payload)
 		}
 	}
-	return 0, false, nil
+	return 0, false, false, nil
 }
 
 func (l *sitelLink) send(ctx context.Context, message []byte) error {
@@ -164,7 +166,7 @@ func (l *sitelLink) send(ctx context.Context, message []byte) error {
 		l.lastWriteComplete = true
 		wait, cancel := context.WithTimeout(ctx, l.timeout)
 		for {
-			ack, ok, err := l.pump(wait)
+			ack, ok, _, err := l.pump(wait)
 			if err != nil {
 				cancel()
 				if ctx.Err() != nil {
@@ -198,8 +200,10 @@ func (l *sitelLink) receive(ctx context.Context) ([]byte, error) {
 		if !l.ready {
 			return nil, errors.New("sitel link closed")
 		}
-		if _, _, err := l.pump(ctx); err != nil {
-			l.ready = false
+		if _, _, idleTimeout, err := l.pump(ctx); err != nil {
+			if !idleTimeout {
+				l.ready = false
+			}
 			return nil, err
 		}
 	}

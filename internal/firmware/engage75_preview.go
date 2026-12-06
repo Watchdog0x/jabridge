@@ -118,7 +118,7 @@ func runEngage75Preview(ctx context.Context, backend engage75PreviewBackend, dev
 		return err
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return fmt.Errorf("engage 75 preview before assessment: %w", err)
 	}
 	_, err := backend.runtime(ctx, device, archive)
 	var incomplete *dectRuntimeAssessmentError
@@ -167,7 +167,7 @@ func runEngage75Preview(ctx context.Context, backend engage75PreviewBackend, dev
 				resultErr = errors.Join(resultErr, err)
 			}
 		}
-		resultErr = fmt.Errorf("engage 75 preview stopped; keep the archive and leave the base connected and headset docked. The base restarts and reconnects during the update. Automatic retry is disabled: %w", resultErr)
+		resultErr = fmt.Errorf("engage 75 preview stopped (phase %s); keep the archive and leave the base connected and headset docked. The base restarts and reconnects during the update. Automatic retry is disabled: %w", p.LastPhase, resultErr)
 	}()
 	// A fresh second assessment detects an observable swap before committing
 	// entry intent. The tiny interval after this read is a documented limitation.
@@ -181,20 +181,20 @@ func runEngage75Preview(ctx context.Context, backend engage75PreviewBackend, dev
 		return errors.New("engage 75 selected runtime identity changed before entry")
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return fmt.Errorf("engage 75 preview before pending journal (phase %s): %w", p.LastPhase, err)
 	}
 	if store.previous != nil {
 		if err := store.supersede(*store.previous, p); err != nil {
-			return err
+			return fmt.Errorf("supersede pending inspection (phase %s): %w", p.LastPhase, err)
 		}
 	} else if err := store.pending(p); err != nil {
-		return err
+		return fmt.Errorf("save pending inspection (phase %s): %w", p.LastPhase, err)
 	}
 	started = true
 	p.advance("entry-intent")
 	p.Entry = "intent"
 	if err := store.pending(p); err != nil {
-		return err
+		return fmt.Errorf("save entry intent (phase %s): %w", p.LastPhase, err)
 	}
 	err = backend.previewEnter(ctx, device)
 	switch {
@@ -208,22 +208,22 @@ func runEngage75Preview(ctx context.Context, backend engage75PreviewBackend, dev
 		} else {
 			p.Entry = "rejected"
 		}
-		return err
+		return fmt.Errorf("enter bootloader (phase %s, address 1, class 0x07, op 0x80): %w", p.LastPhase, err)
 	default:
 		p.Entry = "possibly-sent"
 	}
 	if saveErr := store.pending(p); saveErr != nil {
-		return saveErr
+		return fmt.Errorf("save entry outcome (phase %s): %w", p.LastPhase, saveErr)
 	}
 	// Ambiguous entry is observed once; entry itself is never retried.
 	if err := ctx.Err(); err != nil {
-		return err
+		return fmt.Errorf("after bootloader entry (phase %s): %w", p.LastPhase, err)
 	}
 	wait, cancel := context.WithTimeout(ctx, 45*time.Second)
 	boot, err := backend.wait(wait, device, 0x1111)
 	cancel()
 	if err != nil {
-		return fmt.Errorf("waiting for the base to reconnect in update mode: %w", err)
+		return fmt.Errorf("waiting for the base to reconnect in update mode (phase %s, USB 0x1111): %w", p.LastPhase, err)
 	}
 	if err := bindEngage75Transition(device, boot, selected, 0x1111); err != nil {
 		return err
@@ -234,11 +234,11 @@ func runEngage75Preview(ctx context.Context, backend engage75PreviewBackend, dev
 	}
 	p.advance("bound-boot-attachment")
 	if err := store.pending(p); err != nil {
-		return err
+		return fmt.Errorf("save bound boot attachment (phase %s): %w", p.LastPhase, err)
 	}
 	connection, err := backend.boot(ctx, boot)
 	if err != nil {
-		return err
+		return fmt.Errorf("open bootloader HP link (phase %s): %w", p.LastPhase, err)
 	}
 	closed := false
 	defer func() {
@@ -248,7 +248,7 @@ func runEngage75Preview(ctx context.Context, backend engage75PreviewBackend, dev
 	}()
 	observations, err := collectEngage75ImageInfo(ctx, connection)
 	if err != nil {
-		return err
+		return fmt.Errorf("collect bootloader image info (phase %s, op 0x00): %w", p.LastPhase, err)
 	}
 	images := make([]engage75MeasuredImage, 3)
 	for n, observed := range observations {
@@ -261,7 +261,7 @@ func runEngage75Preview(ctx context.Context, backend engage75PreviewBackend, dev
 	}
 	p.advance("images-verified")
 	if err := store.pending(p); err != nil {
-		return err
+		return fmt.Errorf("save verified images (phase %s): %w", p.LastPhase, err)
 	}
 	state = &firmwareRecoveryState{FormatVersion: firmwareRecoveryStateVersion, ArchiveSHA256: digest, ProductName: archive.Manifest.ProductName, FirmwareVersion: archive.Manifest.Version, TargetUSBPIDs: []string{"0x1111"}, Attempt: 1, StartedAt: time.Now().UTC().Format(time.RFC3339), USBPort: selected.USBPort, USBSerialSHA256: selected.USBSerialSHA256, Protocol: 4, RuntimePID: selected.RuntimePID, BootPID: selected.BootPID, Phase: "images-verified", SitelDECTV2: &engage75RecoveryV2{Version: 2, Selected: selected, Images: images}}
 	save := func() error {
@@ -271,11 +271,11 @@ func runEngage75Preview(ctx context.Context, backend engage75PreviewBackend, dev
 		return store.recovery(*state)
 	}
 	if err := save(); err != nil {
-		return err
+		return fmt.Errorf("save recovery record (phase %s): %w", p.LastPhase, err)
 	}
 	p.advance("recovery-bound")
 	if err := store.pending(p); err != nil {
-		return err
+		return fmt.Errorf("save recovery-bound phase (phase %s): %w", p.LastPhase, err)
 	}
 	// SPI and all child operations also require a current loader base. Latch
 	// binding loss so a temporary disappearance cannot renew this authority.
@@ -286,7 +286,7 @@ func runEngage75Preview(ctx context.Context, backend engage75PreviewBackend, dev
 			return ErrDECTInspectionChanged
 		}
 		if err := ctx.Err(); err != nil {
-			return err
+			return fmt.Errorf("base loader validation (phase %s): %w", p.LastPhase, err)
 		}
 		if originalValidate != nil {
 			if err := originalValidate(); err != nil {
@@ -304,7 +304,7 @@ func runEngage75Preview(ctx context.Context, backend engage75PreviewBackend, dev
 			}
 		}
 		if err != nil {
-			return err
+			return fmt.Errorf("verify base loader continuity (phase %s, address 1, op 0x00): %w", p.LastPhase, err)
 		}
 		info, err := decodeSitelInfo(raw)
 		if err != nil || info.ID != 0x0b0e1111 || info.Mode != 0 {
@@ -315,22 +315,22 @@ func runEngage75Preview(ctx context.Context, backend engage75PreviewBackend, dev
 	}
 	prepared, err := prepareEngage75Preview(ctx, backend, connection, archive)
 	if err != nil {
-		return err
+		return fmt.Errorf("prepare Engage 75 preview transfer (phase %s): %w", p.LastPhase, err)
 	}
 	p.advance("transfer")
 	state.Phase = "transfer"
 	if err := store.pending(p); err != nil {
-		return err
+		return fmt.Errorf("save transfer phase (phase %s): %w", p.LastPhase, err)
 	}
 	if err := save(); err != nil {
-		return err
+		return fmt.Errorf("save transfer recovery state (phase %s): %w", p.LastPhase, err)
 	}
 	if err := transferEngage75Components(ctx, backend, connection, archive, prepared, state, save, progress); err != nil {
-		return err
+		return fmt.Errorf("transfer Engage 75 components (phase %s): %w", p.LastPhase, err)
 	}
 	for _, image := range prepared {
 		if err := verifySitelImage(ctx, image.Peer, image.Image, image.Info.SectorSize); err != nil {
-			return err
+			return fmt.Errorf("final CRC verify target %d (phase %s): %w", image.Image.Target, p.LastPhase, err)
 		}
 	}
 	if !state.SitelDECTV2.SettingsVerified {
@@ -339,10 +339,10 @@ func runEngage75Preview(ctx context.Context, backend engage75PreviewBackend, dev
 	p.advance("returning")
 	state.Phase = "returning"
 	if err := store.pending(p); err != nil {
-		return err
+		return fmt.Errorf("save returning phase (phase %s): %w", p.LastPhase, err)
 	}
 	if err := save(); err != nil {
-		return err
+		return fmt.Errorf("save returning recovery state (phase %s): %w", p.LastPhase, err)
 	}
 	// Only after successful CRC/settings verification. There is deliberately no
 	// guessed pre-erase MMI restoration or blind mode switch on an abort path.
@@ -353,7 +353,7 @@ func runEngage75Preview(ctx context.Context, backend engage75PreviewBackend, dev
 		}
 		*outcome = "intent"
 		if err := store.pending(p); err != nil {
-			return err
+			return fmt.Errorf("save return intent (phase %s, address %d): %w", p.LastPhase, address, err)
 		}
 		peer := engage75PreviewPeer{next: connection.peer(address), address: address, transitionFrom: 0}
 		_, err := peer.request(ctx, 5, []byte{3})
@@ -364,30 +364,31 @@ func runEngage75Preview(ctx context.Context, backend engage75PreviewBackend, dev
 			} else if errors.Is(err, errSitelRejected) {
 				*outcome = "rejected"
 			}
+			wrapped := fmt.Errorf("return to application mode (phase %s, address %d, op 0x05): %w", p.LastPhase, address, err)
 			if saveErr := store.pending(p); saveErr != nil {
-				return errors.Join(err, saveErr)
+				return errors.Join(wrapped, saveErr)
 			}
 			if address == 10 || errors.Is(err, errManagementNotSent) || errors.Is(err, errSitelRejected) {
-				return err
+				return wrapped
 			}
 		} else {
 			*outcome = "replied"
 		}
 		if err := store.pending(p); err != nil {
-			return err
+			return fmt.Errorf("save return outcome (phase %s, address %d): %w", p.LastPhase, address, err)
 		}
 		if address == 10 {
 			if err := verifyEngage75HeadMain(ctx, connection.peer(10), connection.Validate); err != nil {
-				return err
+				return fmt.Errorf("verify headset Main mode after return (phase %s, address 10, op 0x00): %w", p.LastPhase, err)
 			}
 			p.HeadMainVerified = true
 			if err := store.pending(p); err != nil {
-				return err
+				return fmt.Errorf("save headset Main verification (phase %s): %w", p.LastPhase, err)
 			}
 		}
 	}
 	if err := connection.Close(); err != nil {
-		return err
+		return fmt.Errorf("close bootloader link before runtime reconnect (phase %s): %w", p.LastPhase, err)
 	}
 	closed = true
 	// No further request uses this connection.
@@ -395,18 +396,21 @@ func runEngage75Preview(ctx context.Context, backend engage75PreviewBackend, dev
 	runtime, err := backend.wait(wait, boot, selected.RuntimePID)
 	cancel()
 	if err != nil {
-		return err
+		return fmt.Errorf("waiting for the base to reconnect in normal mode (phase %s, USB 0x%04x): %w", p.LastPhase, selected.RuntimePID, err)
 	}
 	if err := bindEngage75Transition(boot, runtime, selected, selected.RuntimePID); err != nil {
 		return err
 	}
 	if err := backend.previewVerifyRuntime(ctx, runtime, selected, archive); err != nil {
-		return err
+		return fmt.Errorf("verify final runtime identity and versions (phase %s): %w", p.LastPhase, err)
 	}
 	p.advance("final-verified")
 	state.Phase = "final-verified"
 	if err := save(); err != nil {
-		return err
+		return fmt.Errorf("save final recovery state (phase %s): %w", p.LastPhase, err)
 	}
-	return store.pending(p)
+	if err := store.pending(p); err != nil {
+		return fmt.Errorf("save final pending state (phase %s): %w", p.LastPhase, err)
+	}
+	return nil
 }
