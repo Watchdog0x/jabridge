@@ -13,6 +13,7 @@ import (
 
 	"github.com/Watchdog0x/jabridge/daemon/ipc"
 	"github.com/Watchdog0x/jabridge/internal/buildinfo"
+	firmwaretool "github.com/Watchdog0x/jabridge/internal/firmware"
 )
 
 // Use the existing service without stopping it or changing its selected
@@ -210,7 +211,7 @@ func runServiceCLI(client *ipc.Client, args []string, out *bytes.Buffer) error {
 		for _, d := range devices {
 			fmt.Fprintf(out, "%s (0b0e:%04x)\n", d.Name, d.PID)
 			variant := catalogVariantForDevice(d.PID, d.Variant)
-			if variant == "" && d.Connection == "usb" {
+			if variant == "" && d.Connection == "usb" && firmwaretool.IsEngageDECTBase(d.PID) {
 				for _, child := range devices {
 					if child.Connection == "dongle" && child.ParentID == d.ID && strings.HasPrefix(strings.ToUpper(child.Variant), "01-") {
 						variant = child.Variant

@@ -548,6 +548,8 @@ func (a *engage75ModelCLIAPI) ListDevices() []ipc.DeviceInfo {
 	return []ipc.DeviceInfo{
 		{ID: 0, PID: 0x1142, Name: "Jabra Engage 75 SE", Connection: "usb", Variant: "00-1B", Firmware: "5.20.1"},
 		{ID: 1, PID: 0x1149, Name: "Jabra Engage 75 SE Headset", Connection: "dongle", ParentID: 0, Variant: "01-48", Firmware: "5.20.1"},
+		{ID: 2, PID: 0x24c7, Name: "Jabra Link 380", IsDongle: true, Connection: "usb", Variant: "", Firmware: "1.16.0"},
+		{ID: 3, PID: 0x24db, Name: "Jabra Evolve2 65", Connection: "dongle", ParentID: 2, Variant: "01-6D", Firmware: "1.11.7"},
 	}
 }
 
@@ -558,9 +560,14 @@ func TestServiceCLIModelNormalizesDECTBaseVariantUsingChild(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/bundles.json":
-			_, _ = fmt.Fprint(w, `{"bundles":[],"unbundledProducts":[{"productName":"Jabra Engage 75 SE Mono","productGroupName":"Jabra Engage 75","deviceType":"OverTheEar","supportedProtocols":["GNP"],"variants":[{"vendorId":2830,"productId":4418,"variantType":"01-48","name":"Engage 75 SE Mono"},{"vendorId":2830,"productId":4418,"variantType":"01-46","name":"Engage 75 SE Stereo"}],"firmwareReleases":[{"version":"5.20.1","revoked":false}]}]}`)
+			_, _ = fmt.Fprint(w, `{"bundles":[],"unbundledProducts":[`+
+				`{"productName":"Jabra Engage 75 SE Mono","productGroupName":"Jabra Engage 75","deviceType":"OverTheEar","supportedProtocols":["GNP"],"variants":[{"vendorId":2830,"productId":4418,"variantType":"01-48","name":"Engage 75 SE Mono"},{"vendorId":2830,"productId":4418,"variantType":"01-46","name":"Engage 75 SE Stereo"}],"firmwareReleases":[{"version":"5.20.1","revoked":false}]},`+
+				`{"productName":"Jabra Link 380","productGroupName":"Jabra Link 380","deviceType":"","supportedProtocols":["GNP"],"variants":[{"vendorId":2830,"productId":9415,"variantType":"04-0B","name":"Jabra Link 380a"}],"firmwareReleases":[{"version":"1.16.0","revoked":false}]}`+
+				`]}`)
 		case "/models/vendors/2830/products/4418/variants/01-48/firmware-versions/5.20.1/device-models/Jabra SDK V4/schema-versions/1.10.0.json":
 			_, _ = fmt.Fprint(w, `{"device":{"settings":[{"settingAccess":"ReadWrite","sdkProperties":["baseSmartRingerEnabled"]}]}}`)
+		case "/models/vendors/2830/products/9415/variants/04-0B/firmware-versions/1.16.0/device-models/Jabra SDK V4/schema-versions/1.10.0.json":
+			_, _ = fmt.Fprint(w, `{"device":{"settings":[{"settingAccess":"ReadWrite","sdkProperties":["autoPairingEnabled"]}]}}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -597,6 +604,10 @@ func TestServiceCLIModelNormalizesDECTBaseVariantUsingChild(t *testing.T) {
 	}
 	text := out.String()
 	if !strings.Contains(text, "Jabra Engage 75 SE (0b0e:1142)") || !strings.Contains(text, "Model: Jabra Engage 75 SE Mono") || !strings.Contains(text, "Variant: 01-48") || !strings.Contains(text, "Profile: 5.20.1; 1 properties") {
-		t.Fatalf("unexpected CLI model output:\n%s", text)
+		t.Fatalf("unexpected CLI model output for Engage 75 SE:\n%s", text)
+	}
+	// Link 380 with empty variant must NOT borrow its paired headset's 01-6D variant.
+	if !strings.Contains(text, "Jabra Link 380 (0b0e:24c7)\n  Model: Jabra Link 380\n  Variant: 04-0B\n  Profile: 1.16.0; 1 properties") {
+		t.Fatalf("Link 380 unexpectedly borrowed child variant or failed lookup:\n%s", text)
 	}
 }
