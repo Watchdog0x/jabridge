@@ -106,15 +106,17 @@ and that same `session` to `bt.search.connect`. A previous search's token is
 rejected. Connecting is a user-requested device write; merely listing results
 does not pair anything. A timed-out scan is not reported as a successful empty
 search. Search support on other dongle models is not implied. Link 390 support
-covers USB ID `0b0e:2e57`. The unconfirmed `0b0e:2e56` list/search remain
-disabled. Link 380c `0b0e:24c9` list, Classic discovery and fresh search-connect
-are enabled by default since 1.6.1. `devices.list` includes the optional boolean
-`searchConnect` for the effective service permission. For `24c9`, the client
-requires this permission, including when connected to an older service; a false
-or missing value keeps pairing hidden. This field is a policy result, not a
-hardware-test claim. The service still checks every connect request, regardless
-of client flags. Fresh-pairing support does not enable
-remembered-device changes, dongle settings writes or reset for 24c9.
+covers USB ID `0b0e:2e57`. The unconfirmed `0b0e:2e56` list, dual-mode search
+and fresh pairing remain disabled by default behind a separate service-start
+preview option (`docs/TEST_LINK390_2E56.md`). Link 380c `0b0e:24c9` list,
+Classic discovery and fresh search-connect are enabled by default since 1.6.1.
+`devices.list` includes the optional boolean `searchConnect` for the effective
+service permission. For `24c9` and `2e56`, the client requires this permission,
+including when connected to an older service; a false or missing value keeps
+pairing hidden. This field is a policy result, not a hardware-test claim. The
+service still checks every connect request, regardless of client flags.
+Fresh-pairing support does not enable remembered-device changes, dongle
+settings writes or reset for `24c9` or `2e56`.
 See [hardware testing](HARDWARE_TESTING.md#link-390-pairing-and-dongle-write-test).
 
 Events include `device.attached`, `device.detached`, `device.battery.update`,
@@ -210,7 +212,8 @@ dongle's own USB audio controls do not authorize this direct headset route.
 and `reason`. The state is `available`, `read-only` or `unavailable`. Available
 means the existing write checks allow editing; it does not promise physical
 validation of every choice. Sources distinguish `model-catalog`,
-`exact-firmware-profile`, `device-read` and `hardware-report`. Older clients can
+`exact-firmware-profile`, `device-read`, `hardware-report` and
+`property-definition`. Older clients can
 ignore this additive field. A successful current-value read is not proof that
 all values or combinations work. The same constrained choices apply to
 `settings.set`, the command line and the menu.
@@ -257,10 +260,11 @@ state before retrying an uncertain result; the current generation cannot be
 reset twice by the same service. `device.reset` keeps its existing Link 380
 confirmation and behavior.
 
-## Engage 75 component check
+## DECT component check
 
 `diagnostics.dect_components` accepts `{"id": 0}` for a registered, directly
-connected Engage 75 runtime base and returns `DiagnosticCheck[]` (`feature`,
+connected Sitel DECT runtime base (Engage 75/75 SE, Engage 65/65 SE, Engage 45
+SE, Pro 9450 and Pro 920/930) and returns `DiagnosticCheck[]` (`feature`,
 `state`, `detail`). It is advertised in `service.capabilities.reads`. The service
 wrapper forwards this optional interface. Unsupported IDs, dongles, wireless
 children and the bootloader are refused before management I/O.
@@ -293,12 +297,15 @@ result or cancellation. The deadline reaches device ownership and core reads.
 EOF or an unexpected extra request cancels the inspection. The service also
 caps the complete operation at 30 seconds. Legacy methods keep their existing
 connection behavior and request format.
-It is limited to a registered direct runtime USB `1113` base. Busy or stale
-requests send no extra device queries. It uses the same fresh binding and port
-ownership as the component check, with a 25-second service budget.
+It covers registered direct non-legacy Sitel DECT runtime bases (Engage 75/75
+SE, Engage 65/65 SE and Engage 45 SE; legacy Pro 9xx and boot PIDs are
+rejected). Busy or stale requests send no extra device queries. It uses the
+same fresh binding and port ownership as the component check, with a 25-second
+service budget.
 
-Only class 15/opcode 0, with no arguments, is sent once to each of addresses
-1, 10 and 3. The normal management connection is used; there are no mode changes,
+Only class 15/opcode 0, with no arguments, is sent once to each valid endpoint
+for the base profile (base `1` and headset `10`, plus display `3` on Engage
+75/75 SE). The normal management connection is used; there are no mode changes,
 HP setup, boot commands, target selection, flash or recovery writes. Results
 describe measured image information or unavailable/unrecognized replies. An
 image ID is not a runtime PID or update approval. No other method, installer

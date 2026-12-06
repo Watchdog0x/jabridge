@@ -370,8 +370,10 @@ func pairingAccessCheck(device *jabra_DeviceInfo) (ipc.DiagnosticCheck, bool) {
 	policy := pairingPolicyFor(device)
 	detail := "Pairing is not enabled for this USB ID. Policy check only; no device query sent."
 	switch {
+	case device.productID == 0x2e56 && policy.Reads && policy.SearchConnect:
+		detail = "Pairing list, Find headset and fresh pairing are enabled as a preview for USB ID 2e56. Remembered-device changes stay off. Policy check only; no device query sent."
 	case device.productID == 0x2e56 && !policy.Reads && !policy.SearchConnect:
-		detail = "Pairing list, Find headset and connect are off for USB ID 2e56 by release policy until this ID is confirmed on hardware. This is not a dongle, access or service fault, and no opt-in exists. Policy check only; no device query sent."
+		detail = "Pairing list, Find headset and connect are off by default for USB ID 2e56 until this ID is confirmed on hardware. This is not a dongle, access or service fault; a separate service-start preview option is required. Policy check only; no device query sent."
 	case device.productID == 0x24c9:
 		detail = "Pairing list, search and fresh pairing are enabled for this USB ID after a reported successful pairing. Remembered-device changes stay off. Policy check only; no device query sent."
 	case policy.Reads && policy.SearchConnect:

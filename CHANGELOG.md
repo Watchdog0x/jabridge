@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+Fix Engage 75 and Engage 75 SE DECT base discovery, catalog matching and
+wireless headset reads (#71). Direct USB discovery now probes base address `1`
+before display address `3`, resolves the `01-` headset catalog variant from the
+base's docked or wireless headset (with a single-variant fallback when
+undocked), allows DECT bases as parents for wireless-child (`1149`) reads with
+async-event draining and longer address-`4` timeouts, splits `smart-ringer` so
+`baseSmartRingerEnabled` routes to base address `1` while `smartRingerEnabled`
+stays on address `3`, and adds a read-only `reverse-stereo` row at address `4`.
+Also clean up follow-ups from #70 so Engage 50 II controller rows do not shadow
+line-0 ring settings, duplicate `AUDIO_BANDWIDTH` labels are disambiguated, and
+nil comparisons and strict numeric parsing are guarded in property definitions.
+These changes have unit and replay tests; physical testing on Engage 75 SE
+hardware is still needed.
+
+Extend read-only DECT component diagnostics in `jabridge debug` and
+`jabridge debug --dect-image-info` beyond Engage 75 (`1113`) to all recognized
+Sitel DECT bases, including Engage 65 (`1123`) and Engage 75 SE (`1142`)
+(#62, #68). Fix the Sitel mode-switch polling loop so an idle timeout on an
+early poll does not close the link or block the rest of the switch window,
+retry the initial handshake query without replaying the mode-switch command,
+accept updated headset product IDs at address `10` after flashing, and report
+the exact stage, phase, address and opcode when a switch or transfer fails. The
+Engage 75 update compatibility flow remains disabled in normal release builds.
+
+Add a default-off opt-in fresh-pairing preview for Link 390 USB ID `0b0e:2e56`
+(#59). Starting the daemon with
+`JABRIDGE_ENABLE_LINK390_2E56_SEARCH_CONNECT=I_ACCEPT_UNTESTED_PAIRING` enables
+read-only pairing-list reads and fresh search/connect bound to the original USB
+attachment; disconnect, forget, dongle settings writes and factory reset stay
+off. Normal runs remain unchanged while physical testing on `2e56` hardware is
+pending.
+
 Settings that Jabra's device catalog lists but that have no hand-written row
 in Jabridge now appear in the settings list, read-only, read through Jabra's
 published property definitions (`@gnaudio/jabra-properties-definition`,

@@ -64,6 +64,20 @@ func TestSelectedConnectionChoosesMatchingPipeWireName(t *testing.T) {
 	}
 }
 
+func TestSelectDECTChildTargetsBaseAudioWithoutSettingDongle(t *testing.T) {
+	withDeviceState(t, devices{
+		0: {deviceID: 0, deviceName: "Jabra Engage 75 SE", productID: 0x1142, isDongle: false, deviceConnection: deviceConnectionType_USB},
+		1: {deviceID: 1, deviceName: "Jabra Engage 75 SE Headset", productID: 0x1149, deviceConnection: deviceConnectionType_BT, parentDeviceID: 0},
+	}, 0, -1)
+	name, target, follow, err := selectRegistryDeviceState(1)
+	if err != nil || !follow || name != "Jabra Engage 75 SE Headset" || target != "Jabra Engage 75 SE" {
+		t.Fatalf("DECT child route = name:%q target:%q follow:%v err:%v", name, target, follow, err)
+	}
+	if selectedHeadset != 1 || selectedDongle != -1 {
+		t.Fatalf("selection = headset %d dongle %d, want headset 1 dongle -1", selectedHeadset, selectedDongle)
+	}
+}
+
 func TestSelectingDonglePrefersItsWirelessHeadsetOverDirectUSB(t *testing.T) {
 	withDeviceState(t, devices{
 		0: {deviceID: 0, deviceName: "USB headset", deviceConnection: deviceConnectionType_USB},

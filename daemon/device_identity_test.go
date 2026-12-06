@@ -71,6 +71,19 @@ func TestDeviceIdentityControlInvalidationTargets(t *testing.T) {
 			t.Fatal("invented parent binding", got)
 		}
 	}
+
+	// Engage 75 SE DECT base (non-dongle WirelessFirmwareParent) must also invalidate
+	// its USB PID when its paired headset child changes or detaches.
+	base := ipc.DeviceInfo{ID: 0, Instance: "base", PID: 0x1142, IsDongle: false, Connection: "usb"}
+	dectChild := ipc.DeviceInfo{ID: 1, Instance: "headset-a", PID: 0x1149, ParentID: 0, Connection: "dongle"}
+	if got := changedControlProducts(indexDevices([]ipc.DeviceInfo{base, dectChild}), indexDevices([]ipc.DeviceInfo{base})); !reflect.DeepEqual(got, []uint16{0x1142}) {
+		t.Fatalf("DECT child removal got %x, want [1142]", got)
+	}
+	dectChildB := dectChild
+	dectChildB.Instance = "headset-b"
+	if got := changedControlProducts(indexDevices([]ipc.DeviceInfo{base, dectChild}), indexDevices([]ipc.DeviceInfo{base, dectChildB})); !reflect.DeepEqual(got, []uint16{0x1142}) {
+		t.Fatalf("DECT child replacement got %x, want [1142]", got)
+	}
 }
 
 func TestDeviceIdentityBatteryUpdateDoesNotReattach(t *testing.T) {

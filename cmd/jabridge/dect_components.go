@@ -36,7 +36,7 @@ func (j *jabraAPIBridge) DECTImageInfo(ctx context.Context, id uint16) ([]ipc.Di
 	}
 	device := deviceForID(id)
 	if device == nil || !firmwaretool.DECTImageInfoSupported(device.productID) {
-		return nil, errors.New("runtime GetInfo requires Engage 75 USB 1113")
+		return nil, errors.New("runtime GetInfo requires a connected Engage DECT runtime base")
 	}
 	return j.withDECTInspection(ctx, id, func(ctx context.Context, binding *firmwaretool.ControlBinding) ([]ipc.DiagnosticCheck, error) {
 		observations, err := inspectDECTImageInfo(ctx, binding)
@@ -54,7 +54,7 @@ func (j *jabraAPIBridge) DECTImageInfo(ctx context.Context, id uint16) ([]ipc.Di
 func (j *jabraAPIBridge) withDECTInspection(parent context.Context, id uint16, inspect func(context.Context, *firmwaretool.ControlBinding) ([]ipc.DiagnosticCheck, error)) ([]ipc.DiagnosticCheck, error) {
 	device := deviceForID(id)
 	if device == nil || device.vendorID != jabraVendorID || device.isDongle || device.deviceConnection != deviceConnectionType_USB || !firmwaretool.DECTInspectionSupported(device.productID) {
-		return nil, fmt.Errorf("DECT component check requires a connected Engage 75 runtime base")
+		return nil, fmt.Errorf("DECT component check requires a connected Sitel DECT runtime base")
 	}
 	if !deviceDiagnosticMu.TryLock() {
 		return dectDiagnostic("BUSY", "another device diagnostic is running; not tested"), nil

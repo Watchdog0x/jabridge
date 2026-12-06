@@ -313,3 +313,221 @@ func TestDECTInspectionReportsMissingRadioWithoutInventingIdentity(t *testing.T)
 		t.Fatal("radio observation missing")
 	}
 }
+
+type genericDECTManagementPeer struct {
+	world       *sitelDECTWorld
+	queue       [][]byte
+	rejectOps   map[[2]byte]bool
+	headVersion string
+}
+
+func (p *genericDECTManagementPeer) Write(ctx context.Context, packet []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(packet) != 64 || packet[0] != 5 || packet[5] != 2 || packet[4] != 0x46 {
+		return errors.New("unexpected DECT management query")
+	}
+	address, op := packet[1], packet[6]
+	if p.rejectOps[[2]byte{address, op}] {
+		p.queue = append(p.queue, []byte{5, 0, address, packet[3], 0xc5, 0xfe})
+		return nil
+	}
+	var endpoint *sitelTestDevice
+	switch address {
+	case 1:
+		endpoint = p.world.base
+	case 10:
+		endpoint = p.world.head
+	case 2:
+		endpoint = p.world.usb
+	}
+	if endpoint == nil {
+		return fmt.Errorf("unexpected DECT address %d", address)
+	}
+	var data []byte
+	switch op {
+	case 0x11:
+		data = []byte{byte(endpoint.pid), byte(endpoint.pid >> 8)}
+	case 0x13:
+		data = []byte{byte(endpoint.bootPID), byte(endpoint.bootPID >> 8)}
+	case 0x14:
+		data = []byte{4}
+	case 1:
+		s := fmt.Sprintf("component-%d", address)
+		if address == 10 {
+			s = p.world.headSerial
+		}
+		data = append([]byte{byte(len(s))}, []byte(s)...)
+	case 2:
+		data = []byte{1, 2, address}
+	case 3:
+		v := endpoint.version
+		if address == 10 && p.headVersion != "" {
+			v = p.headVersion
+		}
+		data = append([]byte{byte(len(v))}, []byte(v)...)
+	case 0x22:
+		data = []byte{1}
+	case 0x21:
+		v := "5.17.1"
+		data = append([]byte{byte(len(v))}, []byte(v)...)
+	default:
+		return fmt.Errorf("unexpected DECT op 0x%02x", op)
+	}
+	reply := append([]byte{5, 0, address, packet[3], 0xc0 | byte(6+len(data)), 2, op}, data...)
+	p.queue = append(p.queue, reply)
+	return nil
+}
+
+func (p *genericDECTManagementPeer) Read(ctx context.Context) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(p.queue) == 0 {
+		return nil, errors.New("generic DECT peer has no queued reply")
+	}
+	reply := p.queue[0]
+	p.queue = p.queue[1:]
+	return reply, nil
+}
+
+func TestDECTInspectionGeneralizedProfilesAndRoles(t *testing.T) {
+	for _, tc := range []struct {
+		pid         uint16
+		supported   bool
+		role3       string
+		role2       string
+		wantDisplay bool
+	}{
+		{0x1113, true, "display controller", "radio", true},
+		{0x1142, true, "display controller", "radio", true},
+		{0x1123, true, "", "", false},
+		{0x114f, true, "", "", false},
+		{0x1126, true, "", "", false},
+		{0x1021, true, "", "", false},
+		{0x1016, true, "", "USB controller", false},
+		{0x1111, false, "", "", false},
+		{0x1119, false, "", "", false},
+		{0x2e57, false, "", "", false},
+	} {
+		if got := DECTInspectionSupported(tc.pid); got != tc.supported {
+			t.Fatalf("DECTInspectionSupported(0x%04x) = %v, want %v", tc.pid, got, tc.supported)
+		}
+		if got := DECTComponentRole(tc.pid, 3); got != tc.role3 {
+			t.Fatalf("DECTComponentRole(0x%04x, 3) = %q, want %q", tc.pid, got, tc.role3)
+		}
+		if got := DECTComponentRole(tc.pid, 2); got != tc.role2 {
+			t.Fatalf("DECTComponentRole(0x%04x, 2) = %q, want %q", tc.pid, got, tc.role2)
+		}
+	}
+
+	// Engage 65 (0x1123): passes cleanly, skips display/radio/base-resources, enforces profile allowlist.
+	w65 := makeSitelDECTWorld(sitelDECTProfiles[1])
+	w65.base.pid = 0x1123
+	dev65 := w65.base.device()
+	transcript65 := &dectTranscriptIO{next: &genericDECTManagementPeer{world: w65}}
+	report65, err := inspectDECTComponents(context.Background(), dev65, transcript65, func() error { return nil }, time.Millisecond, 200*time.Millisecond)
+	if err != nil || !report65.IdentityPassed {
+		t.Fatalf("Engage 65 inspection failed: %+v %v", report65, err)
+	}
+	for _, p := range transcript65.packets {
+		if p[1] == 3 || p[1] == 2 {
+			t.Fatalf("Engage 65 queried Engage-75-only address %d", p[1])
+		}
+		if p[1] == 1 && (p[6] == 9 || p[6] == 6 || p[6] == 7) {
+			t.Fatalf("Engage 65 queried Engage-75-only base op 0x%02x", p[6])
+		}
+	}
+	// Engage 65 3.4.1 headset rejecting 0x11/0x13 while answering version 3.4.1.
+	peer65Old := &genericDECTManagementPeer{
+		world:       w65,
+		rejectOps:   map[[2]byte]bool{{10, 0x11}: true, {10, 0x13}: true},
+		headVersion: "3.4.1",
+	}
+	report65Old, err := inspectDECTComponents(context.Background(), dev65, peer65Old, func() error { return nil }, time.Millisecond, 200*time.Millisecond)
+	if err != nil || report65Old.IdentityPassed {
+		t.Fatalf("Engage 65 old headset should block strict identity: %+v %v", report65Old, err)
+	}
+	if !strings.Contains(report65Old.InstallerIdentity, "3.4.1") || !strings.Contains(report65Old.HeadsetPresence, "docked per its version reply") {
+		t.Fatalf("Engage 65 old headset summary missing version/presence evidence: %+v", report65Old)
+	}
+
+	// Engage 75 SE (0x1142): full Engage 75 sequence including display rejection summary.
+	w75SE := newEngage75World(syntheticEngage75Archive(), 0x35)
+	w75SE.base.pid = 0x1142
+	dev75SE := w75SE.base.device()
+	report75SE, err := inspectDECTComponents(context.Background(), dev75SE, &dectIdentityFaultIO{peer: &engage75ManagementPeer{world: w75SE}, address: 3, op: 0x11, occurrence: 1, fault: "nak"}, func() error { return nil }, time.Millisecond, 200*time.Millisecond)
+	if err != nil || report75SE.IdentityPassed || !strings.Contains(report75SE.InstallerIdentity, "display (address 3) product ID (0x11): rejected") {
+		t.Fatalf("Engage 75 SE display NAK not reported accurately: %+v %v", report75SE, err)
+	}
+
+	// Legacy Pro 9450 (0x1021) and Pro 920 (0x1016): tolerate legacy optional NAKs and omit sound prompts.
+	for _, idx := range []int{2, 3} {
+		profile := sitelDECTProfiles[idx]
+		w := makeSitelDECTWorld(profile)
+		peer := &genericDECTManagementPeer{
+			world: w,
+			rejectOps: map[[2]byte]bool{
+				{1, 0x13}:  true,
+				{1, 0x14}:  true,
+				{10, 1}:    true,
+				{10, 0x13}: true,
+			},
+		}
+		if profile.USBImagePID != 0 {
+			peer.rejectOps[[2]byte{2, 1}] = true
+			peer.rejectOps[[2]byte{2, 0x13}] = true
+		}
+		record := &dectTranscriptIO{next: peer}
+		report, err := inspectDECTComponents(context.Background(), w.base.device(), record, func() error { return nil }, time.Millisecond, 200*time.Millisecond)
+		if err != nil || !report.IdentityPassed {
+			t.Fatalf("%s legacy inspection failed: %+v %v", profile.Name, report, err)
+		}
+		sawUSB := false
+		for _, p := range record.packets {
+			if p[6] == 0x21 || p[6] == 0x22 {
+				t.Fatalf("%s legacy inspection queried sound prompts op 0x%02x", profile.Name, p[6])
+			}
+			if p[1] == 2 {
+				sawUSB = true
+			}
+		}
+		if (profile.USBImagePID != 0) != sawUSB {
+			t.Fatalf("%s USB controller query mismatch: sawUSB=%v", profile.Name, sawUSB)
+		}
+	}
+
+	// Profile-scoped read-only guard refuses Engage-75-only addresses on Engage 65.
+	p65 := sitelDECTProfiles[1]
+	guard65 := &dectReadOnlyIO{next: &dectTranscriptIO{next: &genericDECTManagementPeer{world: w65}}, validate: func() error { return nil }, profile: &p65}
+	for _, bad := range [][2]byte{{3, 0x11}, {2, 3}, {1, 9}} {
+		pkt := make([]byte, 64)
+		copy(pkt, []byte{5, bad[0], 0, 1, 0x46, 2, bad[1]})
+		if err := guard65.Write(context.Background(), pkt); !errors.Is(err, errManagementNotSent) {
+			t.Fatalf("Engage 65 guard allowed %v: %v", bad, err)
+		}
+	}
+}
+
+func TestDECTReadinessGuidanceCoversAllComponents(t *testing.T) {
+	for _, tc := range []struct {
+		role        string
+		address, op byte
+	}{
+		{"headset", 10, 0x11},
+		{"display", 3, 0x11},
+		{"base", 1, 0x14},
+	} {
+		t.Run(tc.role, func(t *testing.T) {
+			_, err := retryDECTIdentity(context.Background(), func(context.Context) (sitelDECTIdentity, error) {
+				return sitelDECTIdentity{}, dectFailure(tc.role, tc.address, tc.op, errSitelRejected)
+			}, func(context.Context) error {
+				return context.DeadlineExceeded
+			})
+			if err == nil || !strings.Contains(err.Error(), "Run jabridge debug for a read-only component check.") {
+				t.Fatalf("missing debug guidance for %s failure: %v", tc.role, err)
+			}
+		})
+	}
+}

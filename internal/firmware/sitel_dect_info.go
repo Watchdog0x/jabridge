@@ -4,26 +4,53 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
-// This opt-in experiment is limited to the reported runtime USB variant.
+// Opt-in runtime GetInfo covers non-legacy Sitel DECT runtime bases
+// (Engage 75/75 SE, Engage 65/65 SE, Engage 45 SE).
 // GetInfo image IDs are not runtime PIDs or installation authorization.
-func DECTImageInfoSupported(pid uint16) bool { return pid == 0x1113 }
+func DECTImageInfoSupported(pid uint16) bool {
+	profile, ok := sitelDECTProfileForPID(pid)
+	return ok && profile.runtime(pid) && !profile.Legacy
+}
+
+type dectImageInfoTarget struct {
+	role    string
+	address byte
+	image   uint16
+}
+
+func dectImageInfoTargets(profile sitelDECTProfile) []dectImageInfoTarget {
+	targets := []dectImageInfoTarget{
+		{role: "base", address: 1, image: profile.BootPID},
+		{role: "headset", address: dectHeadsetAddress, image: profile.HeadsetImagePID},
+	}
+	if profile.MMIImagePID != 0 {
+		targets = append(targets, dectImageInfoTarget{role: "display", address: engage75DisplayAddress, image: profile.MMIImagePID})
+	}
+	return targets
+}
 
 type dectInfoReadOnlyIO struct {
-	next     csrStageIO
-	validate func() error
-	changed  bool
+	next             csrStageIO
+	validate         func() error
+	allowedAddresses []byte
+	changed          bool
 }
 
 func (g *dectInfoReadOnlyIO) Write(ctx context.Context, packet []byte) error {
 	if g.changed {
 		return managementNotSent(ErrDECTInspectionChanged)
 	}
+	allowed := g.allowedAddresses
+	if len(allowed) == 0 {
+		allowed = []byte{1, dectHeadsetAddress, engage75DisplayAddress}
+	}
 	if len(packet) != 64 || packet[0] != 5 || packet[2] != 0 || packet[3] == 0 ||
 		packet[4] != 0x46 || packet[5] != 15 || packet[6] != 0 ||
-		(packet[1] != 1 && packet[1] != 10 && packet[1] != 3) {
+		!slices.Contains(allowed, packet[1]) {
 		return managementNotSent(errors.New("outside the runtime GetInfo read allowlist"))
 	}
 	for _, value := range packet[7:] {
@@ -58,7 +85,7 @@ func (g *dectInfoReadOnlyIO) Read(ctx context.Context) ([]byte, error) {
 func InspectDECTImageInfo(ctx context.Context, binding *ControlBinding) ([]DECTComponentCheck, error) {
 	if binding == nil || !DECTImageInfoSupported(binding.device.ProductID) ||
 		binding.device.VendorID != JabraVendorID || binding.device.ViaDongle {
-		return nil, errors.New("runtime GetInfo requires a bound Engage 75 USB 1113 base")
+		return nil, errors.New("runtime GetInfo requires a bound Engage DECT runtime base")
 	}
 	if binding.Validate() != nil {
 		return nil, ErrDECTInspectionChanged
@@ -73,7 +100,8 @@ func InspectDECTImageInfo(ctx context.Context, binding *ControlBinding) ([]DECTC
 }
 
 func inspectDECTImageInfo(ctx context.Context, device USBDevice, io csrStageIO, validate func() error, queryTimeout, totalTimeout time.Duration) ([]DECTComponentCheck, error) {
-	if device.VendorID != JabraVendorID || device.ViaDongle || !DECTImageInfoSupported(device.ProductID) || device.attachment == nil {
+	profile, ok := sitelDECTProfileForPID(device.ProductID)
+	if device.VendorID != JabraVendorID || device.ViaDongle || !ok || !profile.runtime(device.ProductID) || profile.Legacy || device.attachment == nil {
 		return nil, errors.New("unsupported runtime GetInfo target")
 	}
 	if validate() != nil {
@@ -81,14 +109,15 @@ func inspectDECTImageInfo(ctx context.Context, device USBDevice, io csrStageIO, 
 	}
 	bounded, cancel := context.WithTimeout(ctx, totalTimeout)
 	defer cancel()
-	guard := &dectInfoReadOnlyIO{next: io, validate: validate}
+	targets := dectImageInfoTargets(profile)
+	allowedAddresses := make([]byte, 0, len(targets))
+	for _, target := range targets {
+		allowedAddresses = append(allowedAddresses, target.address)
+	}
+	guard := &dectInfoReadOnlyIO{next: io, validate: validate, allowedAddresses: allowedAddresses}
 	runtime := &sitelRuntime{io: guard}
 	var checks []DECTComponentCheck
-	for _, target := range []struct {
-		role    string
-		address byte
-		image   uint16
-	}{{"base", 1, 0x1111}, {"headset", 10, 0x1116}, {"display", 3, 0x1117}} {
+	for _, target := range targets {
 		check := DECTComponentCheck{Role: target.role, Address: target.address, Query: "runtime GetInfo (0x0f/0x00)", Step: "opt-in image observation", State: "INFO"}
 		if bounded.Err() != nil {
 			check.State, check.Detail = "NOT TESTED", "check cancelled or time budget ended; no request sent"

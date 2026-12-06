@@ -202,7 +202,7 @@ func TestDECTImageInfoBudgetCancellationAndState(t *testing.T) {
 }
 
 func TestDECTImageInfoRejectsUnsupportedOrChanged(t *testing.T) {
-	for _, pid := range []uint16{0x1111, 0x1110, 0x24c9, 0x4051} {
+	for _, pid := range []uint16{0x1111, 0x1119, 0x1125, 0x1021, 0x1016, 0x24c9, 0x4051} {
 		_, _, device := newReporterDECT(false)
 		device.ProductID = pid
 		peer := &dectInfoPeer{}
@@ -260,4 +260,68 @@ func TestDECTImageInfoPublicFixtureMatchesRealInspection(t *testing.T) {
 	if err != nil || strings.TrimSpace(string(expected)) != string(data) {
 		t.Fatalf("public fixture does not match real GetInfo observations: %v\n%s", err, data)
 	}
+}
+
+func TestDECTImageInfoGeneralizedNonLegacyBases(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		pid           uint16
+		wantAddresses []byte
+		baseImage     uint32
+		wantBaseHex   string
+	}{
+		{"engage75-se-1142", 0x1142, []byte{1, 10, 3}, 0x0b0e1111, "0b0e:1111"},
+		{"engage65-1123", 0x1123, []byte{1, 10}, 0x0b0e1119, "0b0e:1119"},
+		{"engage45-se-1126", 0x1126, []byte{1, 10}, 0x0b0e1125, "0b0e:1125"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !DECTImageInfoSupported(tc.pid) {
+				t.Fatalf("DECTImageInfoSupported(0x%04x) = false, want true", tc.pid)
+			}
+			_, _, device := newReporterDECT(false)
+			device.ProductID = tc.pid
+			peer := &profiledDECTInfoPeer{baseImage: tc.baseImage}
+			checks, err := inspectDECTImageInfo(context.Background(), device, peer, func() error { return nil }, 100*time.Millisecond, time.Second)
+			if err != nil {
+				t.Fatalf("inspectDECTImageInfo(0x%04x) failed: %v", tc.pid, err)
+			}
+			if len(checks) != len(tc.wantAddresses) {
+				t.Fatalf("len(checks) = %d, want %d (%+v)", len(checks), len(tc.wantAddresses), checks)
+			}
+			var gotAddresses []byte
+			for _, pkt := range peer.packets {
+				gotAddresses = append(gotAddresses, pkt[1])
+			}
+			if !reflect.DeepEqual(gotAddresses, tc.wantAddresses) {
+				t.Fatalf("queried addresses = %v, want %v", gotAddresses, tc.wantAddresses)
+			}
+			if checks[0].State != "INFO" || !strings.Contains(checks[0].Detail, "expected image "+tc.wantBaseHex) {
+				t.Fatalf("unexpected base check: %+v", checks[0])
+			}
+		})
+	}
+
+	// Verify Engage 65 guard actively rejects address 3 before transport.
+	peer := &dectInfoPeer{}
+	guard := &dectInfoReadOnlyIO{next: peer, validate: func() error { return nil }, allowedAddresses: []byte{1, 10}}
+	pkt := make([]byte, 64)
+	copy(pkt, []byte{5, 3, 0, 1, 0x46, 15, 0})
+	if err := guard.Write(context.Background(), pkt); !errors.Is(err, errManagementNotSent) || len(peer.packets) != 0 {
+		t.Fatalf("Engage 65 GetInfo guard allowed address 3: err=%v packets=%d", err, len(peer.packets))
+	}
+}
+
+type profiledDECTInfoPeer struct {
+	dectInfoPeer
+	baseImage uint32
+}
+
+func (p *profiledDECTInfoPeer) Write(ctx context.Context, request []byte) error {
+	if err := p.dectInfoPeer.Write(ctx, request); err != nil {
+		return err
+	}
+	if request[1] == 1 && len(p.queue) > 0 && len(p.queue[len(p.queue)-1]) >= 11 {
+		binary.LittleEndian.PutUint32(p.queue[len(p.queue)-1][7:11], p.baseImage)
+	}
+	return nil
 }
