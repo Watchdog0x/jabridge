@@ -98,12 +98,14 @@ exclusive owner is active.
 
 The debug client checks service version and capabilities before making the
 new request, with a separate 35-second timeout. Older services produce a
-NOT TESTED instruction, never a substitute request. Existing background and
-`diagnostics.device` query sequences are unchanged. Address-role labels make
-clear when the existing metadata came from the display controller. Moving
-primary discovery from the display to the base remains deferred: issue #62's
-physical reports show that the catalog variant belongs to the headset, not the
-base. A metadata change must not silently unlock setting writes.
+NOT TESTED instruction, never a substitute request. Address-role labels identify
+base, headset, display and radio endpoints. For Engage DECT runtime bases
+(`IsEngageDECTBase`), primary discovery prefers base address `1` (`{1, 8}`,
+never display controller `3`), resolves the catalog's `01-xx` headset variant
+from docked address `10` or wireless address `4` (falling back to unique
+single-variant PID lookup while keeping multi-variant PIDs safely ambiguous),
+and allows wireless child transport (`address 4`) through non-dongle DECT
+parents (`WirelessFirmwareParent`).
 
 The component report is evidence from one attempt. It neither authorizes
 installation nor changes any PID, boot-ID, serial, variant, region, downgrade,
