@@ -247,7 +247,7 @@ func retryDECTIdentity(ctx context.Context, probe func(context.Context) (sitelDE
 	finish := func(cause error) (sitelDECTIdentity, error) {
 		guidance := ""
 		var failure *dectIdentityError
-		if errors.As(first, &failure) && failure.role == "headset" {
+		if errors.As(first, &failure) || errors.As(last, &failure) {
 			guidance = ". Run jabridge debug for a read-only component check."
 		}
 		if first == nil {

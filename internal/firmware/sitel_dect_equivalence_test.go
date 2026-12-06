@@ -260,3 +260,44 @@ func TestDECTTransportCausesRemainDistinctAndPrivate(t *testing.T) {
 		t.Fatal("unclassified failures collapsed or leaked")
 	}
 }
+
+func TestDECTGeneralizedInstallerAndInspectionEquivalence(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		profileIdx int
+		pid        uint16
+		reject     map[[2]byte]bool
+		wantPass   bool
+	}{
+		{"engage65-pass", 1, 0x1123, nil, true},
+		{"engage65-headset-pid-nak", 1, 0x1123, map[[2]byte]bool{{10, 0x11}: true}, false},
+		{"engage65-base-bootid-nak", 1, 0x1123, map[[2]byte]bool{{1, 0x13}: true}, false},
+		{"engage45se-pass", 0, 0x1126, nil, true},
+		{"pro920-legacy-optional-nak", 3, 0x1016, map[[2]byte]bool{{1, 0x14}: true, {10, 1}: true, {2, 0x13}: true}, true},
+		{"pro920-usb-pid-nak", 3, 0x1016, map[[2]byte]bool{{2, 0x11}: true}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile := sitelDECTProfiles[tc.profileIdx]
+			w1 := makeSitelDECTWorld(profile)
+			w1.base.pid = tc.pid
+			dev := w1.base.device()
+			_, idErr := (&sitelRuntime{io: &genericDECTManagementPeer{world: w1, rejectOps: tc.reject}}).identifyDECT(context.Background(), dev, w1.archive)
+
+			w2 := makeSitelDECTWorld(profile)
+			w2.base.pid = tc.pid
+			report, err := inspectDECTComponents(context.Background(), dev, &genericDECTManagementPeer{world: w2, rejectOps: tc.reject}, func() error { return nil }, time.Millisecond, 200*time.Millisecond)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (idErr == nil) != tc.wantPass || report.IdentityPassed != tc.wantPass {
+				t.Fatalf("verdict mismatch: idErr=%v report.IdentityPassed=%v wantPass=%v (%s)", idErr, report.IdentityPassed, tc.wantPass, report.InstallerIdentity)
+			}
+			if idErr != nil {
+				var detail *dectIdentityError
+				if !errors.As(idErr, &detail) || !strings.Contains(report.InstallerIdentity, detail.Error()) {
+					t.Fatalf("stopping failure mismatch: idErr=%v report=%s", idErr, report.InstallerIdentity)
+				}
+			}
+		})
+	}
+}

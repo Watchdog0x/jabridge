@@ -10,8 +10,9 @@ import (
 
 // Re-read the schema's selected fields after restart without forcing the
 // previously unavailable IDENT fields into the old all-fields identity hash.
-// Newly exposed DFU IDs must match measured boot evidence; an unqualified new
-// runtime PID stays unresolved rather than being inferred from an image ID.
+// Newly exposed DFU IDs must match measured boot evidence; upgraded 5.19.3
+// headsets may expose their expected headset/archive PID at address 10, while
+// an unqualified or display runtime PID stays unresolved.
 func (r *sitelRuntime) verifyEngage75SelectedRuntime(ctx context.Context, device USBDevice, selected engage75SelectedIdentity, archive *sitelDECTArchive, validate func() error) error {
 	if selected.validate() != nil || device.ProductID != selected.RuntimePID || device.VendorID != JabraVendorID || device.ViaDongle || device.Serial == "" || engage75Digest(device.Serial) != selected.USBSerialSHA256 || filepath.Base(device.SysPath) != selected.USBPort {
 		return errors.New("engage 75 selected USB identity changed")
@@ -28,13 +29,16 @@ func (r *sitelRuntime) verifyEngage75SelectedRuntime(ctx context.Context, device
 	}
 	query := func(address, op byte) ([]byte, error) {
 		if err := check(); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("engage 75 final runtime check (address %d, op 0x%02x): %w", address, op, err)
 		}
 		data, err := r.query(ctx, address, op)
 		if changed := check(); changed != nil {
-			return nil, changed
+			return nil, fmt.Errorf("engage 75 final runtime check (address %d, op 0x%02x): %w", address, op, changed)
 		}
-		return data, err
+		if err != nil {
+			return nil, fmt.Errorf("engage 75 final runtime check (address %d, op 0x%02x): %w", address, op, err)
+		}
+		return data, nil
 	}
 	for _, field := range []struct {
 		address, op byte
@@ -90,20 +94,23 @@ func (r *sitelRuntime) verifyEngage75SelectedRuntime(ctx context.Context, device
 	for _, address := range []byte{10, 3} {
 		data, err := query(address, 0x11)
 		if err == nil {
-			if _, err = decodeDECTProductID(data); err != nil {
-				return err
+			value, decodeErr := decodeDECTProductID(data)
+			if decodeErr != nil {
+				return fmt.Errorf("engage 75 final runtime check (address %d, op 0x11): %w", address, decodeErr)
 			}
-			return fmt.Errorf("engage 75 address %d now exposes a runtime product ID; its mapping needs review", address)
-		}
-		if !errors.Is(err, errSitelRejected) {
+			expectedHeadset := address == 10 && (value == archive.Profile.HeadsetImagePID || SupportsWirelessFirmware(selected.RuntimePID, value))
+			if !expectedHeadset {
+				return fmt.Errorf("engage 75 address %d now exposes an unexpected runtime product ID (0x%04x); its mapping needs review", address, value)
+			}
+		} else if !errors.Is(err, errSitelRejected) {
 			return err
 		}
 		data, err = query(address, 0x13)
 		if err == nil {
 			value, decodeErr := decodeDECTProductID(data)
-			expected := uint16(0x1116)
+			expected := archive.Profile.HeadsetImagePID
 			if address == 3 {
-				expected = 0x1117
+				expected = archive.Profile.MMIImagePID
 			}
 			if decodeErr != nil || value != expected {
 				return errors.New("engage 75 newly readable boot identity contradicts the measured image")
@@ -191,7 +198,7 @@ func verifyEngage75HeadMain(ctx context.Context, peer sitelRequest, validate fun
 	}
 	raw, err := peer.request(probe, 0, nil)
 	if err != nil {
-		return err
+		return fmt.Errorf("engage 75 headset Main check (address 10, op 0x00): %w", err)
 	}
 	if err := check(); err != nil {
 		return err

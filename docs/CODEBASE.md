@@ -17,6 +17,7 @@ includes package-managed builds.
 | `daemon/pipewire` | Linux audio routing and volume |
 | `internal/firmware` | Firmware downloads, validation, transfer and recovery |
 | `internal/modelcatalog` | Jabra's published models, capabilities and releases |
+| `internal/propdefs` | Pinned read-only interpreter for Jabra's published property definitions |
 | `internal/selfupdate` | Signed updates to the Jabridge application |
 | `internal/history` | Private operation history used by debug reports |
 | `internal/buildinfo` | Application name and default version |
@@ -62,12 +63,16 @@ and `sitel_ota_install.go` checks both devices after the service handoff. Its
 wireless channel shares Sitel framing and CRC checks but has its own mode and
 recovery sequence.
 
-### Engage 75 component diagnostics
+### DECT component diagnostics
 
 `internal/firmware/sitel_dect_inspect.go` shares strict identity decoders with
-`sitel_dect_runtime.go`. An explicit component check uses only allowlisted
+`sitel_dect_runtime.go`. An explicit component check covers all published Sitel
+DECT runtime bases from `sitelDECTProfileForPID` (Engage 75/75 SE, Engage
+65/65 SE, Engage 45 SE, Pro 9450 and Pro 920/930), using only profile-allowlisted
 class-2 IDENT reads on a freshly bound attachment: base 1 (compatibility probe
-8), headset 10, display 3 and radio 2. The base probe and component identity
+8) and headset 10 on every base, USB controller 2 on Pro 920/930, display 3 and
+radio 2 on Engage 75/75 SE, and sound-prompt reads on non-legacy bases. Engage
+75 retains its exact 25-step sequence. The base probe and component identity
 are separate logical PID reads; failed steps are never resent. Each query has
 3 seconds and the whole inspection has 25 seconds. A timed-out component's
 remaining steps are skipped while independent components are still checked.
@@ -85,10 +90,11 @@ presentation only: the installer still refuses those replies.
 `daemon.busylightAPI`. `cmd/jabridge/dect_components.go` owns the service bridge
 and debug formatting. It drains existing management handles with the physical
 port gate, waits up to 5 seconds for ownership, and rejects stale registry
-instances or USB serials. `controlPortScopedPID` adds ownership for the existing
-Engage 75 runtime IDs; `scopedControlPID` retains its Link 390-only reset,
-settings and generation meaning. Known other ports remain independent;
-unresolved management parents are refused while an exclusive owner is active.
+instances or USB serials. `controlPortScopedPID` adds ownership for all Sitel
+DECT runtime bases supported by `DECTInspectionSupported`; `scopedControlPID`
+retains its Link 390-only reset, settings and generation meaning. Known other
+ports remain independent; unresolved management parents are refused while an
+exclusive owner is active.
 
 The debug client checks service version and capabilities before making the
 new request, with a separate 35-second timeout. Older services produce a
@@ -104,9 +110,11 @@ installation nor changes any PID, boot-ID, serial, variant, region, downgrade,
 recovery or firmware-write guard. See [the candidate test](TEST_ENGAGE75.md).
 
 `debug --dect-image-info` additionally requests the optional
-`diagnostics.dect_image_info` method for the reported direct USB `1113` variant.
-`sitel_dect_info.go` permits only empty-payload class 15/opcode 0 reads at
-addresses 1, 10 and 3 through the bound normal management adapter. It never
+`diagnostics.dect_image_info` method for all non-legacy Sitel DECT runtime bases
+(Engage 75/75 SE, Engage 65/65 SE and Engage 45 SE; legacy Pro 9xx and boot PIDs
+are rejected). `sitel_dect_info.go` permits only empty-payload class 15/opcode 0
+reads at each profile's valid endpoints (base 1 and headset 10, plus display 3
+on Engage 75/75 SE) through the bound normal management adapter. It never
 opens the HP link, enters a bootloader, selects targets or creates recovery
 state. Each address gets one attempt, with 3-second queries and a 25-second
 total limit. The client shares the existing native-debug deadline. Ordinary
@@ -122,10 +130,20 @@ Replies use the existing strict 17/19-byte `decodeSitelInfo` parser, without
 changing installer parsing. Image IDs, modes and geometry are observations;
 expected image IDs are labelled separately. They are not runtime PIDs, and
 neither matches nor failures change the installer's original verdict. Support
-for this read is now measured on the reporter's firmware: the headset returns
-image `1116`, while the base and display reject it. This does not supply the
-display's image ID or qualify an update. Changed bindings
+for this read is measured on the Engage 75 `4.4.1` reporter's firmware: the
+headset returns image `1116`, while the base and display reject it. This does
+not supply the display's image ID or qualify an update. Changed bindings
 discard all image observations; errors and reports omit serials and raw bytes.
+
+During Sitel DECT bootloader preparation, child mode-switch polling waits for a
+brief settle delay after `op=5` and uses bounded per-poll `op=0` timeouts inside
+the 15-second readiness window without poisoning `sitelLink.ready` on clean idle
+read timeouts (mid-fragment timeouts, cancellations and transport errors still
+close the link). Sitel DECT installer and preview stages wrap request errors
+with phase, target/address and opcode context. Post-flash Engage 75 preview
+verification accepts upgraded headsets exposing their matching headset/archive
+PID on address `10` `0x11` while keeping display `0x11` and mismatched PIDs
+unresolved; `Engage75Compatibility` remains `"disabled"` in ordinary builds.
 
 `sitel_dect_image_barrier.go` separates Engage 75 FWU image identification from
 preparation. On an already-open, bound FWU connection, it reads only op0 for the
@@ -486,11 +504,20 @@ Link 390 `2e56` and `2e57`, variant `04-10`, firmware `3.2.0` also expose
 preferred connection mode (`13/FB`) and computer audio (`0D/0F`). Their scalar
 definitions require one-byte replies, a serial and attachment identity, and an
 exact matching live model. Only the catalog intersection is offered. Other
-dongles return before the extra catalog lookup; diagnostics apply the same
-identity and model exclusion before issuing these reads.
+dongles still skip those exact-profile writes and diagnostics, though settings
+listing performs a catalog lookup for non-exact dongles so read-only properties
+from `internal/propdefs` can be reported.
 These controls use the profiled held-handle firmware check, then one write
 and verified readback. They do not grant pairing, reset or other dongle writes.
 They have software coverage but no physical report.
+
+`internal/propdefs` embeds Jabra's published `properties.json`
+(`@gnaudio/jabra-properties-definition`, pinned by version and SHA-256) and
+interprets only allowlisted read operations (`Eligible` rejects writes,
+configuration mode, address overrides and side-effect GNP classes before sending
+traffic). `cmd/jabridge/definition_settings.go` surfaces eligible catalog
+properties as strictly read-only rows without colliding with hand-written
+settings.
 
 `setting_write_policy.go` permits the implemented noise-cycle and equalizer
 codecs by default. Power saving also needs no environment option. Unknown
