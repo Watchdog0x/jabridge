@@ -25,7 +25,7 @@ For downloads and setup, see the [quick start](../README.md#start).
 
 Long lists scroll as you move. Choose Quit from the main menu to close the app.
 
-**Find headset** is available on Link 380 USB IDs `24c7`, `24c8` and `24c9` and Link 390 USB ID `2e57`. Link 380c `24c9` no longer needs a test option; see the [pairing guide](TEST_LINK380C.md). Other USB IDs, including Link 390 `2e56`, do not show it. Where it is shown, choose it and put your headset in pairing mode. Q stops the search. `jabridge debug` reports whether pairing is enabled for your dongle.
+**Find headset** is available on Link 380 USB IDs `24c7`, `24c8` and `24c9` and Link 390 USB ID `2e57`. Link 380c `24c9` no longer needs a test option; see the [pairing guide](TEST_LINK380C.md). Link 390 `2e56` keeps pairing off by default and has a separate service-start preview option for hardware testing; see the [Link 390 2e56 pairing guide](TEST_LINK390_2E56.md). Other USB IDs do not show it. Where it is shown, choose it and put your headset in pairing mode. Q stops the search. `jabridge debug` reports whether pairing is enabled for your dongle.
 
 ## App updates
 
