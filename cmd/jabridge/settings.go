@@ -354,9 +354,19 @@ var headsetBoolSettingDefinitions = []boolSettingDefinition{
 		CatalogProperties: []string{"reversedStereoChannelsEnabled"}, ProbeWithoutCatalog: true,
 	},
 	{
+		Key: "reverse-stereo", Label: "Reverse left and right audio", Scope: settingScopeHeadset,
+		Class: gnpClassConfig, Op: 0x82, Destination: 4, Writable: false,
+		CatalogProperties: []string{"secondaryDeviceReversedStereoChannelsEnabled"},
+	},
+	{
 		Key: "smart-ringer", Label: "SmartRinger", Scope: settingScopeHeadset,
 		Class: gnpClassConfig, Op: 0xda, Destination: 3, Writable: true,
-		CatalogProperties: []string{"smartRingerEnabled", "baseSmartRingerEnabled"}, ProbeWithoutCatalog: true,
+		CatalogProperties: []string{"smartRingerEnabled"}, ProbeWithoutCatalog: true,
+	},
+	{
+		Key: "smart-ringer", Label: "SmartRinger", Scope: settingScopeHeadset,
+		Class: gnpClassConfig, Op: 0xda, Destination: 1, Writable: true,
+		CatalogProperties: []string{"baseSmartRingerEnabled"},
 	},
 	{
 		Key: "boom-arm-answer", Label: "Answer call by rotating boom arm", Scope: settingScopeHeadset,
@@ -446,7 +456,7 @@ func settingTransport(device *jabra_DeviceInfo) (*hidrawConn, byte, error) {
 	}
 	if device.deviceConnection == deviceConnectionType_BT {
 		parent := deviceForID(device.parentDeviceID)
-		if parent == nil || !parent.isDongle {
+		if !isWirelessChildParent(parent) {
 			return nil, 0, errors.New("headset dongle is no longer connected")
 		}
 		h, err := openDeviceHidrawResult(parent)
@@ -504,7 +514,7 @@ func readBoolSettingPayload(device *jabra_DeviceInfo, definition boolSettingDefi
 		definition.Class,
 		definition.Op,
 		definition.Request,
-		900*time.Millisecond,
+		gnpQueryTimeout(destination),
 	)
 	if err != nil {
 		return nil, err
@@ -927,8 +937,12 @@ func catalogAllowsSettingWrite(property modelcatalog.Property) bool {
 
 func readSupportedDeviceSettings(device *jabra_DeviceInfo, scope settingScope) []deviceSettingValue {
 	if scope == settingScopeController {
-		return filterControllerSettings(device, readSupportedDeviceSettings(device, settingScopeHeadset), true)
+		return filterControllerSettings(device, readSupportedDeviceSettingsForScope(device, settingScopeHeadset, false), true)
 	}
+	return readSupportedDeviceSettingsForScope(device, scope, true)
+}
+
+func readSupportedDeviceSettingsForScope(device *jabra_DeviceInfo, scope settingScope, includeDefinitions bool) []deviceSettingValue {
 	// One catalog lookup per listing, including failures. Without this, an
 	// offline catalog adds a six-second wait for every snapshot that needs
 	// model data. Dongles without an exact profile keep their hand-written
@@ -944,7 +958,9 @@ func readSupportedDeviceSettings(device *jabra_DeviceInfo, scope settingScope) [
 	} else {
 		booleans = readSupportedBoolSettings(device, scope)
 		choices = readSupportedChoiceSettings(device, scope)
-		capabilities, catalogErr = lookupDeviceModel(device)
+		if includeDefinitions {
+			capabilities, catalogErr = lookupDeviceModel(device)
+		}
 	}
 	settings := make([]deviceSettingValue, 0, len(booleans)+len(choices))
 	for _, value := range booleans {
@@ -964,7 +980,7 @@ func readSupportedDeviceSettings(device *jabra_DeviceInfo, scope settingScope) [
 			settings = append(settings, deviceSettingValue{Text: &copy})
 		}
 	}
-	if catalogErr == nil {
+	if includeDefinitions && catalogErr == nil {
 		settings = append(settings, readDefinitionSettings(device, scope, capabilities)...)
 	}
 	return settings
@@ -1005,7 +1021,7 @@ func readTextSetting(device *jabra_DeviceInfo, definition textSettingDefinition)
 	defer h.close()
 	payload, err := gnpQueryPayloadWithDataTimeout(
 		h, destination, nextSeq(),
-		definition.Class, definition.Op, nil, 900*time.Millisecond,
+		definition.Class, definition.Op, nil, gnpQueryTimeout(destination),
 	)
 	if err != nil {
 		return "", err

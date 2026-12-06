@@ -231,7 +231,7 @@ func TestDefinitionCollisionsWithHandWrittenRowsAreKnown(t *testing.T) {
 		capabilities *modelcatalog.Capabilities
 		expected     string
 	}{
-		{"headset", &jabra_DeviceInfo{productID: 0x24db}, settingScopeHeadset, nil, "ancModePcApp:13/87 intellitoneSoundLevel2:13/26 ringerVolume:13/03 ringtone:13/3d sidetoneLevel:key spatialSoundForCallHeadTrackingEnabled:13/e4 spatialSoundForMediaHeadTrackingEnabled:13/e4 usbHeadsetRinger:13/13"},
+		{"headset", &jabra_DeviceInfo{productID: 0x24db}, settingScopeHeadset, nil, "ancModePcApp:13/87 intellitoneSoundLevel2:13/26 sidetoneLevel:key spatialSoundForCallHeadTrackingEnabled:13/e4 spatialSoundForMediaHeadTrackingEnabled:13/e4 usbHeadsetRinger:13/13"},
 		{"dongle without exact profile", &jabra_DeviceInfo{isDongle: true, productID: 0x2e51}, settingScopeDongle, nil, ""},
 		{"dongle with exact profile", exactDongle, settingScopeDongle, exactProfile, "usbHeadsetRinger:13/13"},
 	} {
@@ -253,6 +253,91 @@ func TestDefinitionCollisionsWithHandWrittenRowsAreKnown(t *testing.T) {
 		sort.Strings(collisions)
 		if got := strings.Join(collisions, " "); got != test.expected {
 			t.Fatalf("%s collisions = %q, want %q", test.name, got, test.expected)
+		}
+	}
+}
+
+func TestDefinitionRowsUnlockRingerAndSkipInactiveStaticReads(t *testing.T) {
+	base := &jabra_DeviceInfo{
+		deviceID:            0,
+		productID:           0x1142,
+		variantType:         "01-48",
+		firmwareVersion:     "5.20.1",
+		deviceConnection:    deviceConnectionType_USB,
+		gnpDestination:      1,
+		gnpDestinationKnown: true,
+		instance:            "engage75se",
+		hidrawPath:          "simulated-base",
+	}
+	withDeviceState(t, devices{0: base}, 0, -1)
+	profile := &modelcatalog.Capabilities{
+		PID:            0x1142,
+		Variant:        "01-48",
+		Firmware:       "5.20.1",
+		DeviceFirmware: "5.20.1",
+		Properties: map[string]modelcatalog.Property{
+			"ringerVolume":        {Name: "ringerVolume", SettingID: "RINGER_VOLUME", Kind: "Integer"},
+			"ringtone":            {Name: "ringtone", SettingID: "RINGTONE", Kind: "Enum", PossibleValues: []string{"type0", "type1", "type2"}},
+			"usbHeadsetRinger":    {Name: "usbHeadsetRinger", SettingID: "HEADSET_RINGER", Kind: "Enum", PossibleValues: []string{"true", "false"}},
+			"audioTypeHardphone":  {Name: "audioTypeHardphone", SettingID: "AUDIO_BANDWIDTH", Kind: "Enum", PossibleValues: []string{"narrowband", "wideband"}},
+			"audioTypeMobile":     {Name: "audioTypeMobile", SettingID: "AUDIO_BANDWIDTH", Kind: "Enum", PossibleValues: []string{"narrowband", "wideband"}},
+			"audioTypeSoftphone":  {Name: "audioTypeSoftphone", SettingID: "AUDIO_BANDWIDTH", Kind: "Enum", PossibleValues: []string{"narrowband", "wideband"}},
+			"audioTypeSoftphone2": {Name: "audioTypeSoftphone2", SettingID: "AUDIO_BANDWIDTH", Kind: "Enum", PossibleValues: []string{"narrowband", "wideband"}},
+		},
+	}
+	replies := map[string][]byte{
+		"13/03/00": {0x00, 0x02}, // ringerVolume = 2
+		"13/3d/00": {0x00, 0x01}, // ringtone = type1
+		"13/13/00": {0x00, 0x01}, // usbHeadsetRinger = true (not shadowed since catalog omits "ringer")
+		"13/00/01": {0x01, 0x01}, // audioTypeHardphone = wideband
+		"13/00/02": {0x02, 0x00}, // audioTypeMobile = narrowband
+		"13/00/00": {0x00, 0x01}, // audioTypeSoftphone = wideband
+		"13/00/04": {0x04, 0x00}, // audioTypeSoftphone2 = narrowband
+	}
+	rows := readDefinitionSettingsSnapshot(base, settingScopeHeadset, profile, definitionQueryForTest(replies, nil))
+	labelsByKey := map[string]string{}
+	for _, row := range rows {
+		labelsByKey[row.key()] = row.label()
+	}
+	for _, key := range []string{"ringer-volume", "ringtone", "usb-headset-ringer"} {
+		if _, ok := labelsByKey[key]; !ok {
+			t.Fatalf("missing expected definition row %q in %v", key, labelsByKey)
+		}
+	}
+	// Shared AUDIO_BANDWIDTH SettingID must fall back to distinct per-property labels.
+	wantBandwidthLabels := map[string]string{
+		"audio-type-hardphone":  "Audio type hardphone",
+		"audio-type-mobile":     "Audio type mobile",
+		"audio-type-softphone":  "Audio type softphone",
+		"audio-type-softphone2": "Audio type softphone2",
+	}
+	for key, want := range wantBandwidthLabels {
+		if got := labelsByKey[key]; got != want {
+			t.Fatalf("label(%q) = %q, want %q", key, got, want)
+		}
+	}
+	// Unique SettingID still uses the catalog SettingID.
+	singleBandwidth := &modelcatalog.Capabilities{
+		Properties: map[string]modelcatalog.Property{
+			"audioTypeHardphone": {Name: "audioTypeHardphone", SettingID: "AUDIO_BANDWIDTH"},
+		},
+	}
+	if got := definitionSettingLabelForCatalog(singleBandwidth, singleBandwidth.Properties["audioTypeHardphone"], "audioTypeHardphone"); got != "Audio bandwidth" {
+		t.Fatalf("unique settingID label = %q, want Audio bandwidth", got)
+	}
+}
+
+func TestStaticSettingKeysScopeSeparation(t *testing.T) {
+	dongleKeys := staticSettingKeys(settingScopeDongle)
+	for _, headsetOnly := range []string{"equalizer", "voice-language", "headset-name", "bluetooth-name", "speed-dial"} {
+		if dongleKeys[headsetOnly] {
+			t.Fatalf("dongle static keys unexpectedly contain headset key %q", headsetOnly)
+		}
+	}
+	headsetKeys := staticSettingKeys(settingScopeHeadset)
+	for _, want := range []string{"equalizer", "voice-language", "headset-name"} {
+		if !headsetKeys[want] {
+			t.Fatalf("headset static keys missing %q", want)
 		}
 	}
 }
