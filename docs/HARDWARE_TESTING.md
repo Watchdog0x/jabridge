@@ -83,9 +83,34 @@ Testing a device does not mean every feature or firmware update has been tested.
 | Jabra Speak 510 |
 | [Jabra Speak2 75 (direct USB)](#speak2-75-usb-test) |
 | Jabra Engage 50 II and Link Call Control |
+| [Jabra Engage 75 SE (direct USB and docked headset)](#engage-75-se-usb-test) |
 
 Tested another device? [Open an issue](https://github.com/Watchdog0x/jabridge/issues/new)
 with its name, what worked and your debug report so we can add it to this list.
+
+## Engage 75 SE USB test
+
+On 2026-12-06, [@njsecuro reported](https://github.com/Watchdog0x/jabridge/issues/71#issuecomment-7464950098)
+this setup working with Jabridge 1.8.0 on openSUSE Leap 16.0 (kernel 6.12,
+headset docked in the base):
+
+| Device | USB ID | Variant | Firmware |
+| --- | --- | --- | --- |
+| Engage 75 SE Stereo base | `0b0e:1142` | `01-48` | `5.20.1` |
+| Engage 75 SE headset through the base | `0b0e:1149` | `01-48` | `5.19.3` |
+
+Direct USB discovery talked to base address `1` and resolved variant `01-48`.
+Battery reads worked on both `1142` and `1149` (`98%`, not charging), and
+address `4` reads on `1149` returned firmware `5.19.3` and `reverse-stereo`
+`Off` without reconnect drops. All 15 built in settings and 51 published
+property definition settings read back cleanly and matched a Jabra Direct USB
+capture; `idleScreenText` stayed excluded by design. Setting `sidetone` to
+`Off` succeeded and read back `Off`.
+
+Other setting writes, settings persistence across power cycles, undocked
+behavior, physical buttons, audio and microphone quality, and firmware updates
+were not checked in this test. Display address `3` rejects product ID (`0x11`)
+and serial (`0x01`), so DECT firmware installation remains blocked (#62).
 
 ## Link 380 with Evolve2 65
 
