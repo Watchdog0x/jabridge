@@ -192,6 +192,12 @@ func runServiceCLI(client *ipc.Client, args []string, out *bytes.Buffer) error {
 				fmt.Fprintf(out, "  %s.%s = %s (%s", prefix, s.Key, s.Value, mode)
 				if len(s.Choices) > 0 {
 					fmt.Fprintf(out, "; choices: %s", strings.Join(s.Choices, ", "))
+				} else if s.Numeric {
+					if s.HasBounds {
+						fmt.Fprintf(out, "; integer %d..%d", s.Min, s.Max)
+					} else {
+						fmt.Fprint(out, "; integer")
+					}
 				}
 				fmt.Fprintln(out, ")")
 				if s.Group != "" {

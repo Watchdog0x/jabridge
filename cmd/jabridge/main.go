@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strings"
 	"syscall"
@@ -351,19 +352,38 @@ func (j *jabraAPIBridge) GetFirmware() string {
 }
 
 func (j *jabraAPIBridge) GetFeatures() ipc.FeatureInfo {
-	var ff *featureFlags
-	if dev := deviceForID(0); dev != nil && dev.featureFlags != nil {
-		ff = dev.featureFlags
-	} else {
-		ff = &featureFlags{}
+	var merged featureFlags
+	merge := func(dev *jabra_DeviceInfo) {
+		if dev == nil || dev.featureFlags == nil {
+			return
+		}
+		ff := dev.featureFlags
+		merged.busyLight = merged.busyLight || ff.busyLight
+		merged.factoryReset = merged.factoryReset || ff.factoryReset
+		merged.pairingList = merged.pairingList || ff.pairingList
+		merged.remoteMMI = merged.remoteMMI || ff.remoteMMI
+		merged.musicEqualizer = merged.musicEqualizer || ff.musicEqualizer
+		merged.onHeadDetection = merged.onHeadDetection || ff.onHeadDetection
+	}
+	foundSelected := false
+	if headset, exists := selectedHeadsetSnapshot(); exists {
+		merge(headset)
+		foundSelected = true
+	}
+	if dongle, exists := selectedDongleSnapshot(); exists {
+		merge(dongle)
+		foundSelected = true
+	}
+	if !foundSelected {
+		merge(deviceForID(0))
 	}
 	return ipc.FeatureInfo{
-		BusyLight:    ff.busyLight,
-		FactoryReset: ff.factoryReset,
-		PairingList:  ff.pairingList,
-		RemoteMMI:    ff.remoteMMI,
-		MusicEQ:      ff.musicEqualizer,
-		OnHeadDetect: ff.onHeadDetection,
+		BusyLight:    merged.busyLight,
+		FactoryReset: merged.factoryReset,
+		PairingList:  merged.pairingList,
+		RemoteMMI:    merged.remoteMMI,
+		MusicEQ:      merged.musicEqualizer,
+		OnHeadDetect: merged.onHeadDetection,
 	}
 }
 
@@ -558,8 +578,17 @@ func ipcSettingInfo(deviceName string, setting deviceSettingValue) ipc.SettingIn
 			info.Choices = append(info.Choices, choice.Name)
 		}
 	} else if setting.Text != nil {
-		info.Kind, info.MaxBytes = "text", setting.Text.Definition.MaxBytes
+		def := setting.Text.Definition
+		info.Kind, info.MaxBytes = "text", def.MaxBytes
 		info.Choices = nil
+		if def.Numeric {
+			info.Numeric = true
+			if def.HasBounds && def.Min <= def.Max && def.Min >= math.MinInt && def.Max <= math.MaxInt {
+				info.HasBounds = true
+				info.Min = int(def.Min)
+				info.Max = int(def.Max)
+			}
+		}
 	}
 	return info
 }
