@@ -46,9 +46,18 @@ func transferDECTPrepared(ctx context.Context, image sitelDECTPrepared, progress
 }
 
 func transferEngage75Components(ctx context.Context, backend sitelDECTBackend, connection *sitelDECTConnection, archive *sitelDECTArchive, prepared []sitelDECTPrepared, state *firmwareRecoveryState, save func() error, progress func(byte, int, int)) error {
+	return transferEngage75ComponentsWithCheck(ctx, backend, connection, archive, prepared, state, save, nil, progress)
+}
+
+func transferEngage75ComponentsWithCheck(ctx context.Context, backend sitelDECTBackend, connection *sitelDECTConnection, archive *sitelDECTArchive, prepared []sitelDECTPrepared, state *firmwareRecoveryState, save func() error, stageCheck func(context.Context) error, progress func(byte, int, int)) error {
 	radioRevision, settingsVerified, err := engage75RadioFields(state)
 	if err != nil {
 		return err
+	}
+	if stageCheck != nil {
+		if err := stageCheck(ctx); err != nil {
+			return err
+		}
 	}
 	spi, err := newSitelSPI(connection.Root, 23, 0)
 	if err != nil {
@@ -75,6 +84,11 @@ func transferEngage75Components(ctx context.Context, backend sitelDECTBackend, c
 		byTarget[image.Image.Target] = image
 	}
 	for _, target := range engage75TargetOrder {
+		if stageCheck != nil {
+			if err := stageCheck(ctx); err != nil {
+				return err
+			}
+		}
 		stageProgress := func(done, total int) {
 			if progress != nil {
 				progress(target, done, total)

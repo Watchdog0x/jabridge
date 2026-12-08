@@ -162,8 +162,9 @@ type sitelDECTPrepared struct {
 }
 
 var (
-	sitelDECTModeSwitchSettle      = 500 * time.Millisecond
-	sitelDECTModeSwitchPollTimeout = 1500 * time.Millisecond
+	sitelDECTModeSwitchTimeout     = 30 * time.Second
+	sitelDECTModeSwitchSettle      = time.Second
+	sitelDECTModeSwitchPollTimeout = 3 * time.Second
 	sitelDECTModeSwitchPollGap     = 100 * time.Millisecond
 )
 
@@ -213,7 +214,7 @@ func prepareSitelDECTTransferPolicy(ctx context.Context, backend sitelDECTBacken
 		if preview {
 			peer = engage75PreviewPeer{next: peer, address: address, transitionFrom: 1}
 		}
-		ready, cancel := context.WithTimeout(ctx, 15*time.Second)
+		ready, cancel := context.WithTimeout(ctx, sitelDECTModeSwitchTimeout)
 		switched := false
 		for {
 			reqCtx := ready
@@ -226,10 +227,10 @@ func prepareSitelDECTTransferPolicy(ctx context.Context, backend sitelDECTBacken
 				stopPoll()
 			}
 			if err != nil {
-				if switched && errors.Is(err, context.DeadlineExceeded) && ready.Err() == nil && ctx.Err() == nil {
+				if switched && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errSitelRejected)) && ready.Err() == nil && ctx.Err() == nil {
 					if sleepErr := backend.sleep(ready, sitelDECTModeSwitchPollGap); sleepErr != nil {
 						cancel()
-						return nil, fmt.Errorf("prepare DECT endpoint (address %d, wait after mode-switch poll timeout, op 0x00): %w", address, sleepErr)
+						return nil, fmt.Errorf("prepare DECT endpoint (address %d, wait after mode-switch poll retry, op 0x00): %w", address, sleepErr)
 					}
 					continue
 				}
