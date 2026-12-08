@@ -5,16 +5,19 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/Watchdog0x/jabridge/daemon/ipc"
 	"github.com/Watchdog0x/jabridge/internal/headsetvolume"
 	"github.com/Watchdog0x/jabridge/internal/modelcatalog"
+	"golang.org/x/sys/unix"
 )
 
 type reportTestAPI struct {
@@ -109,38 +112,27 @@ func TestProtocolFailuresAreUsefulWithoutRawData(t *testing.T) {
 }
 
 func TestPairingAccessCheckExplainsPolicyWithoutIO(t *testing.T) {
-	preservePairingOption(t)
-	for _, preview := range []bool{false, true} {
-		link3902E56SearchConnectEnabled.Store(preview)
-		for _, pid := range []uint16{0x24c7, 0x24c8, 0x24c9, 0x24ca, 0x24e9, 0x2e50, 0x2e51, 0x2e56, 0x2e57, 0xffff} {
-			device := &jabra_DeviceInfo{productID: pid, isDongle: true}
-			before := *device
-			check, ok := pairingAccessCheck(device)
-			if !ok || check.Feature != "pairing access" || check.State != "INFO" || !strings.Contains(check.Detail, "Policy check only; no device query sent.") || strings.Contains(check.Detail, link3902E56SearchConnectAck) {
-				t.Fatal(pid, preview, check)
-			}
-			if !reflect.DeepEqual(*device, before) {
-				t.Fatal("policy check changed device", pid)
-			}
-			enabled := pid == 0x24c7 || pid == 0x24c8 || pid == 0x24c9 || pid == 0x2e57 || pid == 0x2e56 && preview
-			if enabled != strings.Contains(check.Detail, "are enabled") {
-				t.Fatal(pid, preview, check)
-			}
-			if pid == 0x24c9 && (strings.Contains(check.Detail, "option") || strings.Contains(check.Detail, "opt-in") || !strings.Contains(check.Detail, "Remembered-device changes stay off")) {
-				t.Fatal("Link 380c diagnostic lost its current support limits", check)
-			}
-			if pid == 0x2e56 {
-				policy := pairingPolicyFor(device)
-				if policy.RememberedWrites || !strings.Contains(check.Detail, "2e56") {
-					t.Fatal(preview, policy, check)
-				}
-				if preview {
-					if !policy.Reads || !policy.SearchConnect || !strings.Contains(check.Detail, "preview") || !strings.Contains(check.Detail, "Remembered-device changes stay off") {
-						t.Fatal(preview, policy, check)
-					}
-				} else if policy.Reads || policy.SearchConnect || !strings.Contains(check.Detail, "off by default") || !strings.Contains(check.Detail, "service-start preview option") {
-					t.Fatal(preview, policy, check)
-				}
+	for _, pid := range []uint16{0x24c7, 0x24c8, 0x24c9, 0x24ca, 0x24e9, 0x2e50, 0x2e51, 0x2e56, 0x2e57, 0xffff} {
+		device := &jabra_DeviceInfo{productID: pid, isDongle: true}
+		before := *device
+		check, ok := pairingAccessCheck(device)
+		if !ok || check.Feature != "pairing access" || check.State != "INFO" || !strings.Contains(check.Detail, "Policy check only; no device query sent.") {
+			t.Fatal(pid, check)
+		}
+		if !reflect.DeepEqual(*device, before) {
+			t.Fatal("policy check changed device", pid)
+		}
+		enabled := pid == 0x24c7 || pid == 0x24c8 || pid == 0x24c9 || pid == 0x2e56 || pid == 0x2e57
+		if enabled != strings.Contains(check.Detail, "are enabled") {
+			t.Fatal(pid, check)
+		}
+		if pid == 0x24c9 && (strings.Contains(check.Detail, "option") || strings.Contains(check.Detail, "opt-in") || !strings.Contains(check.Detail, "Remembered-device changes stay off")) {
+			t.Fatal("Link 380c diagnostic lost its current support limits", check)
+		}
+		if pid == 0x2e56 {
+			policy := pairingPolicyFor(device)
+			if !policy.Reads || !policy.SearchConnect || policy.RememberedWrites || !strings.Contains(check.Detail, "2e56") || strings.Contains(check.Detail, "preview") || strings.Contains(check.Detail, "option") || strings.Contains(check.Detail, "opt-in") || !strings.Contains(check.Detail, "Remembered-device changes stay off") {
+				t.Fatal(policy, check)
 			}
 		}
 	}
@@ -189,8 +181,6 @@ func (a *pairingPolicyReportAPI) DiagnoseDevice(uint16) ([]ipc.DiagnosticCheck, 
 	return checks, nil
 }
 func TestNativeReportShowsPairingPolicyWithoutChangingNextSteps(t *testing.T) {
-	preservePairingOption(t)
-	link3902E56SearchConnectEnabled.Store(false)
 	var reports []string
 	for _, includePolicy := range []bool{false, true} {
 		client := policyIPCClient(t, &pairingPolicyReportAPI{includePolicy: includePolicy})
@@ -198,10 +188,176 @@ func TestNativeReportShowsPairingPolicyWithoutChangingNextSteps(t *testing.T) {
 		writeNativeDiagnostic(&report, client)
 		reports = append(reports, report.String())
 	}
-	if !strings.Contains(reports[1], "pairing access") || !strings.Contains(reports[1], "service-start preview option") || strings.Contains(reports[0], "pairing access") {
+	if !strings.Contains(reports[1], "pairing access") || !strings.Contains(reports[1], "Remembered-device changes stay off") || strings.Contains(reports[0], "pairing access") {
 		t.Fatal(reports)
 	}
 	if !slices.Equal(reportNextSteps(reports[0]), reportNextSteps(reports[1])) {
 		t.Fatal("policy row changed health advice", reports)
+	}
+}
+
+func TestDiagnoseDeviceEmptyCatalogVideoProbe(t *testing.T) {
+	port := filepath.Join(t.TempDir(), "usb")
+	if err := os.Mkdir(port, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range map[string]string{"idVendor": "0b0e", "idProduct": "3020", "busnum": "1", "devnum": "3", "serial": "PANACAST20_TEST"} {
+		if err := os.WriteFile(filepath.Join(port, name), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	oldParent, oldOpen, oldFind := controlUSBParent, openHidrawRaw, findHidrawPathsForDevice
+	oldCache := deviceModelCache
+	var handlers sync.WaitGroup
+	t.Cleanup(func() {
+		handlers.Wait()
+		controlUSBParent, openHidrawRaw, findHidrawPathsForDevice = oldParent, oldOpen, oldFind
+		deviceModelCache = oldCache
+	})
+
+	var (
+		mu         sync.Mutex
+		writeSeen  bool
+		probeAllKO bool
+	)
+	deviceModelCache = map[string]modelCacheEntry{
+		"3020:09-10:4.2.9": {
+			capabilities: &modelcatalog.Capabilities{
+				ProductName:          "Jabra PanaCast 20",
+				DeviceType:           "Video",
+				PID:                  0x3020,
+				Variant:              "09-10",
+				Firmware:             "4.2.9",
+				DeviceFirmware:       "4.2.9",
+				ExactFirmwareProfile: true,
+				Properties:           map[string]modelcatalog.Property{},
+			},
+		},
+	}
+	controlUSBParent = func(string) (string, error) { return port, nil }
+	findHidrawPathsForDevice = func(*jabra_DeviceInfo) []string { return []string{"fixture-panacast20"} }
+	openHidrawRaw = func(path string, _ *controlPermit) (*hidrawConn, error) {
+		sockets, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_NONBLOCK, 0)
+		if err != nil {
+			return nil, err
+		}
+		host := os.NewFile(uintptr(sockets[0]), path)
+		remote := os.NewFile(uintptr(sockets[1]), "remote-"+path)
+		handlers.Add(1)
+		go func() {
+			defer handlers.Done()
+			defer func() { _ = remote.Close() }()
+			buf := make([]byte, 64)
+			for {
+				n, readErr := remote.Read(buf)
+				if readErr != nil || n < 7 {
+					return
+				}
+				dst, seq, flags, class, op := buf[1], buf[3], buf[4]&0xc0, buf[5], buf[6]
+				mu.Lock()
+				if flags == gnpFlagCmd {
+					writeSeen = true
+				}
+				allKO := probeAllKO
+				mu.Unlock()
+				reply := make([]byte, 64)
+				reply[0], reply[1], reply[2], reply[3] = gnpReportID, 0, dst, seq
+				switch {
+				case class == gnpClassDevInfo && op == gnpOpFirmwareVer:
+					ver := "4.2.9"
+					reply[4], reply[5], reply[6], reply[7] = byte(0xc0|(7+len(ver))), class, op, byte(len(ver))
+					copy(reply[8:], ver)
+				case !allKO && class == 0x26 && op == 0x0b && (dst == 8 || dst == 2):
+					// runtimeZoomMode (addr 8) / runtimeZoomMode2 (addr 2) -> intelligentZoom (1)
+					reply[4], reply[5], reply[6], reply[7] = 0xc7, class, op, 1
+				case !allKO && class == gnpClassConfig && op == 0xa6 && dst == 8:
+					// zoomMode (addr 8) -> intelligentZoom (1)
+					reply[4], reply[5], reply[6], reply[7] = 0xc7, class, op, 1
+				case !allKO && class == 0x26 && op == 0x0a && dst == 2:
+					// hdrEnabled (addr 2) -> On (1)
+					reply[4], reply[5], reply[6], reply[7] = 0xc7, class, op, 1
+				default:
+					reply[4], reply[5], reply[6] = 0xc6, 0xfe, 0x01
+				}
+				if _, writeErr := remote.Write(reply); writeErr != nil {
+					return
+				}
+			}
+		}()
+		return &hidrawConn{f: host, path: path, reportSize: 64}, nil
+	}
+
+	cam := &jabra_DeviceInfo{
+		deviceID:            0,
+		instance:            "panacast20",
+		vendorID:            jabraVendorID,
+		productID:           0x3020,
+		deviceName:          "Jabra PanaCast 20",
+		deviceConnection:    deviceConnectionType_USB,
+		usbDevicePath:       port,
+		hidrawPath:          "fixture-panacast20",
+		serialNumber:        "PANACAST20_TEST",
+		variantType:         "09-10",
+		firmwareVersion:     "4.2.9",
+		gnpDestination:      8,
+		gnpDestinationKnown: true,
+		featureFlags:        &featureFlags{},
+	}
+	withDeviceState(t, devices{0: cam}, -1, 0)
+
+	checks, err := (&jabraAPIBridge{}).DiagnoseDevice(0)
+	if err != nil {
+		t.Fatalf("DiagnoseDevice failed: %v", err)
+	}
+	if writeSeen {
+		t.Fatal("DiagnoseDevice sent a write command during read-only camera probe")
+	}
+	byFeature := map[string]ipc.DiagnosticCheck{}
+	for _, check := range checks {
+		byFeature[check.Feature] = check
+	}
+	for _, want := range []struct {
+		feature string
+		substrs []string
+	}{
+		{"setting runtime-zoom-mode", []string{"intelligentZoom", "query=26/0b address=8"}},
+		{"setting zoom-mode", []string{"intelligentZoom", "query=13/a6 address=8"}},
+		{"setting hdr-enabled", []string{"On", "query=26/0a address=2"}},
+		{"setting runtime-zoom-mode2", []string{"intelligentZoom", "query=26/0b address=2"}},
+	} {
+		check, ok := byFeature[want.feature]
+		if !ok || check.State != "PASS" {
+			t.Fatalf("%s = %+v, want PASS", want.feature, check)
+		}
+		for _, sub := range want.substrs {
+			if !strings.Contains(check.Detail, sub) {
+				t.Fatalf("%s detail %q missing %q", want.feature, check.Detail, sub)
+			}
+		}
+	}
+
+	// Unresponsive empty-catalog Video device trips the 3-failure breaker cleanly.
+	mu.Lock()
+	probeAllKO = true
+	mu.Unlock()
+	checksKO, err := (&jabraAPIBridge{}).DiagnoseDevice(0)
+	if err != nil {
+		t.Fatalf("DiagnoseDevice unresponsive camera failed: %v", err)
+	}
+	failCount, notTestedCount := 0, 0
+	for _, check := range checksKO {
+		if !strings.HasPrefix(check.Feature, "setting ") {
+			continue
+		}
+		switch check.State {
+		case "FAIL":
+			failCount++
+		case "NOT TESTED":
+			notTestedCount++
+		}
+	}
+	if failCount != 3 || notTestedCount == 0 {
+		t.Fatalf("expected 3 FAIL and remaining NOT TESTED from 3-failure breaker, got fail=%d notTested=%d", failCount, notTestedCount)
 	}
 }

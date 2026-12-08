@@ -65,21 +65,22 @@ func TestReadDecodesRealDefinitions(t *testing.T) {
 		want    string // JSON
 		query   Query
 	}{
-		{"radioPower", reply(0x13, 0x0e, nil, 0x01), `"normal"`, Query{0x13, 0x0e, nil}},
-		{"sidetoneLevelDsp", reply(0x13, 0x7c, nil, 0x00, 0xfa), `"minus6dB"`, Query{0x13, 0x7c, nil}},
-		{"ancAmbienceMode", reply(0x13, 0xbe, []byte{1}, 0x02), `"hearThrough"`, Query{0x13, 0xbe, []byte{1}}},
-		{"softphoneIntegrationEnabled", reply(0x13, 0x4c, nil, 0x01), `true`, Query{0x13, 0x4c, nil}},
-		{"powerSaveEnabled", reply(0x13, 0x1b, nil, 0xff), `false`, Query{0x13, 0x1b, nil}},
-		{"24HourFormat", reply(0x13, 0x65, nil, 0x00), `true`, Query{0x13, 0x65, nil}},
-		{"boomArmRotateInCallAction", reply(0x13, 0x98, nil, 0x03), `"mute"`, Query{0x13, 0x98, nil}},
-		{"automaticAudioDetection", reply(0x0d, 0x0f, nil, 0x01), `"enabled"`, Query{0x0d, 0x0f, nil}},
-		{"currentLanguage", reply(0x13, 0x08, nil, 0x09, 0x04), `1033`, Query{0x13, 0x08, nil}},
-		{"inactivityDelay", reply(0x13, 0x90, nil, 0x60), `96`, Query{0x13, 0x90, nil}},
-		{"batteryLevel", reply(0x12, 0x02, nil, 0x00, 0x50), `80`, Query{0x12, 0x02, nil}},
-		{"skuId", reply(0x13, 0x1d, nil, []byte("27599-999-999")...), `"27599-999-999"`, Query{0x13, 0x1d, nil}},
-		{"variantType", reply(0x02, 0x02, nil, 0x02, 0x01, 0x6d), `{"typeGroupValue":1,"typeIdentifier":109,"configVariant":0,"typeGroupName":"headset"}`, Query{0x02, 0x02, nil}},
-		{"ancSoundModeLoop", reply(0x13, 0xbf, nil, 0x02, 0x02, 0x01), `["anc","hearThrough"]`, Query{0x13, 0xbf, nil}},
-		{"equalizerConfig", reply(0x13, 0x7d, []byte{0}, 0x01, 0x00, 0x00, 30, 0x00, 0xb4, 0x00, 0x00, 0x06, 0xc2), `{"masterGain":0,"bands":[{"maxGain":7.5,"centerFrequency":60,"gain":0,"_Q":0.42236328125}]}`, Query{0x13, 0x7d, []byte{0}}},
+		{"radioPower", reply(0x13, 0x0e, nil, 0x01), `"normal"`, Query{Class: 0x13, Op: 0x0e}},
+		{"sidetoneLevelDsp", reply(0x13, 0x7c, nil, 0x00, 0xfa), `"minus6dB"`, Query{Class: 0x13, Op: 0x7c}},
+		{"ancAmbienceMode", reply(0x13, 0xbe, []byte{1}, 0x02), `"hearThrough"`, Query{Class: 0x13, Op: 0xbe, Request: []byte{1}}},
+		{"softphoneIntegrationEnabled", reply(0x13, 0x4c, nil, 0x01), `true`, Query{Class: 0x13, Op: 0x4c}},
+		{"powerSaveEnabled", reply(0x13, 0x1b, nil, 0xff), `false`, Query{Class: 0x13, Op: 0x1b}},
+		{"24HourFormat", reply(0x13, 0x65, nil, 0x00), `true`, Query{Class: 0x13, Op: 0x65}},
+		{"boomArmRotateInCallAction", reply(0x13, 0x98, nil, 0x03), `"mute"`, Query{Class: 0x13, Op: 0x98}},
+		{"automaticAudioDetection", reply(0x0d, 0x0f, nil, 0x01), `"enabled"`, Query{Class: 0x0d, Op: 0x0f}},
+		{"currentLanguage", reply(0x13, 0x08, nil, 0x09, 0x04), `1033`, Query{Class: 0x13, Op: 0x08}},
+		{"inactivityDelay", reply(0x13, 0x90, nil, 0x60), `96`, Query{Class: 0x13, Op: 0x90}},
+		{"batteryLevel", reply(0x12, 0x02, nil, 0x00, 0x50), `80`, Query{Class: 0x12, Op: 0x02}},
+		{"skuId", reply(0x13, 0x1d, nil, []byte("27599-999-999")...), `"27599-999-999"`, Query{Class: 0x13, Op: 0x1d}},
+		{"variantType", reply(0x02, 0x02, nil, 0x02, 0x01, 0x6d), `{"typeGroupValue":1,"typeIdentifier":109,"configVariant":0,"typeGroupName":"headset"}`, Query{Class: 0x02, Op: 0x02}},
+		{"ancSoundModeLoop", reply(0x13, 0xbf, nil, 0x02, 0x02, 0x01), `["anc","hearThrough"]`, Query{Class: 0x13, Op: 0xbf}},
+		{"equalizerConfig", reply(0x13, 0x7d, []byte{0}, 0x01, 0x00, 0x00, 30, 0x00, 0xb4, 0x00, 0x00, 0x06, 0xc2), `{"masterGain":0,"bands":[{"maxGain":7.5,"centerFrequency":60,"gain":0,"_Q":0.42236328125}]}`, Query{Class: 0x13, Op: 0x7d, Request: []byte{0}}},
+		{"runtimeZoomMode", reply(0x26, 0x0b, nil, 0x01), `"intelligentZoom"`, Query{Class: 0x26, Op: 0x0b}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -133,11 +134,62 @@ func TestReadErrors(t *testing.T) {
 
 func TestFirstQuery(t *testing.T) {
 	query, ok := FirstQuery(mustLookup(t, "ancAmbienceMode"))
-	if !ok || !reflect.DeepEqual(query, Query{0x13, 0xbe, []byte{1}}) {
+	if !ok || !reflect.DeepEqual(query, Query{Class: 0x13, Op: 0xbe, Request: []byte{1}}) {
 		t.Fatalf("got %+v %v", query, ok)
+	}
+	hdrQuery, ok := FirstQuery(mustLookup(t, "hdrEnabled"))
+	if !ok || !reflect.DeepEqual(hdrQuery, Query{Address: 2, Class: 0x26, Op: 0x0a}) {
+		t.Fatalf("hdrEnabled first query = %+v %v", hdrQuery, ok)
 	}
 	if _, ok := FirstQuery(mustLookup(t, "getRebootPermission")); ok {
 		t.Fatal("ineligible property reported a query")
+	}
+}
+
+func TestReadAddressedDefinitions(t *testing.T) {
+	tests := []struct {
+		name    string
+		address byte
+		class   byte
+		op      byte
+		request []byte
+		reply   []byte
+		want    any
+	}{
+		{"baseSmartRingerEnabled", 1, 0x13, 0xda, nil, []byte{1}, true},
+		{"hdrEnabled", 2, 0x26, 0x0a, nil, []byte{1}, true},
+		{"runtimeZoomMode2", 2, 0x26, 0x0b, nil, []byte{2}, "activeSpeaker"},
+		{"whiteboardZoomEnabled", 2, 0x26, 0x18, nil, []byte{1}, true},
+		{"cameraZoom", 2, 0x26, 0x19, nil, []byte{0x64, 0x00}, int64(100)},
+		{"controllerRingerVolume", 3, 0x13, 0x03, []byte{0}, []byte{0, 2}, int64(2)},
+		{"secondaryDeviceVoicePrompts", 4, 0x13, 0x3a, nil, []byte{1}, "voice"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p := mustLookup(t, tc.name)
+			// Non-addressed Querier must refuse without sending.
+			called := false
+			if _, err := Read(QuerierFunc(func(byte, byte, []byte) ([]byte, error) {
+				called = true
+				return tc.reply, nil
+			}), p); !errors.Is(err, ErrUnsupported) || called {
+				t.Fatalf("non-addressed querier = %v, called=%v, want ErrUnsupported and no call", err, called)
+			}
+			var gotAddr, gotClass, gotOp byte
+			got, err := Read(AddressedQuerierFunc(func(addr, class, op byte, req []byte) ([]byte, error) {
+				gotAddr, gotClass, gotOp = addr, class, op
+				if !reflect.DeepEqual(req, tc.request) {
+					return nil, fmt.Errorf("request %x != %x", req, tc.request)
+				}
+				return tc.reply, nil
+			}), p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if gotAddr != tc.address || gotClass != tc.class || gotOp != tc.op || !ValuesEqual(got, tc.want) {
+				t.Fatalf("got (%d %02x/%02x %#v), want (%d %02x/%02x %#v)", gotAddr, gotClass, gotOp, got, tc.address, tc.class, tc.op, tc.want)
+			}
+		})
 	}
 }
 

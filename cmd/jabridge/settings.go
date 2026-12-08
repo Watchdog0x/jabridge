@@ -64,11 +64,21 @@ type deviceSettingValue struct {
 	Choice  *choiceSettingValue
 	Text    *textSettingValue
 	Remote  *remoteSettingValue
+	Clock   *clockSettingValue
+}
+
+type clockSettingValue struct {
+	DeviceID uint16
+	Address  byte
+	Time     string
+	Weekday  string
+	Remote   bool
 }
 
 type textSettingDefinition struct {
 	Key               string
 	Label             string
+	Scope             settingScope
 	Class             byte
 	Op                byte
 	Destination       byte
@@ -78,6 +88,11 @@ type textSettingDefinition struct {
 	LengthPrefixed    bool
 	AllowEmpty        bool
 	Help              string
+	ExpectedFirmware  string
+	Numeric           bool
+	HasBounds         bool
+	Min               int64
+	Max               int64
 }
 
 type textSettingValue struct {
@@ -119,6 +134,9 @@ func (setting deviceSettingValue) key() string {
 	if setting.Remote != nil {
 		return setting.Remote.Key
 	}
+	if setting.Clock != nil {
+		return "clock"
+	}
 	return ""
 }
 
@@ -134,6 +152,9 @@ func (setting deviceSettingValue) label() string {
 	}
 	if setting.Remote != nil {
 		return setting.Remote.Label
+	}
+	if setting.Clock != nil {
+		return "Base clock"
 	}
 	return "Unknown setting"
 }
@@ -151,6 +172,9 @@ func (setting deviceSettingValue) valueName() string {
 	if setting.Remote != nil {
 		return setting.Remote.Value
 	}
+	if setting.Clock != nil {
+		return clockDisplayValue(setting.Clock.Time)
+	}
 	return "Unknown"
 }
 
@@ -164,6 +188,11 @@ func (setting deviceSettingValue) help() string {
 		help = setting.Choice.Definition.Help
 	} else if setting.Remote != nil {
 		help = setting.Remote.Help
+	} else if setting.Clock != nil {
+		if setting.Clock.Weekday != "" && setting.Clock.Weekday != "Unknown" {
+			return fmt.Sprintf("%s; press Enter to sync to local computer time.", setting.Clock.Weekday)
+		}
+		return "Press Enter to sync base clock to local computer time."
 	}
 	catalogHelp := help == ""
 	if catalogHelp {
@@ -195,6 +224,9 @@ func (setting deviceSettingValue) editable() bool {
 	}
 	if setting.Text != nil {
 		return setting.Text.Editable
+	}
+	if setting.Clock != nil {
+		return true
 	}
 	return setting.Remote != nil && setting.Remote.Editable
 }
@@ -232,12 +264,18 @@ func (setting deviceSettingValue) nextValueName() (string, error) {
 		return setting.Remote.Choices[0], nil
 	}
 	if setting.Text != nil {
+		if setting.Text.Definition.Numeric {
+			return "", fmt.Errorf("use `jabridge settings set headset.%s VALUE` to edit number", setting.Text.Definition.Key)
+		}
 		return "", fmt.Errorf("use `jabridge settings set headset.%s VALUE` to edit text", setting.Text.Definition.Key)
 	}
 	return "", errors.New("invalid setting")
 }
 
 func writeNextDeviceSetting(device *jabra_DeviceInfo, setting deviceSettingValue) error {
+	if isDefinitionSetting(setting) {
+		return writeNextDefinitionSetting(device, setting)
+	}
 	if setting.Boolean != nil {
 		return writeBoolSetting(device, setting.Boolean.Definition, !setting.Boolean.Value)
 	}
@@ -937,7 +975,13 @@ func catalogAllowsSettingWrite(property modelcatalog.Property) bool {
 
 func readSupportedDeviceSettings(device *jabra_DeviceInfo, scope settingScope) []deviceSettingValue {
 	if scope == settingScopeController {
-		return filterControllerSettings(device, readSupportedDeviceSettingsForScope(device, settingScopeHeadset, false), true)
+		settings := filterControllerSettings(device, readSupportedDeviceSettingsForScope(device, settingScopeHeadset, false), true)
+		if hasController(device) {
+			if capabilities, catalogErr := lookupDeviceModel(device); catalogErr == nil {
+				settings = append(settings, readDefinitionSettings(device, settingScopeController, capabilities)...)
+			}
+		}
+		return settings
 	}
 	return readSupportedDeviceSettingsForScope(device, scope, true)
 }

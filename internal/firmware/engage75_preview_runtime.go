@@ -5,8 +5,39 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"syscall"
 	"time"
 )
+
+var (
+	engage75HeadMainReturnTimeout     = 30 * time.Second
+	engage75HeadMainReturnSettle      = time.Second
+	engage75HeadMainReturnPollTimeout = 3 * time.Second
+	engage75HeadMainReturnPollGap     = 100 * time.Millisecond
+
+	engage75FinalRuntimeTimeout = 30 * time.Second
+	engage75FinalRuntimePollGap = 200 * time.Millisecond
+)
+
+type engage75FinalRetryableError struct{ cause error }
+
+func (e *engage75FinalRetryableError) Error() string { return e.cause.Error() }
+func (e *engage75FinalRetryableError) Unwrap() error { return e.cause }
+
+func isEngage75TransientFinalError(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errSitelRejected) {
+		return true
+	}
+	var errno syscall.Errno
+	return errors.As(err, &errno)
+}
+
+func validateIfPresent(validate func() error) error {
+	if validate == nil {
+		return nil
+	}
+	return validate()
+}
 
 // Re-read the schema's selected fields after restart without forcing the
 // previously unavailable IDENT fields into the old all-fields identity hash.
@@ -23,9 +54,14 @@ func (r *sitelRuntime) verifyEngage75SelectedRuntime(ctx context.Context, device
 		}
 		return validate()
 	}
-	image := observeDECT(ctx, r, check, 10, 15, 0, decodeSitelInfo)
+	image := observeDECT(ctx, r, func() error { return validateIfPresent(validate) }, 10, 15, 0, decodeSitelInfo)
 	if image.State != dectMeasured || image.Value.ID != 0x0b0e1116 || image.Value.Mode != 1 {
-		return fmt.Errorf("engage 75 final headset image/Main mode did not verify: %w", errors.Join(errors.New("missing or contradictory image observation"), image.cause))
+		err := fmt.Errorf("engage 75 final headset image/Main mode did not verify: %w", errors.Join(errors.New("missing or contradictory image observation"), image.cause))
+		if (image.State == dectTimedOut || image.State == dectRejected || image.State == dectTransportFailed) &&
+			!errors.Is(image.cause, ErrDECTInspectionChanged) && ctx.Err() == nil && validateIfPresent(validate) == nil {
+			return &engage75FinalRetryableError{cause: err}
+		}
+		return err
 	}
 	query := func(address, op byte) ([]byte, error) {
 		if err := check(); err != nil {
@@ -36,7 +72,11 @@ func (r *sitelRuntime) verifyEngage75SelectedRuntime(ctx context.Context, device
 			return nil, fmt.Errorf("engage 75 final runtime check (address %d, op 0x%02x): %w", address, op, changed)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("engage 75 final runtime check (address %d, op 0x%02x): %w", address, op, err)
+			wrapped := fmt.Errorf("engage 75 final runtime check (address %d, op 0x%02x): %w", address, op, err)
+			if isEngage75TransientFinalError(err) {
+				return nil, &engage75FinalRetryableError{cause: wrapped}
+			}
+			return nil, wrapped
 		}
 		return data, nil
 	}
@@ -167,45 +207,150 @@ func (nativeSitelDECTBackend) previewEnter(ctx context.Context, device USBDevice
 	return err
 }
 
-func (nativeSitelDECTBackend) previewVerifyRuntime(ctx context.Context, device USBDevice, selected engage75SelectedIdentity, archive *sitelDECTArchive) error {
-	r, closeConnection, err := openSitelRuntime(device)
-	if err != nil {
-		return err
+func retryEngage75PreviewVerifyRuntime(ctx context.Context, timeout, gap time.Duration, validate func() error, attempt func(context.Context) error, sleep func(context.Context, time.Duration) error) error {
+	if sleep == nil {
+		sleep = waitDFU
 	}
-	defer func() { _ = closeConnection() }()
-	return r.verifyEngage75SelectedRuntime(ctx, device, selected, archive, func() error { return validateUSBDevice(device) })
-}
-
-// An ACK confirms delivery, not the resulting program. Read the head again on
-// the still-bound base transport before issuing the base return command. Do
-// not compare loader geometry with Main geometry; firmware can change it.
-func verifyEngage75HeadMain(ctx context.Context, peer sitelRequest, validate func() error) error {
-	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ready, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	check := func() error {
-		if err := probe.Err(); err != nil {
+	var last error
+	for {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if validate != nil {
-			if err := validate(); err != nil {
-				return err
-			}
+		if err := validateIfPresent(validate); err != nil {
+			return err
 		}
-		return probe.Err()
+		if err := ready.Err(); err != nil {
+			if last != nil {
+				return fmt.Errorf("engage 75 final runtime did not become ready within %s: %w", timeout, last)
+			}
+			return err
+		}
+		err := attempt(ready)
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if valErr := validateIfPresent(validate); valErr != nil {
+			return valErr
+		}
+		var retryable *engage75FinalRetryableError
+		if !errors.As(err, &retryable) {
+			return err
+		}
+		last = err
+		if ready.Err() != nil {
+			return fmt.Errorf("engage 75 final runtime did not become ready within %s: %w", timeout, last)
+		}
+		if sleepErr := sleep(ready, gap); sleepErr != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("engage 75 final runtime did not become ready within %s: %w", timeout, last)
+		}
+	}
+}
+
+func (nativeSitelDECTBackend) previewVerifyRuntime(ctx context.Context, device USBDevice, selected engage75SelectedIdentity, archive *sitelDECTArchive) error {
+	validate := func() error { return validateUSBDevice(device) }
+	return retryEngage75PreviewVerifyRuntime(ctx, engage75FinalRuntimeTimeout, engage75FinalRuntimePollGap, validate, func(attemptCtx context.Context) error {
+		r, closeConnection, err := openSitelRuntime(device)
+		if err != nil {
+			if valErr := validate(); valErr != nil {
+				return valErr
+			}
+			return &engage75FinalRetryableError{cause: err}
+		}
+		defer func() { _ = closeConnection() }()
+		return r.verifyEngage75SelectedRuntime(attemptCtx, device, selected, archive, validate)
+	}, waitDFU)
+}
+
+// An ACK confirms delivery, not the resulting program. Wait briefly for the
+// headset to restart into Main and poll op=0 on the still-bound base transport
+// before issuing the base return command. Never resend op=5, and do not compare
+// loader geometry with Main geometry; firmware can change it.
+func verifyEngage75HeadMain(ctx context.Context, peer sitelRequest, validate func() error, sleep func(context.Context, time.Duration) error) error {
+	if sleep == nil {
+		sleep = waitDFU
+	}
+	ready, cancel := context.WithTimeout(ctx, engage75HeadMainReturnTimeout)
+	defer cancel()
+	check := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := validateIfPresent(validate); err != nil {
+			return err
+		}
+		return ready.Err()
 	}
 	if err := check(); err != nil {
 		return err
 	}
-	raw, err := peer.request(probe, 0, nil)
-	if err != nil {
-		return fmt.Errorf("engage 75 headset Main check (address 10, op 0x00): %w", err)
+	if engage75HeadMainReturnSettle > 0 {
+		if err := sleep(ready, engage75HeadMainReturnSettle); err != nil {
+			if valErr := validateIfPresent(validate); valErr != nil {
+				return valErr
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("engage 75 headset Main settle wait (address 10): %w", err)
+		}
 	}
-	if err := check(); err != nil {
-		return err
+	var lastMode byte
+	haveMode := false
+	for {
+		if err := check(); err != nil {
+			if haveMode && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				return fmt.Errorf("engage 75 headset did not verify in Main after return (still mode %d); base return was not sent", lastMode)
+			}
+			return err
+		}
+		reqCtx, stopPoll := context.WithTimeout(ready, engage75HeadMainReturnPollTimeout)
+		raw, err := peer.request(reqCtx, 0, nil)
+		stopPoll()
+		if valErr := validateIfPresent(validate); valErr != nil {
+			return valErr
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			if (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errSitelRejected)) && ready.Err() == nil {
+				if sleepErr := sleep(ready, engage75HeadMainReturnPollGap); sleepErr != nil {
+					if valErr := validateIfPresent(validate); valErr != nil {
+						return valErr
+					}
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					return fmt.Errorf("engage 75 headset Main check (address 10, op 0x00): %w", err)
+				}
+				continue
+			}
+			return fmt.Errorf("engage 75 headset Main check (address 10, op 0x00): %w", err)
+		}
+		info, err := decodeSitelInfo(raw)
+		if err != nil || info.ID != 0x0b0e1116 || info.Mode > 1 {
+			return errors.New("engage 75 headset did not verify in Main after return; base return was not sent")
+		}
+		if info.Mode == 1 {
+			return nil
+		}
+		lastMode, haveMode = info.Mode, true
+		if sleepErr := sleep(ready, engage75HeadMainReturnPollGap); sleepErr != nil {
+			if valErr := validateIfPresent(validate); valErr != nil {
+				return valErr
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return errors.New("engage 75 headset did not verify in Main after return; base return was not sent")
+		}
 	}
-	info, err := decodeSitelInfo(raw)
-	if err != nil || info.ID != 0x0b0e1116 || info.Mode != 1 {
-		return errors.New("engage 75 headset did not verify in Main after return; base return was not sent")
-	}
-	return nil
 }

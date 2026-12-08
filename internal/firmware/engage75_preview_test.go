@@ -766,6 +766,17 @@ func TestEngage75PreviewActualNormalizedLoader65536Write1001(t *testing.T) {
 
 func TestEngage75PreviewVerifiesHeadReturnBeforeBaseAndFinalMain(t *testing.T) {
 	enableEngage75PreviewTest(t)
+	oldTimeout, oldSettle, oldPoll, oldGap := engage75HeadMainReturnTimeout, engage75HeadMainReturnSettle, engage75HeadMainReturnPollTimeout, engage75HeadMainReturnPollGap
+	engage75HeadMainReturnTimeout = 20 * time.Millisecond
+	engage75HeadMainReturnSettle = time.Millisecond
+	engage75HeadMainReturnPollTimeout = 5 * time.Millisecond
+	engage75HeadMainReturnPollGap = time.Millisecond
+	t.Cleanup(func() {
+		engage75HeadMainReturnTimeout = oldTimeout
+		engage75HeadMainReturnSettle = oldSettle
+		engage75HeadMainReturnPollTimeout = oldPoll
+		engage75HeadMainReturnPollGap = oldGap
+	})
 	for _, fault := range []string{"head-ack-no-transition", "head-return-wrong-image", "head-return-info-timeout", "head-return-binding-lost", "wrong-final-head-image", "wrong-final-head-mode", "final-image-timeout", "final-binding-lost", "head-return-rejected", "base-return-rejected"} {
 		t.Run(fault, func(t *testing.T) {
 			w := newEngage75PreviewWorld(syntheticEngage75PreviewArchive(), 0x35)

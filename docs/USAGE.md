@@ -25,7 +25,7 @@ For downloads and setup, see the [quick start](../README.md#start).
 
 Long lists scroll as you move. Choose Quit from the main menu to close the app.
 
-**Find headset** is available on Link 380 USB IDs `24c7`, `24c8` and `24c9` and Link 390 USB ID `2e57`. Link 380c `24c9` no longer needs a test option; see the [pairing guide](TEST_LINK380C.md). Link 390 `2e56` keeps pairing off by default and has a separate service-start preview option for hardware testing; see the [Link 390 2e56 pairing guide](TEST_LINK390_2E56.md). Other USB IDs do not show it. Where it is shown, choose it and put your headset in pairing mode. Q stops the search. `jabridge debug` reports whether pairing is enabled for your dongle.
+**Find headset** is available on Link 380 USB IDs `24c7`, `24c8` and `24c9` and Link 390 USB IDs `2e56` and `2e57`. Link 380c `24c9` ([pairing guide](TEST_LINK380C.md)) and Link 390 `2e56` ([Link 390 2e56 pairing guide](TEST_LINK390_2E56.md)) both enable fresh pairing by default without a test option while keeping remembered device changes, dongle settings writes and reset off. Other USB IDs do not show it. Where it is shown, choose it and put your headset in pairing mode. Q stops the search. `jabridge debug` reports whether pairing is enabled for your dongle.
 
 ## App updates
 
@@ -116,11 +116,41 @@ See all commands:
 | --- | --- |
 | `./jabridge status` | Show connected devices |
 | `./jabridge battery` | Show battery level |
+| `./jabridge clock` | Read or sync a base station clock |
 | `./jabridge settings` | View or change settings |
 | `./jabridge sound` | Control volume and microphone |
 | `./jabridge firmware` | Check device firmware |
 | `./jabridge update` | Update Jabridge |
 | `./jabridge service status` | Check the background service |
+
+### Base station clock
+
+On Engage 75 and Engage 75 SE bases connected over USB, read the base station
+clock or sync it to your computer's local time:
+
+```sh
+jabridge clock
+jabridge clock sync
+```
+
+Add `--json` for structured output. You can also sync the base clock directly
+from the **Base clock** row in the **Headset settings** screen of the terminal
+menu. Jabridge probes address `3` then address `1` with a view only read before
+sending any write, writes your local time only to the verified address, and
+reads the clock back right away to confirm it matches within 5 seconds.
+Automatic clock sync on connect stays off by default.
+
+### Dynamic catalog settings and cameras
+
+Settings listed in Jabra's model catalog without a custom row in Jabridge are
+read through Jabra's published property definitions across headset, base,
+controller, and camera addresses (`1` to `4`). When your device matches an
+exact firmware version in the catalog and the setting passes safety checks, you
+can change it in the menu or with `jabridge settings set`. Every edit reads the
+device first, checks the acknowledgement, and reads the setting back to confirm
+the new value. Direct USB Jabra cameras with an empty public catalog (such as
+the PanaCast 20) run a view only discovery probe in settings and
+`jabridge debug` without sending any writes.
 
 ## Problems
 

@@ -27,6 +27,10 @@ func serviceCapabilities(api API) ServiceCapabilities {
 	if _, ok := api.(DiagnosticAPI); ok {
 		c.Reads = append(c.Reads, "diagnostics.device")
 	}
+	if _, ok := api.(ClockAPI); ok {
+		c.Reads = append(c.Reads, "device.clock")
+		c.Changes = append(c.Changes, "device.sync_clock")
+	}
 	if _, ok := api.(HeadsetVolumeAPI); ok {
 		// The firmware's volume access can initialize host-volume handling,
 		// so keep this explicit operation out of automatic read-only probing.

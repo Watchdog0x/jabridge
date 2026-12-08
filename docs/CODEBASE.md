@@ -305,9 +305,9 @@ for the tested dongle and headset.
 `supportsExperimentalDongleWrites` keeps remembered-device writes separate
 from discovery and fresh pairing. `paired_devices.go` uses it for connect,
 disconnect and forget. Search-connect checks `pairingPolicy.SearchConnect`
-before stopping discovery or opening the management interface. The 24c9 policy
-grants fresh search-connect by default without granting remembered-device
-or settings writes. The [hardware report](HARDWARE_TESTING.md#link-390-pairing-and-dongle-write-test)
+before stopping discovery or opening the management interface. The 24c9 and 2e56
+policies grant fresh search connect by default without granting remembered
+device or settings writes. The [hardware report](HARDWARE_TESTING.md#link-390-pairing-and-dongle-write-test)
 lists the operations checked on Link 390.
 
 For the candidate `2e57` search flow, `internal/btsearch` has a separate
@@ -330,28 +330,34 @@ bounded local history. Frequent search-status polling stays excluded. History
 keeps the method, phase and classified error, not request parameters, addresses
 or search tokens.
 
-### Link 380c pairing
+### Link 380c and Link 390 2e56 pairing
 
-`pairing_policy.go` separates pairing-list/search access, fresh search-connect,
-remembered-device writes and bound transport from the search wire format.
-Link 380c 24c9 list, Classic discovery and fresh pairing are enabled by default
-after the successful pairing report in #58. The old service-start option is no
-longer read. `devices.list.searchConnect` advertises the effective permission
-to the terminal client. `dongleSearchConnectAllowed` uses that field when a
-backend is present and the policy table in direct mode. For 24c9, the UI never
+`pairing_policy.go` separates pairing list and search access, fresh search
+connect, remembered device writes, and bound transport from the search wire
+format. Link 380c `24c9` (Classic discovery, #58) and Link 390 `2e56` (dual mode
+discovery, #59) enable list reads, search, and fresh pairing by default after
+reported pairing tests. Their old service start preview options are no longer
+read. `devices.list.searchConnect` advertises the effective permission to the
+terminal client. `dongleSearchConnectAllowed` uses that field when a backend is
+present and the policy table in direct mode. For `24c9` and `2e56`, the UI never
 falls back to the static table when an older service omits the permission.
-Client environment variables never authorize service writes. Search start rechecks
-permission centrally in `queueSearchCommand`; stopping search is never gated. The service checks the policy before stopping
-search or opening the pairing path. Remembered-device, settings and reset
-gates stay separate and unchanged.
+Client environment variables never authorize service writes. Search start
+rechecks permission centrally in `queueSearchCommand`; stopping search is never
+gated. The service checks the policy before stopping search or opening the
+pairing path. Remembered device, settings, and reset gates stay separate and
+unchanged.
 
-This path uses the existing captured USB control binding with the legacy
-Classic start/stop masks. `PairLegacyBound` translates discovery flag 1 into
-Classic pairing namespace 0, sends one pair request after the session stops,
-and reuses the bounded confirmation loop. Binding a device never changes its
-wire masks. Acknowledgement alone is not success, writes are never replayed,
-and confirmation stays on the captured dongle and selected address. The tested
-24c7/24c8 path and Link 390 dual-mode flow retain their wire behavior.
+Link 380c `24c9` uses the captured USB control binding with the legacy Classic
+start and stop masks (`searchWireLegacy`): `PairLegacyBound` translates
+discovery flag 1 into Classic pairing namespace 0, sends one pair request after
+the session stops, and reuses the bounded confirmation loop. Link 390 `2e56`
+uses the captured USB control binding with the Link 390 dual mode flow
+(`searchWireDualMode`, `StartDualMode`, and `PairDualMode`), preserving Classic
+and LE types in the same bounded confirmation loop. Binding a device never
+changes its wire masks. Acknowledgement alone is not success, writes are never
+replayed, and confirmation stays on the captured dongle and selected address.
+The tested `24c7`/`24c8` path and Link 390 `2e57` dual mode flow retain their
+wire behavior.
 
 ### Experimental Link 390 firmware
 
@@ -535,18 +541,18 @@ model or implementation without adjustment advice. A noise cycle with no
 different permitted choice does not offer an edit. Legacy scalar controls,
 dongle qualification and separate firmware options keep their existing gates.
 
-`pairingUIAllowed` uses the daemon's advertised 24c9 permission for client
-visibility; it never authorizes backend IO. Both low-level pairing reads and
-cached IPC lists use backend policy. Global pairing-mode commands also require
-the existing remembered-write allowlist. Link 390 2e56 list/search have no
-opt-in in this stable release; firmware testing is a separate permission.
+`pairingUIAllowed` uses the daemon's advertised `24c9` and `2e56` permission
+for client visibility; it never authorizes backend IO. Both low level pairing
+reads and cached IPC lists use backend policy. Global pairing mode commands also
+require the existing remembered write allowlist. Link 390 `2e50` and `2e51` stay
+outside the pairing allowlist; firmware testing is a separate permission.
 
 ### Factory reset
 
-Link 390 PID 2e56 list and search are disabled in 1.5.0.
-Its pairing, remembered-device and auto-pairing writes remain blocked until a
-volunteer confirms the reads. The preview UI hides those actions. Other
-Link 390 IDs and the Link 380 flow keep their existing gates.
+Link 390 PID `2e56` keeps remembered device, auto pairing, and factory reset
+writes blocked while enabling list reads, dual mode search, and fresh pairing by
+default. The remembered list UI stays read only. Other Link 390 IDs and the Link
+380 flow keep their existing gates.
 
 `supportsValidatedFactoryReset` remains the legacy Link 380-only gate for
 `device.reset`. Link 390 uses the separate `device.reset.bound` route only for
@@ -677,3 +683,32 @@ the first result.
 `scripts/test-engage75-wrapper.py` exercises this wrapper with fake commands
 and the checked archive as data; it does not access hardware. It does not install the app or
 change device-access rules. See `TEST_ENGAGE75.md` for the human test steps.
+
+### Dynamic property writes and camera controls
+
+`internal/propdefs` parses `write` operation lists (`gnpWrite`, `gnpRead`,
+`assign`, `assignIf`, `bitmaskInsert`), integer bounds, and explicit GNP
+addresses `1` to `4` across headsets, bases, controllers, and video devices,
+plus video control class `0x26`. `WriteEligibleWithOptions` restricts writes to
+non config mode, non sensitive, non denied scalar definitions emitting a single
+atomic `gnpWrite` on class `0x13` or `0x26` targeting the same address and
+register as read. `cmd/jabridge/definition_settings.go` unlocks dynamic edits
+only for exact firmware catalog matches (and validated dongles via
+`dongleSettingsWriteAllowed`), verifying live read before write, single command
+acknowledgement, immediate readback equality, and staged local history evidence.
+Direct USB `Video` devices whose public catalog has zero properties run a view
+only 8 property camera probe in settings and `DiagnoseDevice` under the 3
+failure and time budget breaker.
+
+### Base station clock sync
+
+`cmd/jabridge/clock.go` implements GNP class `0x12` op `0x0b` 7 byte local time
+encoding and decoding (`[sec, min, hour, dow(1..7), day, month, year-2000]`)
+with strict calendar and leap year validation (`2000` to `2099`). Capability
+gating targets direct USB Engage 75 and Engage 75 SE base PIDs or catalog
+`timeFormat`/`24HourFormat` properties. `syncBaseClock` probes address `3` then
+address `1` read only before sending any write, writes local computer time only
+to the verified address, verifies readback within 5 seconds plus weekday match,
+and logs staged write evidence. `daemon/ipc/clock.go` exposes `device.clock` and
+mutation serialized `device.sync_clock`, and `diagnoseBaseClock` adds a view
+only clock check in `DiagnoseDevice`. Automatic sync on attach stays off.

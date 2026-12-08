@@ -226,6 +226,7 @@ func printModelCatalogSummary(inventory *modelcatalog.Inventory) {
 	fmt.Println("Pairing controls enabled:")
 	fmt.Println("  Link 380: 0b0e:24c7, 0b0e:24c8")
 	fmt.Println("  Link 390: 0b0e:2e57")
+	fmt.Println("  Link 390: 0b0e:2e56 (list/search/fresh pairing; remembered-device changes stay off)")
 	fmt.Println("  Link 380c: 0b0e:24c9 (list/search/fresh pairing; remembered-device changes stay off)")
 	fmt.Println("Use `jabridge models Evolve2` (or another name) for exact IDs and firmware types.")
 }

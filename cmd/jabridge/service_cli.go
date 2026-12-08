@@ -249,7 +249,7 @@ func restartUsingUpdatedBinary(executable string) error {
 
 func commandNeedsDirectHardware(command string) bool {
 	switch command {
-	case "status", "battery", "diagnose", "settings", "model", "firmware", "fw":
+	case "status", "battery", "clock", "diagnose", "settings", "model", "firmware", "fw":
 		return true
 	default:
 		return false

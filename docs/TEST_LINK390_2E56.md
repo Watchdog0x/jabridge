@@ -1,86 +1,63 @@
-# Test Link 390 2e56 pairing
+# Link 390 2e56 pairing
 
-For Link 390 USB-C UC, USB ID `0b0e:2e56` (issue [#59](https://github.com/Watchdog0x/jabridge/issues/59)).
-This optional preview is off by default and has not paired on that variant yet.
-It enables pairing list reads, dual-mode (Bluetooth Classic and Bluetooth LE)
-search, and fresh pairing only.
+For Link 390 USB ID `0b0e:2e56` (issue [#59](https://github.com/Watchdog0x/jabridge/issues/59)),
+Jabridge enables pairing list reads, dual mode search (Bluetooth Classic and
+Bluetooth LE), and fresh pairing by default without a test option. An Evolve2 85
+user [reported successful pairing](https://github.com/Watchdog0x/jabridge/issues/59#issuecomment-7476505828)
+on Arch Linux with the earlier 1.8.0 preview build (Link 390 `0b0e:2e56`,
+variant `04-10`, firmware `3.0.0`, with Evolve2 85 `0b0e:24b9`, firmware
+`1.5.7`). That report covers one setup and did not record whether the headset
+appeared as Bluetooth Classic or Bluetooth LE.
 
-Pairing can change saved pairings. This preview cannot connect, disconnect, or
-forget remembered headsets, change dongle settings, or factory reset this
-dongle. Other Link 390 USB IDs (`0b0e:2e50`, `0b0e:2e51`) stay off.
+Remembered device connect, disconnect, and forget, dongle settings writes, and
+factory reset remain disabled for this USB ID. Other Link 390 USB IDs
+(`0b0e:2e50`, `0b0e:2e51`) remain off. The old service start preview option is
+no longer used.
 
-## Start the isolated test service
+## Pair a headset
 
-Close other device-control apps and stop your normal Jabridge user service
-first.
-
-- Official installation:
-
-```sh
-jabridge service stop
-```
-
-- Package-managed installation (for example NixOS):
+Update through your package manager, or for official downloads run:
 
 ```sh
-systemctl --user stop jabridge
+jabridge update
 ```
 
-If you are using a standalone or downloaded test binary, keep it in a separate
-folder and do not run `setup` from it. On NixOS or other package-managed
-installs, use either that binary (`./jabridge`) or your packaged `jabridge`
-command below.
-
-In one terminal, start an isolated service on a custom socket with the preview
-option:
+Close other device control apps and open the menu:
 
 ```sh
-JABRIDGE_ENABLE_LINK390_2E56_SEARCH_CONNECT=I_ACCEPT_UNTESTED_PAIRING \
-JABRIDGE_SOCKET="$XDG_RUNTIME_DIR/jabridge-link390-2e56.sock" \
-  ./jabridge --daemon
+jabridge
 ```
 
-In a second terminal, open the menu against the same socket (do not set the
-preview variable on the menu):
+Put your headset into Bluetooth pairing mode, then choose **Find headset**.
+Jabridge searches both Bluetooth Classic and Bluetooth LE. Select the headset
+and connect.
+
+The menu uses the running service's pairing permission. If an older service
+(such as 1.8.0 or earlier) still has pairing disabled, update and restart that
+service too. For an official installation:
 
 ```sh
-JABRIDGE_SOCKET="$XDG_RUNTIME_DIR/jabridge-link390-2e56.sock" \
-  ./jabridge
+jabridge service restart
 ```
 
-The option belongs on the service only. Without it, list, search, and pairing
-stay off. The global experimental-writes option does not enable this path.
+For package managed installations (such as NixOS), restart your user service
+using your package's service instructions (for example
+`systemctl --user restart jabridge`).
 
-## Pair and check reconnect
+## Report a problem
 
-Put your headset (for example Evolve2 Buds) into Bluetooth pairing mode, then
-choose **Find headset**. Select the headset and connect.
+Say whether the headset appears and connects, and note whether it was listed as
+Bluetooth Classic or Bluetooth LE. If you also check audio, microphone, or
+reconnecting after turning the headset off and on (or placing buds in and out of
+the charging case), report those results separately. A pairing reply alone does
+not prove a working audio connection or reconnect behavior.
 
-Note whether the headset appears as **Bluetooth Classic**, **Bluetooth LE**, or
-both, and which entry you selected.
-
-Please report:
-
-- whether the headset appears and connects,
-- which Bluetooth type was shown and selected,
-- whether audio and microphone work, and
-- whether the headset reconnects after turning it off and on (or placing buds in
-  and out of the charging case).
-
-An acknowledgement by itself is not a confirmed connection. No new debug report
-is needed if everything works. If something fails, copy the on-screen error and
-save one report from the same test service:
+No new log is needed if it works. If something fails, copy the on screen error
+and save the latest report from the same service:
 
 ```sh
-JABRIDGE_SOCKET="$XDG_RUNTIME_DIR/jabridge-link390-2e56.sock" \
-  ./jabridge debug --output jabridge-link390-2e56.txt
+jabridge debug --output jabridge-link390-2e56.txt
 ```
 
-## Finish
-
-Close the test menu, press `Ctrl+C` in the test service terminal, and start your
-normal service again (`jabridge service start` or
-`systemctl --user start jabridge`).
-
-This preview does not qualify remembered-device edits, headset settings,
-firmware updates, or factory reset.
+This procedure does not test remembered device edits, headset settings, firmware
+updates, or factory reset.
