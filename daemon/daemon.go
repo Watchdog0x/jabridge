@@ -584,3 +584,19 @@ func (a *busylightAPI) DECTImageInfo(ctx context.Context, id uint16) ([]ipc.Diag
 	}
 	return diagnostics.DECTImageInfo(ctx, id)
 }
+
+func (a *busylightAPI) GetDeviceClock(id *uint16) (ipc.ClockInfo, error) {
+	clock, ok := a.API.(ipc.ClockAPI)
+	if !ok {
+		return ipc.ClockInfo{}, errors.New("device clock reads are unavailable")
+	}
+	return clock.GetDeviceClock(id)
+}
+
+func (a *busylightAPI) SyncDeviceClock(id *uint16) (ipc.ClockSyncResult, error) {
+	clock, ok := a.API.(ipc.ClockAPI)
+	if !ok {
+		return ipc.ClockSyncResult{}, errors.New("device clock sync is unavailable")
+	}
+	return clock.SyncDeviceClock(id)
+}

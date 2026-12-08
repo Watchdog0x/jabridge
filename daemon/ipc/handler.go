@@ -338,7 +338,7 @@ func dispatchContext(ctx context.Context, req Request, api API) (response Respon
 	// Serialize entire mutation/read-back transactions across clients. The
 	// transport lock alone only protects one packet exchange at a time.
 	switch req.Method {
-	case "device.volume", "device.volume.get", "device.volume.info", "settings.set", "device.select", "device.reset", "device.reset.bound", "device.busylight", "bt.connect", "bt.disconnect", "bt.forget", "bt.pair", "bt.autopair", "bt.search", "bt.search.stop", "bt.search.connect":
+	case "device.volume", "device.volume.get", "device.volume.info", "device.sync_clock", "settings.set", "device.select", "device.reset", "device.reset.bound", "device.busylight", "bt.connect", "bt.disconnect", "bt.forget", "bt.pair", "bt.autopair", "bt.search", "bt.search.stop", "bt.search.connect":
 		mutationMu.Lock()
 		defer mutationMu.Unlock()
 	}
@@ -382,6 +382,10 @@ func dispatchContext(ctx context.Context, req Request, api API) (response Respon
 		return dispatchHeadsetVolume(req, api)
 	case "device.volume.get", "device.volume.info":
 		return dispatchHeadsetVolumeRead(req, api)
+	case "device.clock":
+		return dispatchClockRead(req, api)
+	case "device.sync_clock":
+		return dispatchClockSync(req, api)
 	case "history.status":
 		return SuccessResponse(req.ID, history.LiveStatus())
 	case "diagnostics.dect_components":

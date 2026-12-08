@@ -357,3 +357,30 @@ func TestFreshSearchConnectIsRecordedWithoutTracingStatusPolls(t *testing.T) {
 		t.Fatal("pairing trace lost or private parameters retained", events, skipped, err)
 	}
 }
+
+func TestClockHistoryTracingAndSanitization(t *testing.T) {
+	if !TraceMethod("device.sync_clock") || TraceMethod("device.clock") {
+		t.Fatal("clock trace allowlist mismatch")
+	}
+	if got := Classify(errors.New("clock readback mismatch: delta 12s")); got != "readback-mismatch" {
+		t.Fatalf("Classify(clock readback mismatch) = %q, want readback-mismatch", got)
+	}
+	RegisterSettings("clock")
+	event := sanitize(Event{
+		Component:  "device",
+		Action:     "setting-readback",
+		Phase:      "ok",
+		Command:    "clock",
+		Subcommand: "sync",
+		Method:     "device.sync_clock",
+		Setting:    "clock",
+		Input:      "PRIVATE_VALUE",
+	})
+	if event.Command != "clock" || event.Subcommand != "sync" || event.Method != "device.sync_clock" || event.Setting != "clock" || event.Input != "other" {
+		t.Fatalf("unexpected sanitized clock event: %+v", event)
+	}
+	readEvent := sanitize(Event{Component: "ipc-server", Action: "request", Phase: "error", Method: "device.clock"})
+	if readEvent.Method != "device.clock" {
+		t.Fatalf("device.clock method was scrubbed: %+v", readEvent)
+	}
+}

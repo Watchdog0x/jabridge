@@ -107,6 +107,8 @@ func runApp() error {
 		err = runStatus()
 	case "battery":
 		err = runBattery()
+	case "clock":
+		err = runClock(os.Args[2:])
 	case "diagnose":
 		err = runDiagnose()
 	case "debug":
@@ -155,6 +157,7 @@ Usage:
   jabridge             open the terminal UI through the background service
   jabridge status      show connected USB devices
   jabridge battery     show headset battery from 0 to 100 percent
+  jabridge clock       read or sync a base station clock
   jabridge diagnose    check USB and control-interface discovery
   jabridge debug       create a shareable device and service report
   jabridge history     show recent local actions and failures

@@ -23,11 +23,18 @@ _jabridge_completion() {
     COMPREPLY=()
 
     if (( COMP_CWORD == 1 )); then
-        mapfile -t COMPREPLY < <(compgen -W 'status battery diagnose debug history buttons settings model models headset sound use firmware update setup service ipc completion daemon --version --licenses --help' -- "$current")
+        mapfile -t COMPREPLY < <(compgen -W 'status battery clock diagnose debug history buttons settings model models headset sound use firmware update setup service ipc completion daemon --version --licenses --help' -- "$current")
         return
     fi
 
     case "${COMP_WORDS[1]}" in
+        clock)
+            if (( COMP_CWORD == 2 )); then
+                mapfile -t COMPREPLY < <(compgen -W 'sync --json --help' -- "$current")
+            elif [[ "${COMP_WORDS[2]}" == "sync" && $COMP_CWORD -eq 3 ]]; then
+                mapfile -t COMPREPLY < <(compgen -W '--json --help' -- "$current")
+            fi
+            ;;
         headset)
             if (( COMP_CWORD == 2 )); then
                 mapfile -t COMPREPLY < <(compgen -W 'volume --help' -- "$current")

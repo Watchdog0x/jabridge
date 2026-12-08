@@ -118,6 +118,9 @@ func (j *jabraAPIBridge) DiagnoseDevice(id uint16) ([]ipc.DiagnosticCheck, error
 		}
 	}
 	checks = append(checks, diagnoseSettings(device, capabilities, ready)...)
+	if check, ok := diagnoseBaseClock(device, capabilities, ready); ok {
+		checks = append(checks, check)
+	}
 	if headsetvolume.KnownModel(device.productID) && device.deviceConnection == deviceConnectionType_USB {
 		if !headsetvolume.Supported(device.productID, device.firmwareVersion) {
 			add("headset volume", "UNAVAILABLE", "This direct volume path requires firmware 1.11.0.")
