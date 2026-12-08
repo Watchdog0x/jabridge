@@ -778,6 +778,27 @@ func toggleSelectedSetting(scope settingScope, results chan<- actionResult) {
 		setStatus("Device disconnected", true)
 		return
 	}
+	if setting.Clock != nil {
+		clockRow := *setting.Clock
+		setStatus("Syncing base clock...", false)
+		runUIActionMessage(results, func() (string, error) {
+			var (
+				synced ipc.ClockSyncResult
+				err    error
+			)
+			if clockRow.Remote {
+				synced, err = syncIPCClock(clockRow.DeviceID)
+			} else {
+				id := clockRow.DeviceID
+				synced, err = (&jabraAPIBridge{}).SyncDeviceClock(&id)
+			}
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("Clock synced: %s", synced.After.Time), nil
+		}, withSettingsRefresh(scope))
+		return
+	}
 	if setting.usesEditor() {
 		if err := openSettingEditor(scope, setting, device); err != nil {
 			setStatus(err.Error(), true)
@@ -878,7 +899,13 @@ func startSettingsLoad(results chan<- actionResult, scope settingScope) {
 }
 
 func runUIAction(results chan<- actionResult, successMessage string, action func() error, options ...actionOption) {
-	result := actionResult{message: successMessage}
+	runUIActionMessage(results, func() (string, error) {
+		return successMessage, action()
+	}, options...)
+}
+
+func runUIActionMessage(results chan<- actionResult, action func() (string, error), options ...actionOption) {
+	result := actionResult{}
 	for _, option := range options {
 		option(&result)
 	}
@@ -903,7 +930,7 @@ func runUIAction(results chan<- actionResult, successMessage string, action func
 	go func() {
 		defer history.CapturePanic(entry)
 
-		result.err = action()
+		result.message, result.err = action()
 
 		finish(result.err)
 
@@ -1696,6 +1723,9 @@ func settingsActionBar(values []deviceSettingValue) []string {
 	}
 	actions = append(actions, hintMove)
 	if setting, exists := selectedDeviceSettingForValues(values); exists && setting.editable() {
+		if setting.Clock != nil {
+			return append(actions, "Enter Sync clock")
+		}
 		if setting.usesEditor() {
 			return append(actions, hintEdit)
 		}

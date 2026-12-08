@@ -17,12 +17,13 @@ and docked headsets) and adds a safe view only 8 property discovery probe for
 USB Jabra cameras whose public catalog is empty, such as the PanaCast 20 (#69).
 
 Add `jabridge clock` and `jabridge clock sync` (with `--json` support,
-`device.clock` and `device.sync_clock` IPC methods, bash completion, and a
-view only diagnostic probe) for Engage 75 and Engage 75 SE bases (#67). Clock
-sync probes address `3` then address `1` with read only GNP `0x12/0x0b` before
-writing your computer's local time to the verified address and immediately
-reading back to confirm the clock within 5 seconds. Automatic sync on connect
-stays off by default.
+`device.clock` and `device.sync_clock` IPC methods, a **Base clock** sync row
+in the TUI Headset settings screen, bash completion, and a view only diagnostic
+probe) for Engage 75 and Engage 75 SE bases (#67). Clock sync probes address
+`3` then address `1` with read only GNP `0x12/0x0b` before writing your
+computer's local time to the verified address and immediately reading back to
+confirm the clock within 5 seconds. Automatic sync on connect stays off by
+default.
 
 Enable Link 390 USB ID `0b0e:2e56` pairing list reads, dual mode search, and
 fresh headset pairing by default without the old service start environment

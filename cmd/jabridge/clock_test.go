@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -842,4 +843,273 @@ func TestClockServiceCLIAndArgParsingAndCompletion(t *testing.T) {
 	if !strings.Contains(shellcompletion.JabridgeBash, " clock ") || !strings.Contains(shellcompletion.JabridgeBash, "clock)") || !strings.Contains(shellcompletion.JabridgeBash, "sync --json --help") {
 		t.Fatal("Bash completion is missing clock command entries")
 	}
+}
+
+type tuiClockTestAPI struct {
+	cliOwnerTestAPI
+	mu         sync.Mutex
+	clockTime  string
+	clockErr   error
+	readCalls  int
+	syncCalls  int
+	lastSyncID *uint16
+}
+
+func (a *tuiClockTestAPI) ListSettings(string) ([]ipc.SettingInfo, error) {
+	return []ipc.SettingInfo{
+		{Device: "headset", Key: "sidetone", Label: "Sidetone", Value: "On", Editable: true, Choices: []string{"Off", "On"}},
+	}, nil
+}
+
+func (a *tuiClockTestAPI) GetDeviceClock(*uint16) (ipc.ClockInfo, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.readCalls++
+	if a.clockErr != nil {
+		return ipc.ClockInfo{}, a.clockErr
+	}
+	return ipc.ClockInfo{
+		DeviceID:  0,
+		Device:    "Jabra Engage 75 SE",
+		PID:       0x1142,
+		Address:   3,
+		Time:      a.clockTime,
+		DayOfWeek: 3,
+		Weekday:   "Wednesday",
+	}, nil
+}
+
+func (a *tuiClockTestAPI) SyncDeviceClock(id *uint16) (ipc.ClockSyncResult, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.syncCalls++
+	if id != nil {
+		copyID := *id
+		a.lastSyncID = &copyID
+	}
+	before := a.clockTime
+	a.clockTime = "2026-12-09 00:27:36"
+	return ipc.ClockSyncResult{
+		DeviceID: 0,
+		Device:   "Jabra Engage 75 SE",
+		PID:      0x1142,
+		Address:  3,
+		Before:   ipc.ClockInfo{DeviceID: 0, Device: "Jabra Engage 75 SE", PID: 0x1142, Address: 3, Time: before, DayOfWeek: 3, Weekday: "Wednesday"},
+		Target:   "2026-12-09 00:27:36",
+		After:    ipc.ClockInfo{DeviceID: 0, Device: "Jabra Engage 75 SE", PID: 0x1142, Address: 3, Time: a.clockTime, DayOfWeek: 3, Weekday: "Wednesday"},
+		Verified: true,
+	}, nil
+}
+
+type tuiOlderNoClockTestAPI struct {
+	ipc.API
+}
+
+func (*tuiOlderNoClockTestAPI) ListSettings(string) ([]ipc.SettingInfo, error) {
+	return []ipc.SettingInfo{
+		{Device: "headset", Key: "sidetone", Label: "Sidetone", Value: "On", Editable: true, Choices: []string{"Off", "On"}},
+	}, nil
+}
+
+func startTUIClockTestServer(t *testing.T, api ipc.API) *tuiIPCBackend {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "clk-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "s.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	go func() {
+		for {
+			conn, acceptErr := listener.Accept()
+			if acceptErr != nil {
+				return
+			}
+			wg.Add(1)
+			go func(c net.Conn) {
+				defer wg.Done()
+				ipc.HandleConnection(c, api)
+			}(conn)
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	client, err := ipc.Dial(ctx, socket)
+	if err != nil {
+		_ = listener.Close()
+		t.Fatal(err)
+	}
+	backend := newTUIIPCBackend(client, socket, nil)
+	t.Cleanup(func() {
+		backend.close()
+		_ = listener.Close()
+		wg.Wait()
+	})
+	return backend
+}
+
+func TestTUIBaseClockRowAndSync(t *testing.T) {
+	t.Run("ipc-sync", func(t *testing.T) {
+		withMenuState(t)
+		api := &tuiClockTestAPI{clockTime: "2026-12-09 00:10:00"}
+		backend := startTUIClockTestServer(t, api)
+		oldBackend := currentTUIBackend()
+		setTUIBackend(backend)
+		t.Cleanup(func() { setTUIBackend(oldBackend) })
+
+		base := &jabra_DeviceInfo{
+			deviceID:         0,
+			instance:         "engage75-se",
+			vendorID:         jabraVendorID,
+			productID:        0x1142,
+			deviceName:       "Jabra Engage 75 SE",
+			deviceConnection: deviceConnectionType_USB,
+		}
+		withDeviceState(t, devices{0: base}, 0, -1)
+
+		_, values, err := loadIPCSettings(settingScopeHeadset)
+		if err != nil {
+			t.Fatalf("loadIPCSettings failed: %v", err)
+		}
+		if len(values) != 2 || values[0].Clock == nil {
+			t.Fatalf("expected Base clock row prepended before settings, got %d rows: %+v", len(values), values)
+		}
+		clockRow := values[0]
+		if clockRow.label() != "Base clock" || clockRow.valueName() != "2026-12-09 00:10" || !clockRow.editable() || clockRow.usesEditor() {
+			t.Fatalf("unexpected clock row: label=%q value=%q editable=%t usesEditor=%t", clockRow.label(), clockRow.valueName(), clockRow.editable(), clockRow.usesEditor())
+		}
+		if !strings.Contains(clockRow.detailLine(), "sync to local computer time") {
+			t.Fatalf("unexpected detail line: %q", clockRow.detailLine())
+		}
+		currentSelection = 0
+		if actions := settingsActionBar(values); !slices.Contains(actions, "Enter Sync clock") {
+			t.Fatalf("expected Enter Sync clock action hint, got %v", actions)
+		}
+
+		headsetSettingsValues = values
+		menuState = screenHeadsetSettings
+		headsetSettingsScope = settingScopeHeadset
+		results := make(chan actionResult, 1)
+		toggleSelectedSetting(settingScopeHeadset, results)
+		select {
+		case res := <-results:
+			endUIActivity(res.activityID)
+			if res.err != nil {
+				t.Fatalf("clock sync action failed: %v", res.err)
+			}
+			if res.message != "Clock synced: 2026-12-09 00:27:36" || !res.refreshHeadsetSettings {
+				t.Fatalf("unexpected action result: msg=%q refresh=%t", res.message, res.refreshHeadsetSettings)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for TUI clock sync result")
+		}
+
+		api.mu.Lock()
+		syncCalls, lastID := api.syncCalls, api.lastSyncID
+		api.mu.Unlock()
+		if syncCalls != 1 || lastID == nil || *lastID != 0 {
+			t.Fatalf("syncCalls=%d lastSyncID=%v, want 1 / 0", syncCalls, lastID)
+		}
+
+		// Reload reflects the updated clock.
+		_, reloaded, err := loadIPCSettings(settingScopeHeadset)
+		if err != nil {
+			t.Fatalf("reload failed: %v", err)
+		}
+		if len(reloaded) < 1 || reloaded[0].Clock == nil || reloaded[0].valueName() != "2026-12-09 00:27" {
+			t.Fatalf("reloaded clock row = %+v, want 2026-12-09 00:27", reloaded)
+		}
+	})
+
+	t.Run("older-daemon", func(t *testing.T) {
+		withMenuState(t)
+		backend := startTUIClockTestServer(t, &tuiOlderNoClockTestAPI{API: &cliOwnerTestAPI{}})
+		oldBackend := currentTUIBackend()
+		setTUIBackend(backend)
+		t.Cleanup(func() { setTUIBackend(oldBackend) })
+
+		base := &jabra_DeviceInfo{
+			deviceID:         0,
+			vendorID:         jabraVendorID,
+			productID:        0x1142,
+			deviceName:       "Jabra Engage 75 SE",
+			deviceConnection: deviceConnectionType_USB,
+		}
+		withDeviceState(t, devices{0: base}, 0, -1)
+
+		_, values, err := loadIPCSettings(settingScopeHeadset)
+		if err != nil {
+			t.Fatalf("loadIPCSettings failed on older daemon: %v", err)
+		}
+		for _, v := range values {
+			if v.Clock != nil {
+				t.Fatal("older service without device.clock capability should not show Base clock row")
+			}
+		}
+	})
+
+	t.Run("non-clock", func(t *testing.T) {
+		withMenuState(t)
+		api := &tuiClockTestAPI{clockTime: "2026-12-09 00:10:00"}
+		backend := startTUIClockTestServer(t, api)
+		oldBackend := currentTUIBackend()
+		setTUIBackend(backend)
+		t.Cleanup(func() { setTUIBackend(oldBackend) })
+
+		headset := &jabra_DeviceInfo{
+			deviceID:         0,
+			vendorID:         jabraVendorID,
+			productID:        0x24b9,
+			deviceName:       "Jabra Evolve2 85",
+			deviceConnection: deviceConnectionType_USB,
+		}
+		withDeviceState(t, devices{0: headset}, 0, -1)
+
+		_, values, err := loadIPCSettings(settingScopeHeadset)
+		if err != nil {
+			t.Fatalf("loadIPCSettings failed: %v", err)
+		}
+		api.mu.Lock()
+		reads := api.readCalls
+		api.mu.Unlock()
+		if reads != 0 {
+			t.Fatalf("non-clock device triggered %d GetDeviceClock calls", reads)
+		}
+		for _, v := range values {
+			if v.Clock != nil {
+				t.Fatal("non-clock device should not show Base clock row")
+			}
+		}
+	})
+
+	t.Run("clock-nak", func(t *testing.T) {
+		withMenuState(t)
+		api := &tuiClockTestAPI{clockErr: errors.New("GNP NAK: 0x01")}
+		backend := startTUIClockTestServer(t, api)
+		oldBackend := currentTUIBackend()
+		setTUIBackend(backend)
+		t.Cleanup(func() { setTUIBackend(oldBackend) })
+
+		base := &jabra_DeviceInfo{
+			deviceID:         0,
+			vendorID:         jabraVendorID,
+			productID:        0x1142,
+			deviceName:       "Jabra Engage 75 SE",
+			deviceConnection: deviceConnectionType_USB,
+		}
+		withDeviceState(t, devices{0: base}, 0, -1)
+
+		_, values, err := loadIPCSettings(settingScopeHeadset)
+		if err != nil {
+			t.Fatalf("loadIPCSettings should still succeed when clock read NAKs: %v", err)
+		}
+		if len(values) != 1 || values[0].Clock != nil {
+			t.Fatalf("expected only normal settings row when clock NAKs, got %+v", values)
+		}
+	})
 }

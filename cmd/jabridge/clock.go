@@ -619,6 +619,41 @@ func runServiceClockCLI(client *ipc.Client, ctx context.Context, args []string, 
 	return writeClockSyncResult(out, result, cmd.JSON)
 }
 
+func clockDisplayValue(timestamp string) string {
+	trimmed := strings.TrimSpace(timestamp)
+	if len(trimmed) == len("2006-01-02 15:04:05") && trimmed[10] == ' ' && trimmed[13] == ':' && trimmed[16] == ':' {
+		return trimmed[:16]
+	}
+	return trimmed
+}
+
+func clockSettingRow(info ipc.ClockInfo, remote bool) deviceSettingValue {
+	return deviceSettingValue{
+		Clock: &clockSettingValue{
+			DeviceID: info.DeviceID,
+			Address:  info.Address,
+			Time:     info.Time,
+			Weekday:  info.Weekday,
+			Remote:   remote,
+		},
+	}
+}
+
+func clockTargetDeviceForDirectTUI(device *jabra_DeviceInfo) *jabra_DeviceInfo {
+	if device == nil {
+		return nil
+	}
+	if clockCapableBaseForDevice(device) {
+		return device
+	}
+	if device.deviceConnection == deviceConnectionType_BT {
+		if parent := deviceForID(device.parentDeviceID); clockCapableBaseForDevice(parent) {
+			return parent
+		}
+	}
+	return nil
+}
+
 func runClock(args []string) error {
 	cmd, err := parseClockArgs(args)
 	if err != nil {

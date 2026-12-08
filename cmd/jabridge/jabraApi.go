@@ -1509,7 +1509,15 @@ func loadHeadsetSettingsScope(scope settingScope) ([]menuItem, []deviceSettingVa
 		{id: -1, label: infoLine("Connection", connection)},
 		{id: -1, label: infoLine("USB ID", fmt.Sprintf("0b0e:%04x", headset.productID))},
 	}
-	return lines, filterControllerSettings(headset, readSupportedDeviceSettings(headset, settingScopeHeadset), scope == settingScopeController), nil
+	values := filterControllerSettings(headset, readSupportedDeviceSettings(headset, settingScopeHeadset), scope == settingScopeController)
+	if scope == settingScopeHeadset {
+		if target := clockTargetDeviceForDirectTUI(headset); target != nil {
+			if info, err := readBaseClock(target); err == nil && strings.TrimSpace(info.Time) != "" {
+				values = append([]deviceSettingValue{clockSettingRow(info, false)}, values...)
+			}
+		}
+	}
+	return lines, values, nil
 }
 
 func updateStartMenu() {

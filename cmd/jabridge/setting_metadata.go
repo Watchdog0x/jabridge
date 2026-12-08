@@ -63,6 +63,9 @@ func (setting deviceSettingValue) restartNotice() string {
 }
 
 func (setting deviceSettingValue) usesEditor() bool {
+	if setting.Clock != nil {
+		return false
+	}
 	restart := setting.requiresRestart()
 	return settingIsText(setting) || len(settingChoices(setting)) > 2 || setting.needsConfigMode() || restart != nil && *restart
 }

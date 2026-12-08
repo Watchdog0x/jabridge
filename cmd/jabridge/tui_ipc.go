@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -541,7 +542,63 @@ func loadIPCSettings(scope settingScope) ([]menuItem, []deviceSettingValue, erro
 		}
 		values = append(values, deviceSettingValue{Remote: remote})
 	}
+	if scope == settingScopeHeadset {
+		if row, ok := loadIPCClockRow(device, response); ok {
+			values = append([]deviceSettingValue{row}, values...)
+		}
+	}
 	return lines, values, nil
+}
+
+func clockTargetIDForTUI(device *jabra_DeviceInfo, remoteSettings []ipc.SettingInfo) (uint16, bool) {
+	if device == nil || device.isDongle {
+		return 0, false
+	}
+	if device.deviceConnection == deviceConnectionType_USB {
+		if isEngage75ClockBasePID(device.productID) {
+			return device.deviceID, true
+		}
+		for _, setting := range remoteSettings {
+			if setting.Key == "time-format" || setting.Key == "24-hour-format" {
+				return device.deviceID, true
+			}
+		}
+		return 0, false
+	}
+	if device.deviceConnection == deviceConnectionType_BT {
+		if parent := deviceForID(device.parentDeviceID); parent != nil && !parent.isDongle && parent.deviceConnection == deviceConnectionType_USB && isEngage75ClockBasePID(parent.productID) {
+			return parent.deviceID, true
+		}
+	}
+	return 0, false
+}
+
+func serviceSupportsClock() bool {
+	var caps ipc.ServiceCapabilities
+	if err := tuiIPCCall("service.capabilities", nil, &caps); err != nil {
+		return false
+	}
+	return slices.Contains(caps.Reads, "device.clock") && slices.Contains(caps.Changes, "device.sync_clock")
+}
+
+func loadIPCClockRow(device *jabra_DeviceInfo, remoteSettings []ipc.SettingInfo) (deviceSettingValue, bool) {
+	targetID, ok := clockTargetIDForTUI(device, remoteSettings)
+	if !ok || !serviceSupportsClock() {
+		return deviceSettingValue{}, false
+	}
+	var info ipc.ClockInfo
+	if err := tuiIPCCall("device.clock", map[string]uint16{"id": targetID}, &info); err != nil || strings.TrimSpace(info.Time) == "" {
+		return deviceSettingValue{}, false
+	}
+	return clockSettingRow(info, true), true
+}
+
+func syncIPCClock(deviceID uint16) (ipc.ClockSyncResult, error) {
+	var result ipc.ClockSyncResult
+	if err := tuiIPCCall("device.sync_clock", map[string]uint16{"id": deviceID}, &result); err != nil {
+		return ipc.ClockSyncResult{}, err
+	}
+	return result, nil
 }
 
 func responsePairingList(device *jabra_DeviceInfo) []pairedDevice {

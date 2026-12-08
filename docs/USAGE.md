@@ -133,10 +133,12 @@ jabridge clock
 jabridge clock sync
 ```
 
-Add `--json` for structured output. Jabridge probes address `3` then address
-`1` with a view only read before sending any write, writes your local time only
-to the verified address, and reads the clock back right away to confirm it
-matches within 5 seconds. Automatic clock sync on connect stays off by default.
+Add `--json` for structured output. You can also sync the base clock directly
+from the **Base clock** row in the **Headset settings** screen of the terminal
+menu. Jabridge probes address `3` then address `1` with a view only read before
+sending any write, writes your local time only to the verified address, and
+reads the clock back right away to confirm it matches within 5 seconds.
+Automatic clock sync on connect stays off by default.
 
 ### Dynamic catalog settings and cameras
 

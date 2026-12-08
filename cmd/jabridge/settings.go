@@ -64,6 +64,15 @@ type deviceSettingValue struct {
 	Choice  *choiceSettingValue
 	Text    *textSettingValue
 	Remote  *remoteSettingValue
+	Clock   *clockSettingValue
+}
+
+type clockSettingValue struct {
+	DeviceID uint16
+	Address  byte
+	Time     string
+	Weekday  string
+	Remote   bool
 }
 
 type textSettingDefinition struct {
@@ -125,6 +134,9 @@ func (setting deviceSettingValue) key() string {
 	if setting.Remote != nil {
 		return setting.Remote.Key
 	}
+	if setting.Clock != nil {
+		return "clock"
+	}
 	return ""
 }
 
@@ -140,6 +152,9 @@ func (setting deviceSettingValue) label() string {
 	}
 	if setting.Remote != nil {
 		return setting.Remote.Label
+	}
+	if setting.Clock != nil {
+		return "Base clock"
 	}
 	return "Unknown setting"
 }
@@ -157,6 +172,9 @@ func (setting deviceSettingValue) valueName() string {
 	if setting.Remote != nil {
 		return setting.Remote.Value
 	}
+	if setting.Clock != nil {
+		return clockDisplayValue(setting.Clock.Time)
+	}
 	return "Unknown"
 }
 
@@ -170,6 +188,11 @@ func (setting deviceSettingValue) help() string {
 		help = setting.Choice.Definition.Help
 	} else if setting.Remote != nil {
 		help = setting.Remote.Help
+	} else if setting.Clock != nil {
+		if setting.Clock.Weekday != "" && setting.Clock.Weekday != "Unknown" {
+			return fmt.Sprintf("%s; press Enter to sync to local computer time.", setting.Clock.Weekday)
+		}
+		return "Press Enter to sync base clock to local computer time."
 	}
 	catalogHelp := help == ""
 	if catalogHelp {
@@ -201,6 +224,9 @@ func (setting deviceSettingValue) editable() bool {
 	}
 	if setting.Text != nil {
 		return setting.Text.Editable
+	}
+	if setting.Clock != nil {
+		return true
 	}
 	return setting.Remote != nil && setting.Remote.Editable
 }
