@@ -571,18 +571,9 @@ func definitionWriteDecision(device *jabra_DeviceInfo, scope settingScope, candi
 	return true, ""
 }
 
-// definitionSettingRow presents a catalog-backed definition value with the
+// definitionSettingRowForCandidate presents a definition value with the
 // existing row kinds: booleans as on/off rows, enums and catalog-enumerated
 // integers as choices, and bounded/unbounded range integers as numeric text.
-func definitionSettingRow(device *jabra_DeviceInfo, scope settingScope, key string, property propdefs.Property, catalog modelcatalog.Property, capabilities *modelcatalog.Capabilities, value any) (deviceSettingValue, bool) {
-	return definitionSettingRowForCandidate(device, scope, definitionCandidate{
-		name:     property.Name,
-		key:      key,
-		property: property,
-		catalog:  catalog,
-	}, capabilities, value)
-}
-
 func definitionSettingRowForCandidate(device *jabra_DeviceInfo, scope settingScope, candidate definitionCandidate, capabilities *modelcatalog.Capabilities, value any) (deviceSettingValue, bool) {
 	property := candidate.property
 	catalog := candidate.catalog

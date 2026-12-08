@@ -683,3 +683,32 @@ the first result.
 `scripts/test-engage75-wrapper.py` exercises this wrapper with fake commands
 and the checked archive as data; it does not access hardware. It does not install the app or
 change device-access rules. See `TEST_ENGAGE75.md` for the human test steps.
+
+### Dynamic property writes and camera controls
+
+`internal/propdefs` parses `write` operation lists (`gnpWrite`, `gnpRead`,
+`assign`, `assignIf`, `bitmaskInsert`), integer bounds, and explicit GNP
+addresses `1` to `4` across headsets, bases, controllers, and video devices,
+plus video control class `0x26`. `WriteEligibleWithOptions` restricts writes to
+non config mode, non sensitive, non denied scalar definitions emitting a single
+atomic `gnpWrite` on class `0x13` or `0x26` targeting the same address and
+register as read. `cmd/jabridge/definition_settings.go` unlocks dynamic edits
+only for exact firmware catalog matches (and validated dongles via
+`dongleSettingsWriteAllowed`), verifying live read before write, single command
+acknowledgement, immediate readback equality, and staged local history evidence.
+Direct USB `Video` devices whose public catalog has zero properties run a view
+only 8 property camera probe in settings and `DiagnoseDevice` under the 3
+failure and time budget breaker.
+
+### Base station clock sync
+
+`cmd/jabridge/clock.go` implements GNP class `0x12` op `0x0b` 7 byte local time
+encoding and decoding (`[sec, min, hour, dow(1..7), day, month, year-2000]`)
+with strict calendar and leap year validation (`2000` to `2099`). Capability
+gating targets direct USB Engage 75 and Engage 75 SE base PIDs or catalog
+`timeFormat`/`24HourFormat` properties. `syncBaseClock` probes address `3` then
+address `1` read only before sending any write, writes local computer time only
+to the verified address, verifies readback within 5 seconds plus weekday match,
+and logs staged write evidence. `daemon/ipc/clock.go` exposes `device.clock` and
+mutation serialized `device.sync_clock`, and `diagnoseBaseClock` adds a view
+only clock check in `DiagnoseDevice`. Automatic sync on attach stays off.

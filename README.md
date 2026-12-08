@@ -49,6 +49,11 @@ and fresh pairing without a test option after users reported successful pairing
 with Evolve2 85. Remembered device changes, dongle settings writes, and factory
 reset remain limited on both dongles.
 
+Catalog settings matching an exact firmware profile can be edited through
+`jabridge settings` or the menu with read before write and readback checks.
+Engage 75 and Engage 75 SE bases also support reading and syncing the base
+clock with `jabridge clock` and `jabridge clock sync`.
+
 ## Need help?
 
 Save a debug report:

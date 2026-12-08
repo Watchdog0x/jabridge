@@ -1,13 +1,48 @@
 # Changelog
 
-## Unreleased
+## 1.9.0 (2026-12-09)
 
-Accept 20 byte Sitel device info replies carrying a 3 byte version triplet
-(such as `5.19.3` on Engage 75 SE headsets at address `10`) without rewriting
-the reported `4096` byte sector size, and show that version in
-`jabridge debug --dect-image-info` (#62).
+Make catalog settings loaded from Jabra's published property definitions
+(`internal/propdefs`) safely editable when your device matches an exact
+firmware profile in Jabra's model catalog, covering 183 self bounded scalar
+properties plus 14 catalog bounded integer properties. Every write verifies
+exact firmware, reads the current register first, runs any required read modify
+write bitmask patch, sends a single atomic GNP write on configuration class
+`0x13` or video class `0x26`, checks the ACK, immediately reads back and
+compares the value, and logs staged write evidence in local history. Config
+mode, firmware, reset, pairing, admin, network, sensitive, and unvalidated
+dongle writes stay strictly blocked. Also extends the unified dynamic engine
+across multi chip GNP addresses `1` through `4` (bases, cameras, controllers,
+and docked headsets) and adds a safe view only 8 property discovery probe for
+USB Jabra cameras whose public catalog is empty, such as the PanaCast 20 (#69).
 
-Record @njsecuro's Jabridge 1.8.0 Engage 75 SE hardware test results in
+Add `jabridge clock` and `jabridge clock sync` (with `--json` support,
+`device.clock` and `device.sync_clock` IPC methods, bash completion, and a
+view only diagnostic probe) for Engage 75 and Engage 75 SE bases (#67). Clock
+sync probes address `3` then address `1` with read only GNP `0x12/0x0b` before
+writing your computer's local time to the verified address and immediately
+reading back to confirm the clock within 5 seconds. Automatic sync on connect
+stays off by default.
+
+Enable Link 390 USB ID `0b0e:2e56` pairing list reads, dual mode search, and
+fresh headset pairing by default without the old service start environment
+variable after `@jumpingmushroom` reported successful pairing with an Evolve2
+85 on `1.8.0` (#59). Remembered device changes, dongle settings writes, and
+factory reset remain off, and `0b0e:2e50` and `0b0e:2e51` remain off.
+
+Harden Engage 75 and Sitel DECT update checks (#62, #74). Accept 20 byte Sitel
+device info replies carrying a 3 byte version triplet (such as `5.19.3` on
+Engage 75 SE headsets at address `10`) without rewriting the reported `4096`
+byte sector size, and show that version in `jabridge debug --dect-image-info`.
+Raise DECT mode switch settle (`1s`), poll timeout (`3s`, above the `2s` link
+ACK timer), and total window (`30s`) while retrying transient NAK replies
+without resending `op=5`. Move live base loader continuity checks to stage
+boundaries (`10s` probe) instead of per packet validation, add bounded settle
+and polling when verifying headset return to Main mode, and add bounded
+readiness retries for final runtime verification. Normal release builds still
+keep Engage 75 firmware installation disabled.
+
+Record `@njsecuro`'s Jabridge 1.8.0 Engage 75 SE hardware test results in
 `docs/HARDWARE_TESTING.md` (#71).
 
 ## 1.8.0 (2026-12-06)

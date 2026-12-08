@@ -116,11 +116,39 @@ See all commands:
 | --- | --- |
 | `./jabridge status` | Show connected devices |
 | `./jabridge battery` | Show battery level |
+| `./jabridge clock` | Read or sync a base station clock |
 | `./jabridge settings` | View or change settings |
 | `./jabridge sound` | Control volume and microphone |
 | `./jabridge firmware` | Check device firmware |
 | `./jabridge update` | Update Jabridge |
 | `./jabridge service status` | Check the background service |
+
+### Base station clock
+
+On Engage 75 and Engage 75 SE bases connected over USB, read the base station
+clock or sync it to your computer's local time:
+
+```sh
+jabridge clock
+jabridge clock sync
+```
+
+Add `--json` for structured output. Jabridge probes address `3` then address
+`1` with a view only read before sending any write, writes your local time only
+to the verified address, and reads the clock back right away to confirm it
+matches within 5 seconds. Automatic clock sync on connect stays off by default.
+
+### Dynamic catalog settings and cameras
+
+Settings listed in Jabra's model catalog without a custom row in Jabridge are
+read through Jabra's published property definitions across headset, base,
+controller, and camera addresses (`1` to `4`). When your device matches an
+exact firmware version in the catalog and the setting passes safety checks, you
+can change it in the menu or with `jabridge settings set`. Every edit reads the
+device first, checks the acknowledgement, and reads the setting back to confirm
+the new value. Direct USB Jabra cameras with an empty public catalog (such as
+the PanaCast 20) run a view only discovery probe in settings and
+`jabridge debug` without sending any writes.
 
 ## Problems
 
