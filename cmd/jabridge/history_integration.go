@@ -26,6 +26,7 @@ func configureHistory() {
 	for _, definition := range headsetTextSettingDefinitions {
 		history.RegisterSettings(definition.Key)
 	}
+	history.RegisterSettings("clock")
 	history.Configure(buildinfo.Version)
 }
 

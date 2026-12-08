@@ -23,9 +23,19 @@ func tryServiceCLI(args []string) (bool, error) {
 		return false, nil
 	}
 	switch args[0] {
-	case "status", "battery", "settings", "diagnose", "model":
+	case "status", "battery", "clock", "settings", "diagnose", "model":
 	default:
 		return false, nil
+	}
+	if args[0] == "clock" {
+		cmd, err := parseClockArgs(args[1:])
+		if err != nil {
+			return true, err
+		}
+		if cmd.Help {
+			printClockUsage()
+			return true, nil
+		}
 	}
 	if args[0] == "settings" && len(args) == 2 && (args[1] == "--help" || args[1] == "-h" || args[1] == "help") {
 		printSettingsUsage()
@@ -79,6 +89,9 @@ func runServiceCLI(client *ipc.Client, args []string, out *bytes.Buffer) error {
 			fmt.Fprintln(out, notice)
 		}
 		return nil
+	}
+	if args[0] == "clock" {
+		return runServiceClockCLI(client, ctx, args[1:], out)
 	}
 	if len(args) > 1 && (args[0] != "settings" || len(args) != 2 || args[1] != "list") {
 		return fmt.Errorf("invalid arguments; run jabridge --help")

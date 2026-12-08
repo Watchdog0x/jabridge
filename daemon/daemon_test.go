@@ -73,6 +73,46 @@ func TestServiceWrapperForwardsDeviceBoundSettings(t *testing.T) {
 	}
 }
 
+type clockWrapperTestAPI struct {
+	nilAPI
+	readCalls int
+	syncCalls int
+}
+
+func (a *clockWrapperTestAPI) GetDeviceClock(*uint16) (ipc.ClockInfo, error) {
+	a.readCalls++
+	return ipc.ClockInfo{PID: 0x1142, Address: 3, Time: "2026-12-08 23:45:10", DayOfWeek: 2, Weekday: "Tuesday"}, nil
+}
+
+func (a *clockWrapperTestAPI) SyncDeviceClock(*uint16) (ipc.ClockSyncResult, error) {
+	a.syncCalls++
+	return ipc.ClockSyncResult{PID: 0x1142, Address: 3, Verified: true}, nil
+}
+
+func TestServiceWrapperForwardsClockAPI(t *testing.T) {
+	inner := &clockWrapperTestAPI{}
+	var wrapped ipc.API = &busylightAPI{API: inner}
+	clockAPI, ok := wrapped.(ipc.ClockAPI)
+	if !ok {
+		t.Fatal("service wrapper hid ClockAPI capability")
+	}
+	info, err := clockAPI.GetDeviceClock(nil)
+	if err != nil || inner.readCalls != 1 || info.Address != 3 {
+		t.Fatalf("GetDeviceClock = %+v, err=%v, calls=%d", info, err, inner.readCalls)
+	}
+	result, err := clockAPI.SyncDeviceClock(nil)
+	if err != nil || inner.syncCalls != 1 || !result.Verified {
+		t.Fatalf("SyncDeviceClock = %+v, err=%v, calls=%d", result, err, inner.syncCalls)
+	}
+	unsupported := &busylightAPI{API: &nilAPI{}}
+	if _, err := unsupported.GetDeviceClock(nil); err == nil {
+		t.Fatal("clock read succeeded without inner ClockAPI")
+	}
+	if _, err := unsupported.SyncDeviceClock(nil); err == nil {
+		t.Fatal("clock sync succeeded without inner ClockAPI")
+	}
+}
+
 func TestDefaultConfig(t *testing.T) {
 	cfg := DefaultConfig()
 	if cfg.SocketPath == "" {
