@@ -347,13 +347,17 @@ gated. The service checks the policy before stopping search or opening the
 pairing path. Remembered device, settings, and reset gates stay separate and
 unchanged.
 
-This path uses the existing captured USB control binding with the legacy
-Classic start/stop masks. `PairLegacyBound` translates discovery flag 1 into
-Classic pairing namespace 0, sends one pair request after the session stops,
-and reuses the bounded confirmation loop. Binding a device never changes its
-wire masks. Acknowledgement alone is not success, writes are never replayed,
-and confirmation stays on the captured dongle and selected address. The tested
-24c7/24c8 path and Link 390 dual-mode flow retain their wire behavior.
+Link 380c `24c9` uses the captured USB control binding with the legacy Classic
+start and stop masks (`searchWireLegacy`): `PairLegacyBound` translates
+discovery flag 1 into Classic pairing namespace 0, sends one pair request after
+the session stops, and reuses the bounded confirmation loop. Link 390 `2e56`
+uses the captured USB control binding with the Link 390 dual mode flow
+(`searchWireDualMode`, `StartDualMode`, and `PairDualMode`), preserving Classic
+and LE types in the same bounded confirmation loop. Binding a device never
+changes its wire masks. Acknowledgement alone is not success, writes are never
+replayed, and confirmation stays on the captured dongle and selected address.
+The tested `24c7`/`24c8` path and Link 390 `2e57` dual mode flow retain their
+wire behavior.
 
 ### Experimental Link 390 firmware
 
