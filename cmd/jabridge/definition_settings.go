@@ -158,13 +158,14 @@ func staticSettingKeys(scope settingScope) map[string]bool {
 		}
 		keys[definition.Key] = true
 	}
-	if scope == settingScopeHeadset {
+	switch scope {
+	case settingScopeHeadset:
 		keys["equalizer"] = true
 		keys["voice-language"] = true
 		for _, definition := range headsetTextSettingDefinitions {
 			keys[definition.Key] = true
 		}
-	} else if scope == settingScopeController {
+	case settingScopeController:
 		for _, definition := range headsetTextSettingDefinitions {
 			if definition.Destination == 3 {
 				keys[definition.Key] = true
