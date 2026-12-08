@@ -13,6 +13,8 @@ import (
 // the preview CLI option and the existing explicit firmware-risk flag.
 var Engage75Compatibility = "disabled"
 
+var engage75BaseLoaderProbeTimeout = 10 * time.Second
+
 const engage75PreviewFlag = "--preview-engage75-legacy"
 const engage75NewAttemptFlag = "--new-attempt"
 
@@ -279,6 +281,9 @@ func runEngage75Preview(ctx context.Context, backend engage75PreviewBackend, dev
 	}
 	// SPI and all child operations also require a current loader base. Latch
 	// binding loss so a temporary disappearance cannot renew this authority.
+	// Keep connection.Validate local (USB topology checks only) so per-packet
+	// validation never injects synchronous HID probes into flash/SPI loops or
+	// mode-switch polls; live base-loader op=0 checks run at stage boundaries.
 	originalValidate := connection.Validate
 	lost := false
 	connection.Validate = func() error {
@@ -294,14 +299,17 @@ func runEngage75Preview(ctx context.Context, backend engage75PreviewBackend, dev
 				return err
 			}
 		}
-		probe, finish := context.WithTimeout(ctx, 3*time.Second)
+		return nil
+	}
+	verifyBaseLoader := func(stageCtx context.Context) error {
+		if err := connection.Validate(); err != nil {
+			return err
+		}
+		probe, finish := context.WithTimeout(stageCtx, engage75BaseLoaderProbeTimeout)
 		raw, err := connection.Root.request(probe, 0, nil)
 		finish()
-		if originalValidate != nil {
-			if err := originalValidate(); err != nil {
-				lost = true
-				return err
-			}
+		if valErr := connection.Validate(); valErr != nil {
+			return valErr
 		}
 		if err != nil {
 			return fmt.Errorf("verify base loader continuity (phase %s, address 1, op 0x00): %w", p.LastPhase, err)
@@ -313,9 +321,15 @@ func runEngage75Preview(ctx context.Context, backend engage75PreviewBackend, dev
 		}
 		return nil
 	}
+	if err := verifyBaseLoader(ctx); err != nil {
+		return err
+	}
 	prepared, err := prepareEngage75Preview(ctx, backend, connection, archive)
 	if err != nil {
 		return fmt.Errorf("prepare Engage 75 preview transfer (phase %s): %w", p.LastPhase, err)
+	}
+	if err := verifyBaseLoader(ctx); err != nil {
+		return err
 	}
 	p.advance("transfer")
 	state.Phase = "transfer"
@@ -325,8 +339,11 @@ func runEngage75Preview(ctx context.Context, backend engage75PreviewBackend, dev
 	if err := save(); err != nil {
 		return fmt.Errorf("save transfer recovery state (phase %s): %w", p.LastPhase, err)
 	}
-	if err := transferEngage75Components(ctx, backend, connection, archive, prepared, state, save, progress); err != nil {
+	if err := transferEngage75ComponentsWithCheck(ctx, backend, connection, archive, prepared, state, save, verifyBaseLoader, progress); err != nil {
 		return fmt.Errorf("transfer Engage 75 components (phase %s): %w", p.LastPhase, err)
+	}
+	if err := verifyBaseLoader(ctx); err != nil {
+		return err
 	}
 	for _, image := range prepared {
 		if err := verifySitelImage(ctx, image.Peer, image.Image, image.Info.SectorSize); err != nil {
@@ -347,6 +364,9 @@ func runEngage75Preview(ctx context.Context, backend engage75PreviewBackend, dev
 	// Only after successful CRC/settings verification. There is deliberately no
 	// guessed pre-erase MMI restoration or blind mode switch on an abort path.
 	for _, address := range []byte{10, 1} {
+		if err := verifyBaseLoader(ctx); err != nil {
+			return err
+		}
 		outcome := &p.HeadReturn
 		if address == 1 {
 			outcome = &p.BaseReturn
@@ -378,7 +398,7 @@ func runEngage75Preview(ctx context.Context, backend engage75PreviewBackend, dev
 			return fmt.Errorf("save return outcome (phase %s, address %d): %w", p.LastPhase, address, err)
 		}
 		if address == 10 {
-			if err := verifyEngage75HeadMain(ctx, connection.peer(10), connection.Validate); err != nil {
+			if err := verifyEngage75HeadMain(ctx, connection.peer(10), connection.Validate, backend.sleep); err != nil {
 				return fmt.Errorf("verify headset Main mode after return (phase %s, address 10, op 0x00): %w", p.LastPhase, err)
 			}
 			p.HeadMainVerified = true
