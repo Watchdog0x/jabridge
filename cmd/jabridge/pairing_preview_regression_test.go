@@ -13,7 +13,7 @@ import (
 
 func TestStablePairingDefaultsRejectCachedAndRawReadsBeforeIO(t *testing.T) {
 	t.Setenv(experimentalWritesEnv, experimentalWritesAck)
-	for _, pid := range []uint16{0x24ca, 0x24e9, 0x2e56} {
+	for _, pid := range []uint16{0x24ca, 0x24e9, 0x2e50, 0x2e51} {
 		d := &jabra_DeviceInfo{deviceID: 0, instance: "default-off", productID: pid, isDongle: true, hidrawPath: "synthetic-no-device", searchConnect: true, pairingList: &pairingList{pairedDevices: []pairedDevice{{deviceName: "Cached", isConnected: true}}}}
 		withDeviceState(t, devices{0: d}, -1, 0)
 		if _, err := getPairingList(0); !errors.Is(err, ErrNotSupported) {
@@ -26,6 +26,13 @@ func TestStablePairingDefaultsRejectCachedAndRawReadsBeforeIO(t *testing.T) {
 			t.Fatal("global write flag bypassed pairing policy", pid, err)
 		}
 	}
+	for _, pid := range []uint16{0x24c9, 0x2e56} {
+		d := &jabra_DeviceInfo{deviceID: 0, instance: "fresh-only", productID: pid, isDongle: true, hidrawPath: "synthetic-no-device", searchConnect: true}
+		withDeviceState(t, devices{0: d}, -1, 0)
+		if err := setDongleInBTPairing(true); !errors.Is(err, ErrNotSupported) {
+			t.Fatal("global write flag bypassed remembered-write gate", pid, err)
+		}
+	}
 }
 
 func TestServicePermissionControlsLink380CFindVisibility(t *testing.T) {
@@ -34,15 +41,20 @@ func TestServicePermissionControlsLink380CFindVisibility(t *testing.T) {
 	old := currentTUIBackend()
 	setTUIBackend(&tuiIPCBackend{})
 	t.Cleanup(func() { setTUIBackend(old) })
-	for _, granted := range []bool{false, true} {
-		replaceTUIDeviceState([]ipc.DeviceInfo{{ID: 0, Instance: "service", Name: "Link 380c", IsDongle: true, PID: 0x24c9, Selected: true, SearchConnect: granted}}, nil, ipc.FeatureInfo{})
-		updateStartMenu()
-		found := false
-		for _, item := range startMenu {
-			found = found || item.id == 0
-		}
-		if found != granted || !rememberedPreviewIsReadOnly() {
-			t.Fatal("client lost daemon permission or unlocked remembered actions", granted, found)
+	for _, target := range []struct {
+		pid  uint16
+		name string
+	}{{0x24c9, "Link 380c"}, {0x2e56, "Link 390"}} {
+		for _, granted := range []bool{false, true} {
+			replaceTUIDeviceState([]ipc.DeviceInfo{{ID: 0, Instance: "service", Name: target.name, IsDongle: true, PID: target.pid, Selected: true, SearchConnect: granted}}, nil, ipc.FeatureInfo{})
+			updateStartMenu()
+			found := false
+			for _, item := range startMenu {
+				found = found || item.id == 0
+			}
+			if found != granted || !rememberedPreviewIsReadOnly() {
+				t.Fatal("client lost daemon permission or unlocked remembered actions", target.pid, granted, found)
+			}
 		}
 	}
 }
@@ -108,55 +120,60 @@ func finishSearchPermissionAction(t *testing.T, results chan actionResult) {
 }
 
 func TestIssue58StaleSearchStartRespectsServicePermission(t *testing.T) {
-	for _, state := range []string{"complete", "stopped", "timed_out", "cached-home"} {
-		for _, permission := range []string{"false", "omitted"} {
-			t.Run(state+"/"+permission, func(t *testing.T) {
-				results := withSearchPermissionTest(t)
-				methods := searchPermissionTestService(t)
-				info := ipc.DeviceInfo{ID: 0, Instance: "service", Name: "Link 380c", IsDongle: true, PID: 0x24c9, Selected: true, SearchConnect: true}
-				replaceTUIDeviceState([]ipc.DeviceInfo{info}, nil, ipc.FeatureInfo{})
-				updateStartMenu()
-				cached := menuItem{id: -1}
-				for _, item := range startMenu {
-					if item.id == 0 {
-						cached = item
+	for _, target := range []struct {
+		pid  uint16
+		name string
+	}{{0x24c9, "Link 380c"}, {0x2e56, "Link 390"}} {
+		for _, state := range []string{"complete", "stopped", "timed_out", "cached-home"} {
+			for _, permission := range []string{"false", "omitted"} {
+				t.Run(fmt.Sprintf("%04x/%s/%s", target.pid, state, permission), func(t *testing.T) {
+					results := withSearchPermissionTest(t)
+					methods := searchPermissionTestService(t)
+					info := ipc.DeviceInfo{ID: 0, Instance: "service", Name: target.name, IsDongle: true, PID: target.pid, Selected: true, SearchConnect: true}
+					replaceTUIDeviceState([]ipc.DeviceInfo{info}, nil, ipc.FeatureInfo{})
+					updateStartMenu()
+					cached := menuItem{id: -1}
+					for _, item := range startMenu {
+						if item.id == 0 {
+							cached = item
+						}
 					}
-				}
-				if cached.id != 0 {
-					t.Fatal("positive control did not expose Find headset")
-				}
-				payload := `{"id":0,"instance":"service","isDongle":true,"pid":9417,"selected":true}`
-				if permission == "false" {
-					payload = strings.TrimSuffix(payload, "}") + `,"searchConnect":false}`
-				}
-				var refreshed ipc.DeviceInfo
-				if err := json.Unmarshal([]byte(payload), &refreshed); err != nil {
-					t.Fatal(err)
-				}
-				replaceTUIDeviceState([]ipc.DeviceInfo{refreshed}, nil, ipc.FeatureInfo{})
-				currentSelection = 0
-				menuState = screenSearch
-				searchDeviceList = &pairingList{}
-				searchViewState = ipc.SearchState{State: state}
-				if state == "cached-home" {
-					menuState = screenStartMenu
-					startMenu = []menuItem{cached}
-				}
-				beforeGeneration, beforeScreen := searchCommandGeneration, menuState
-				handleEnterKey(results)
-				if searchCommandGeneration != beforeGeneration || uiBusy() || len(results) != 0 {
-					t.Error("denied service permission still scheduled a search")
-					finishSearchPermissionAction(t, results)
-				}
-				if menuState != beforeScreen {
-					t.Error("refused search changed navigation")
-				}
-				select {
-				case method := <-methods:
-					t.Error("denied service permission dispatched IPC", method)
-				case <-time.After(20 * time.Millisecond):
-				}
-			})
+					if cached.id != 0 {
+						t.Fatal("positive control did not expose Find headset")
+					}
+					payload := fmt.Sprintf(`{"id":0,"instance":"service","isDongle":true,"pid":%d,"selected":true}`, target.pid)
+					if permission == "false" {
+						payload = strings.TrimSuffix(payload, "}") + `,"searchConnect":false}`
+					}
+					var refreshed ipc.DeviceInfo
+					if err := json.Unmarshal([]byte(payload), &refreshed); err != nil {
+						t.Fatal(err)
+					}
+					replaceTUIDeviceState([]ipc.DeviceInfo{refreshed}, nil, ipc.FeatureInfo{})
+					currentSelection = 0
+					menuState = screenSearch
+					searchDeviceList = &pairingList{}
+					searchViewState = ipc.SearchState{State: state}
+					if state == "cached-home" {
+						menuState = screenStartMenu
+						startMenu = []menuItem{cached}
+					}
+					beforeGeneration, beforeScreen := searchCommandGeneration, menuState
+					handleEnterKey(results)
+					if searchCommandGeneration != beforeGeneration || uiBusy() || len(results) != 0 {
+						t.Error("denied service permission still scheduled a search")
+						finishSearchPermissionAction(t, results)
+					}
+					if menuState != beforeScreen {
+						t.Error("refused search changed navigation")
+					}
+					select {
+					case method := <-methods:
+						t.Error("denied service permission dispatched IPC", method)
+					case <-time.After(20 * time.Millisecond):
+					}
+				})
+			}
 		}
 	}
 }
@@ -184,7 +201,7 @@ func TestIssue58AllowedSearchAndRevokedStop(t *testing.T) {
 }
 
 func TestIssue58DirectSearchStartGate(t *testing.T) {
-	for _, pid := range []uint16{0x24c9, 0x2e56} {
+	for _, pid := range []uint16{0x24c9, 0x2e56, 0x2e50} {
 		t.Run(fmt.Sprintf("%04x", pid), func(t *testing.T) {
 			results := withSearchPermissionTest(t)
 			setTUIBackend(nil)
@@ -201,7 +218,7 @@ func TestIssue58DirectSearchStartGate(t *testing.T) {
 			})
 			before := searchCommandGeneration
 			started := queueSearchCommand(results, true)
-			if pid == 0x24c9 {
+			if pid == 0x24c9 || pid == 0x2e56 {
 				if !started || !uiBusy() {
 					t.Fatal("direct mode ignored the default pairing policy")
 				}

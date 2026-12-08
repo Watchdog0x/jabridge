@@ -17,7 +17,7 @@ func dongleSearchConnectAllowed(device *jabra_DeviceInfo) bool {
 }
 
 // Existing writable variants keep working with older services that omit the
-// fresh-pairing permission. Link 380c and Link 390 2e56 use the service's
+// fresh-pairing permission. Link 380c and Link 390 2e56 require the service's
 // advertised value.
 func searchPreviewIsReadOnly() bool {
 	dongle, exists := selectedDongleSnapshot()

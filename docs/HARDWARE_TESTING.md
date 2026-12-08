@@ -18,13 +18,13 @@ Software checks and recovery simulations do not qualify spoken language,
 audible EQ or settings persistence. See TEST_EVOLVE3_CONTROLS.md and
 TEST_VOICE_LANGUAGE.md for optional device tests.
 
-Link 390 PID 2e56 list, search and fresh pairing stay off by default because
-their physical checks have not been reported yet; see
-[Link 390 2e56 pairing preview](#link-390-2e56-pairing-preview) for the
-separate service-start test option. Remembered-device writes and every Link 390
-reset remain disabled. Its earlier firmware install/readback, sound, microphone
-and reconnect test passed according to the tester; that does not qualify fresh
-pairing or the new controls.
+Link 390 PID `2e56` list, dual mode search, and fresh pairing are now enabled by
+default after a reported pairing test; see
+[Link 390 2e56 pairing](#link-390-2e56-pairing). Remembered device writes,
+dongle settings writes, and every Link 390 reset remain disabled. Its earlier
+firmware install/readback, sound, microphone, and reconnect test passed
+according to the tester; that does not qualify remembered device writes or the
+new controls.
 
 On 2026-10-27 [@ggzengel reported](https://github.com/Watchdog0x/jabridge/pull/55#issuecomment-6436666392)
 correct sleep-timer labels on Evolve3 65 (PID 2549, firmware 1.0.1) through Link
@@ -50,23 +50,33 @@ This report covers one setup; it does not establish reset, remembered-device
 changes, settings writes, reconnect behaviour or support for every headset.
 Those other writes remain disabled. See the [pairing guide](TEST_LINK380C.md).
 
-## Link 390 2e56 pairing preview
+## Link 390 2e56 pairing
 
-Issue [#59](https://github.com/Watchdog0x/jabridge/issues/59) reports Link 390
-USB-C UC (`0b0e:2e56`, variant `04-10`, firmware `3.0.0`) on NixOS with Evolve2
-Buds. The service, HID access, firmware reads and read-only dongle queries work,
-while pairing stays off by default until confirmed on hardware.
+Issue [#59](https://github.com/Watchdog0x/jabridge/issues/59) originally
+reported Link 390 (`0b0e:2e56`, variant `04-10`, firmware `3.0.0`) on NixOS with
+Evolve2 Buds. The service, HID access, firmware reads, and read only dongle
+queries worked while Jabridge blocked pairing.
 
-An optional service-start preview enables pairing-list reads, dual-mode
-(Classic and LE) search and fresh pairing for `0b0e:2e56`:
+On December 7, 2026, [@jumpingmushroom reported successful pairing](https://github.com/Watchdog0x/jabridge/issues/59#issuecomment-7476505828)
+using the Jabridge 1.8.0 preview on Arch Linux with the standalone binary:
 
-```sh
-JABRIDGE_ENABLE_LINK390_2E56_SEARCH_CONNECT=I_ACCEPT_UNTESTED_PAIRING
-```
+| Device | USB ID | Variant | Firmware |
+| --- | --- | --- | --- |
+| Link 390 | `0b0e:2e56` | `04-10` | `3.0.0` |
+| Evolve2 85 through the dongle | `0b0e:24b9` | Not reported | `1.5.7` |
 
-Remembered-device connect, disconnect and forget, dongle settings writes and
-factory reset stay off even when the preview is enabled. See the
-[Link 390 2e56 pairing guide](TEST_LINK390_2E56.md).
+**Find headset** paired the Evolve2 85. After switching back to the normal
+service, `jabridge status` showed the headset connected through the dongle and
+battery readings worked. The report did not record whether the headset appeared
+as Bluetooth Classic or Bluetooth LE.
+
+Pairing list reads, dual mode search, and fresh pairing are now enabled by
+default for `0b0e:2e56` without the old service start option. This report covers
+one setup and does not establish audio or microphone quality, power cycle
+reconnect, remembered device changes (connect, disconnect, or forget), dongle
+settings writes, factory reset, or support for every headset. Remembered device
+writes, dongle settings writes, and factory reset remain disabled for this USB
+ID. See the [Link 390 2e56 pairing guide](TEST_LINK390_2E56.md).
 
 ## Tested devices
 
@@ -76,6 +86,7 @@ Testing a device does not mean every feature or firmware update has been tested.
 | --- |
 | [Jabra Link 380](#link-380-with-evolve2-65) |
 | [Jabra Link 390](#link-390-pairing-and-dongle-write-test) |
+| [Jabra Link 390 (`0b0e:2e56`, with Evolve2 85)](#link-390-2e56-pairing) |
 | [Jabra Evolve2 55 (through Link 390)](#link-390-pairing-and-dongle-write-test) |
 | [Jabra Evolve2 65 (through Link 380)](#link-380-with-evolve2-65) |
 | [Jabra Evolve2 85](#evolve2-85-noise-control-test) |
@@ -204,9 +215,9 @@ and dedicated-call writes, and firmware updates. Bluetooth radio and softphone
 integration remain read-only on the reported 1.3.0 profile. The separate 3.2.0
 model-backed settings below have software tests but no physical write report. The other
 Link 390 USB IDs `0b0e:2e50` and `0b0e:2e51` remain outside the pairing
-allowlist. ID `0b0e:2e56` keeps list, search and fresh pairing off by default
-behind a separate service-start preview option ([guide](TEST_LINK390_2E56.md)),
-and remembered-device writes remain disabled.
+allowlist. ID `0b0e:2e56` enables list reads, dual mode search, and fresh
+pairing by default ([guide](TEST_LINK390_2E56.md)), while remembered device
+writes, dongle settings writes, and factory reset remain disabled.
 
 ### Experimental Link 390 firmware package
 

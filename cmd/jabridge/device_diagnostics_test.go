@@ -109,38 +109,27 @@ func TestProtocolFailuresAreUsefulWithoutRawData(t *testing.T) {
 }
 
 func TestPairingAccessCheckExplainsPolicyWithoutIO(t *testing.T) {
-	preservePairingOption(t)
-	for _, preview := range []bool{false, true} {
-		link3902E56SearchConnectEnabled.Store(preview)
-		for _, pid := range []uint16{0x24c7, 0x24c8, 0x24c9, 0x24ca, 0x24e9, 0x2e50, 0x2e51, 0x2e56, 0x2e57, 0xffff} {
-			device := &jabra_DeviceInfo{productID: pid, isDongle: true}
-			before := *device
-			check, ok := pairingAccessCheck(device)
-			if !ok || check.Feature != "pairing access" || check.State != "INFO" || !strings.Contains(check.Detail, "Policy check only; no device query sent.") || strings.Contains(check.Detail, link3902E56SearchConnectAck) {
-				t.Fatal(pid, preview, check)
-			}
-			if !reflect.DeepEqual(*device, before) {
-				t.Fatal("policy check changed device", pid)
-			}
-			enabled := pid == 0x24c7 || pid == 0x24c8 || pid == 0x24c9 || pid == 0x2e57 || pid == 0x2e56 && preview
-			if enabled != strings.Contains(check.Detail, "are enabled") {
-				t.Fatal(pid, preview, check)
-			}
-			if pid == 0x24c9 && (strings.Contains(check.Detail, "option") || strings.Contains(check.Detail, "opt-in") || !strings.Contains(check.Detail, "Remembered-device changes stay off")) {
-				t.Fatal("Link 380c diagnostic lost its current support limits", check)
-			}
-			if pid == 0x2e56 {
-				policy := pairingPolicyFor(device)
-				if policy.RememberedWrites || !strings.Contains(check.Detail, "2e56") {
-					t.Fatal(preview, policy, check)
-				}
-				if preview {
-					if !policy.Reads || !policy.SearchConnect || !strings.Contains(check.Detail, "preview") || !strings.Contains(check.Detail, "Remembered-device changes stay off") {
-						t.Fatal(preview, policy, check)
-					}
-				} else if policy.Reads || policy.SearchConnect || !strings.Contains(check.Detail, "off by default") || !strings.Contains(check.Detail, "service-start preview option") {
-					t.Fatal(preview, policy, check)
-				}
+	for _, pid := range []uint16{0x24c7, 0x24c8, 0x24c9, 0x24ca, 0x24e9, 0x2e50, 0x2e51, 0x2e56, 0x2e57, 0xffff} {
+		device := &jabra_DeviceInfo{productID: pid, isDongle: true}
+		before := *device
+		check, ok := pairingAccessCheck(device)
+		if !ok || check.Feature != "pairing access" || check.State != "INFO" || !strings.Contains(check.Detail, "Policy check only; no device query sent.") {
+			t.Fatal(pid, check)
+		}
+		if !reflect.DeepEqual(*device, before) {
+			t.Fatal("policy check changed device", pid)
+		}
+		enabled := pid == 0x24c7 || pid == 0x24c8 || pid == 0x24c9 || pid == 0x2e56 || pid == 0x2e57
+		if enabled != strings.Contains(check.Detail, "are enabled") {
+			t.Fatal(pid, check)
+		}
+		if pid == 0x24c9 && (strings.Contains(check.Detail, "option") || strings.Contains(check.Detail, "opt-in") || !strings.Contains(check.Detail, "Remembered-device changes stay off")) {
+			t.Fatal("Link 380c diagnostic lost its current support limits", check)
+		}
+		if pid == 0x2e56 {
+			policy := pairingPolicyFor(device)
+			if !policy.Reads || !policy.SearchConnect || policy.RememberedWrites || !strings.Contains(check.Detail, "2e56") || strings.Contains(check.Detail, "preview") || strings.Contains(check.Detail, "option") || strings.Contains(check.Detail, "opt-in") || !strings.Contains(check.Detail, "Remembered-device changes stay off") {
+				t.Fatal(policy, check)
 			}
 		}
 	}
@@ -189,8 +178,6 @@ func (a *pairingPolicyReportAPI) DiagnoseDevice(uint16) ([]ipc.DiagnosticCheck, 
 	return checks, nil
 }
 func TestNativeReportShowsPairingPolicyWithoutChangingNextSteps(t *testing.T) {
-	preservePairingOption(t)
-	link3902E56SearchConnectEnabled.Store(false)
 	var reports []string
 	for _, includePolicy := range []bool{false, true} {
 		client := policyIPCClient(t, &pairingPolicyReportAPI{includePolicy: includePolicy})
@@ -198,7 +185,7 @@ func TestNativeReportShowsPairingPolicyWithoutChangingNextSteps(t *testing.T) {
 		writeNativeDiagnostic(&report, client)
 		reports = append(reports, report.String())
 	}
-	if !strings.Contains(reports[1], "pairing access") || !strings.Contains(reports[1], "service-start preview option") || strings.Contains(reports[0], "pairing access") {
+	if !strings.Contains(reports[1], "pairing access") || !strings.Contains(reports[1], "Remembered-device changes stay off") || strings.Contains(reports[0], "pairing access") {
 		t.Fatal(reports)
 	}
 	if !slices.Equal(reportNextSteps(reports[0]), reportNextSteps(reports[1])) {

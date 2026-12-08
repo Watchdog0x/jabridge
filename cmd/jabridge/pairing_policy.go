@@ -1,23 +1,5 @@
 package main
 
-import (
-	"os"
-	"sync/atomic"
-)
-
-const (
-	link3902E56SearchConnectEnv = "JABRIDGE_ENABLE_LINK390_2E56_SEARCH_CONNECT"
-	link3902E56SearchConnectAck = "I_ACCEPT_UNTESTED_PAIRING"
-)
-
-var link3902E56SearchConnectEnabled atomic.Bool
-
-// Only the daemon captures this option, before starting device workers. The
-// terminal client receives its effective permission through devices.list.
-func capturePairingPreviewOption() {
-	link3902E56SearchConnectEnabled.Store(os.Getenv(link3902E56SearchConnectEnv) == link3902E56SearchConnectAck)
-}
-
 type searchWire int
 
 const (
@@ -42,14 +24,13 @@ func pairingPolicyFor(device *jabra_DeviceInfo) pairingPolicy {
 	case 0x2e57:
 		return pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true, BoundSearch: true, Wire: searchWireDualMode}
 	case 0x2e56:
-		enabled := link3902E56SearchConnectEnabled.Load()
-		return pairingPolicy{Reads: enabled, SearchConnect: enabled, BoundSearch: true, Wire: searchWireDualMode}
+		return pairingPolicy{Reads: true, SearchConnect: true, BoundSearch: true, Wire: searchWireDualMode}
 	}
 	return pairingPolicy{}
 }
 
 // Recognition, pairing reads, fresh pairing and remembered-device writes are
-// separate permissions. A preview for one never grants the others.
+// separate permissions. Fresh pairing never grants the other writes.
 func supportsValidatedPairingReads(pid uint16) bool {
 	return pairingPolicyFor(&jabra_DeviceInfo{isDongle: true, productID: pid}).Reads
 }

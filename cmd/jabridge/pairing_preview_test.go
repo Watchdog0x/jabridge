@@ -12,16 +12,15 @@ import (
 )
 
 func TestUnconfirmedLink390PairingStaysDisabled(t *testing.T) {
-	preservePairingOption(t)
-	link3902E56SearchConnectEnabled.Store(false)
-	if supportsValidatedPairingReads(0x2e56) || !usesDualModeSearch(&jabra_DeviceInfo{isDongle: true, productID: 0x2e56}) {
-		t.Fatal("untested discovery enabled or known wire mode lost")
+	policy := pairingPolicyFor(&jabra_DeviceInfo{isDongle: true, productID: 0x2e56})
+	if !supportsValidatedPairingReads(0x2e56) || !policy.SearchConnect || !policy.BoundSearch || !usesDualModeSearch(&jabra_DeviceInfo{isDongle: true, productID: 0x2e56}) {
+		t.Fatalf("Link 390 2e56 fresh pairing or dual-mode search lost: %+v", policy)
 	}
-	if supportsExperimentalDongleWrites(0x2e56) || supportsValidatedFactoryReset(0x2e56) {
-		t.Fatal("read-only preview enabled pairing/reset writes")
+	if policy.RememberedWrites || supportsExperimentalDongleWrites(0x2e56) || supportsValidatedFactoryReset(0x2e56) {
+		t.Fatal("Link 390 2e56 fresh pairing enabled remembered/reset writes")
 	}
 	for _, pid := range []uint16{0x2e50, 0x2e51} {
-		if supportsValidatedPairingReads(pid) || supportsExperimentalDongleWrites(pid) || supportsValidatedFactoryReset(pid) {
+		if supportsValidatedPairingReads(pid) || pairingPolicyFor(&jabra_DeviceInfo{isDongle: true, productID: pid}).SearchConnect || supportsExperimentalDongleWrites(pid) || supportsValidatedFactoryReset(pid) {
 			t.Fatal("unrelated Link390 variant gained access")
 		}
 	}

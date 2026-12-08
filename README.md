@@ -43,9 +43,11 @@ Equalizer, noise button cycle and power saving can be changed on matching
 firmware profiles. These controls have not been fully tested on hardware.
 See the [control test steps](docs/TEST_EVOLVE3_CONTROLS.md).
 
-Link 380c `24c9` supports Find headset and fresh pairing without a test option.
-An Evolve2 85 user reported successful pairing. Other controls on this dongle
-remain limited; see the [pairing guide](docs/TEST_LINK380C.md).
+Link 380c `24c9` ([pairing guide](docs/TEST_LINK380C.md)) and Link 390 `2e56`
+([Link 390 2e56 pairing guide](docs/TEST_LINK390_2E56.md)) support Find headset
+and fresh pairing without a test option after users reported successful pairing
+with Evolve2 85. Remembered device changes, dongle settings writes, and factory
+reset remain limited on both dongles.
 
 ## Need help?
 
