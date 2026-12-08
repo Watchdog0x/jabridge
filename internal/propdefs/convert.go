@@ -268,6 +268,9 @@ func (c ByteConverter) encode(value any) ([]byte, error) {
 			return nil, fmt.Errorf("%w: %v is not a number", ErrValue, value)
 		}
 		size := c.Number.SizeByte
+		if !fitsNumber(number, size, c.Number.Signed) {
+			return nil, fmt.Errorf("%w: %d does not fit in %d-byte number", ErrValue, number, size)
+		}
 		out := make([]byte, size)
 		raw := uint64(number)
 		for i := 0; i < size; i++ {
@@ -648,6 +651,26 @@ func asFloat(value any) (float64, bool) {
 		return v, true
 	}
 	return 0, false
+}
+
+func fitsNumber(value int64, size int, signed bool) bool {
+	if size < 1 || size > 8 {
+		return false
+	}
+	if signed {
+		if size == 8 {
+			return true
+		}
+		limit := int64(1) << (8*size - 1)
+		return value >= -limit && value < limit
+	}
+	if value < 0 {
+		return false
+	}
+	if size == 8 {
+		return true
+	}
+	return uint64(value) <= (uint64(1)<<(8*size))-1
 }
 
 // valuesEqual compares two values; numbers compare by value whatever their Go type.

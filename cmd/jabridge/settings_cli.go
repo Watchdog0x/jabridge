@@ -93,6 +93,17 @@ func printSettingValues(prefix string, device *jabra_DeviceInfo, values []device
 			continue
 		}
 		if setting.Text != nil {
+			if setting.Text.Definition.Numeric {
+				if setting.Text.Definition.HasBounds {
+					fmt.Printf("  %s.%s = %s  (%s; integer %d..%d)\n",
+						settingPrefix, setting.key(), setting.valueName(), mode, setting.Text.Definition.Min, setting.Text.Definition.Max)
+				} else {
+					fmt.Printf("  %s.%s = %s  (%s; integer)\n",
+						settingPrefix, setting.key(), setting.valueName(), mode)
+				}
+				printSettingDetails(setting)
+				continue
+			}
 			fmt.Printf("  %s.%s = %q  (%s; set a quoted name with the command below)\n",
 				settingPrefix, setting.key(), setting.valueName(), mode)
 			printSettingDetails(setting)
@@ -150,6 +161,13 @@ func applyDeviceSettingFromText(device *jabra_DeviceInfo, setting deviceSettingV
 			return "", false, err
 		}
 		return applied.Setting.valueName(), applied.Changed, nil
+	}
+	if isDefinitionSetting(setting) {
+		entry := historyDeviceEvent(device, "settings")
+		entry.Setting = setting.key()
+		finish := history.Begin(entry)
+		defer history.EndDeferred(finish, &actionErr)
+		return applyDefinitionSettingFromText(device, setting, textValue)
 	}
 
 	if setting.Choice != nil && !choiceDeviceWriteAllowed(device, setting.Choice.Definition) {
