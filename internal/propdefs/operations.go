@@ -5,12 +5,14 @@ import (
 	"fmt"
 )
 
-// Operation is one step of a property's read list. Kind is the typeName from
-// the file; exactly one of the pointers is set for the kinds this package
-// runs. Unknown kinds keep their Kind so Eligible can name them.
+// Operation is one step of a property's read or write list. Kind is the
+// typeName from the file; exactly one of the pointers is set for the kinds
+// this package runs. Unknown kinds keep their Kind so Eligible and
+// WriteEligible can name them.
 type Operation struct {
 	Kind          string
 	GNPRead       *GNPRead
+	GNPWrite      *GNPWrite
 	Assign        *Assign
 	Concat        *Concat
 	Compare       *Compare
@@ -26,6 +28,15 @@ type GNPRead struct {
 	VariableName   string
 	Convert        *ByteConverter
 	RequestConvert *RequestConvert
+}
+
+// GNPWrite encodes a variable and sends one GNP command.
+type GNPWrite struct {
+	Command      int
+	Subcommand   int
+	Address      *int
+	VariableName string
+	Convert      *ByteConverter
 }
 
 // RequestConvert encodes a variable into the query payload.
@@ -106,6 +117,16 @@ func (op *Operation) UnmarshalJSON(data []byte) error {
 			read.Convert = &convert
 		}
 		op.GNPRead = read
+	case "gnpWrite":
+		write := &GNPWrite{Command: raw.Command, Subcommand: raw.Subcommand, Address: raw.Address, VariableName: raw.VariableName}
+		if len(raw.Convert) > 0 {
+			var convert ByteConverter
+			if err := json.Unmarshal(raw.Convert, &convert); err != nil {
+				return fmt.Errorf("gnpWrite convert: %w", err)
+			}
+			write.Convert = &convert
+		}
+		op.GNPWrite = write
 	case "assign":
 		assign := &Assign{From: raw.From, To: raw.To}
 		if len(raw.Convert) > 0 {

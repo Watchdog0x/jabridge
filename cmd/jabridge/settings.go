@@ -69,6 +69,7 @@ type deviceSettingValue struct {
 type textSettingDefinition struct {
 	Key               string
 	Label             string
+	Scope             settingScope
 	Class             byte
 	Op                byte
 	Destination       byte
@@ -78,6 +79,11 @@ type textSettingDefinition struct {
 	LengthPrefixed    bool
 	AllowEmpty        bool
 	Help              string
+	ExpectedFirmware  string
+	Numeric           bool
+	HasBounds         bool
+	Min               int64
+	Max               int64
 }
 
 type textSettingValue struct {
@@ -232,12 +238,18 @@ func (setting deviceSettingValue) nextValueName() (string, error) {
 		return setting.Remote.Choices[0], nil
 	}
 	if setting.Text != nil {
+		if setting.Text.Definition.Numeric {
+			return "", fmt.Errorf("use `jabridge settings set headset.%s VALUE` to edit number", setting.Text.Definition.Key)
+		}
 		return "", fmt.Errorf("use `jabridge settings set headset.%s VALUE` to edit text", setting.Text.Definition.Key)
 	}
 	return "", errors.New("invalid setting")
 }
 
 func writeNextDeviceSetting(device *jabra_DeviceInfo, setting deviceSettingValue) error {
+	if isDefinitionSetting(setting) {
+		return writeNextDefinitionSetting(device, setting)
+	}
 	if setting.Boolean != nil {
 		return writeBoolSetting(device, setting.Boolean.Definition, !setting.Boolean.Value)
 	}
@@ -937,7 +949,13 @@ func catalogAllowsSettingWrite(property modelcatalog.Property) bool {
 
 func readSupportedDeviceSettings(device *jabra_DeviceInfo, scope settingScope) []deviceSettingValue {
 	if scope == settingScopeController {
-		return filterControllerSettings(device, readSupportedDeviceSettingsForScope(device, settingScopeHeadset, false), true)
+		settings := filterControllerSettings(device, readSupportedDeviceSettingsForScope(device, settingScopeHeadset, false), true)
+		if hasController(device) {
+			if capabilities, catalogErr := lookupDeviceModel(device); catalogErr == nil {
+				settings = append(settings, readDefinitionSettings(device, settingScopeController, capabilities)...)
+			}
+		}
+		return settings
 	}
 	return readSupportedDeviceSettingsForScope(device, scope, true)
 }

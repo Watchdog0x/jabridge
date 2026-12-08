@@ -39,12 +39,12 @@ func TestEligibleNeverTouchesSideEffectClasses(t *testing.T) {
 				continue
 			}
 			r := op.GNPRead
-			if r.Address != nil {
-				t.Fatalf("%s: eligible with an address override", name)
+			if !allowedAddress(r.Address) {
+				t.Fatalf("%s: eligible with unsupported address %v", name, r.Address)
 			}
 			switch r.Command {
-			case 0x03, 0x07, 0x0f:
-				t.Fatalf("%s: eligible read on file or firmware class 0x%02x", name, r.Command)
+			case 0x03, 0x07, 0x0f, 0x29:
+				t.Fatalf("%s: eligible read on disallowed class 0x%02x", name, r.Command)
 			}
 			if denied[[2]int{r.Command, r.Subcommand}] {
 				t.Fatalf("%s: eligible read on denied command 0x%02x/0x%02x", name, r.Command, r.Subcommand)
@@ -58,7 +58,7 @@ func TestEligibleNeverTouchesSideEffectClasses(t *testing.T) {
 }
 
 func TestEligibleKnownProperties(t *testing.T) {
-	for _, name := range []string{"ancAmbienceMode", "sidetoneLevelDsp", "radioPower", "automaticAudioDetection", "softphoneIntegrationEnabled", "currentLanguage", "inactivityDelay", "boomArmRotateInCallAction", "powerSaveEnabled", "hidDevice", "voicePrompts", "batteryLevel"} {
+	for _, name := range []string{"ancAmbienceMode", "sidetoneLevelDsp", "radioPower", "automaticAudioDetection", "softphoneIntegrationEnabled", "currentLanguage", "inactivityDelay", "boomArmRotateInCallAction", "powerSaveEnabled", "hidDevice", "voicePrompts", "batteryLevel", "controllerName", "hdrEnabled", "runtimeZoomMode", "runtimeZoomMode2", "whiteboardZoomEnabled", "cameraZoom", "baseSmartRingerEnabled", "secondaryDeviceVoicePrompts"} {
 		p, ok := Lookup(name)
 		if !ok {
 			t.Fatalf("%s missing", name)
@@ -69,11 +69,11 @@ func TestEligibleKnownProperties(t *testing.T) {
 	}
 	for name, want := range map[string]string{
 		"getRebootPermission":          "class 0x0d/0x11",
-		"controllerName":               "address override",
 		"nextFileBlock":                "class 0x03",
 		"firmwareUpdateVersion":        "class 0x0f",
 		"factoryDefault":               "no read operations",
 		"lifetimeTelemetryReadContext": "class 0x03",
+		"standbyModeEnabled":           "class 0x29",
 	} {
 		p, ok := Lookup(name)
 		if !ok {
@@ -130,6 +130,8 @@ func TestEligibleRejectsMalformedOperations(t *testing.T) {
 		{"nil bitmaskInsert", []Operation{validRead, {Kind: "bitmaskInsert"}}},
 		{"invalid bitmaskInsert bitCount", []Operation{validRead, {Kind: "bitmaskInsert", BitmaskInsert: &BitmaskInsert{Offset: 0, BitCount: 0}}}},
 		{"invalid bitmaskInsert overflow", []Operation{validRead, {Kind: "bitmaskInsert", BitmaskInsert: &BitmaskInsert{Offset: 60, BitCount: 8}}}},
+		{"unsupported address 0", []Operation{{Kind: "gnpRead", GNPRead: &GNPRead{Command: 0x13, Subcommand: 0x0e, Address: intPtr(0)}}}},
+		{"unsupported address 5", []Operation{{Kind: "gnpRead", GNPRead: &GNPRead{Command: 0x13, Subcommand: 0x0e, Address: intPtr(5)}}}},
 		{"skip in requestConvert", []Operation{{
 			Kind: "gnpRead",
 			GNPRead: &GNPRead{
@@ -153,3 +155,5 @@ func TestEligibleRejectsMalformedOperations(t *testing.T) {
 		})
 	}
 }
+
+func intPtr(v int) *int { return &v }
