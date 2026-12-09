@@ -374,7 +374,7 @@ func TestEngage75SmartRingerAndReverseStereoDefinitions(t *testing.T) {
 	base := &jabra_DeviceInfo{productID: 0x1142, deviceConnection: deviceConnectionType_USB, gnpDestination: 1, gnpDestinationKnown: true}
 
 	// Engage 75 SE catalog: baseSmartRingerEnabled -> Destination 1 (writable),
-	// secondaryDeviceReversedStereoChannelsEnabled -> Destination 4 (read-only).
+	// secondaryDeviceReversedStereoChannelsEnabled -> Destination 4 (writable).
 	engage75Catalog := &modelcatalog.Capabilities{
 		PID:            0x1142,
 		Variant:        "01-48",
@@ -397,8 +397,8 @@ func TestEngage75SmartRingerAndReverseStereoDefinitions(t *testing.T) {
 	if smart, ok := byKey["smart-ringer"]; !ok || destinations["smart-ringer"] != 1 || !smart.Editable {
 		t.Fatalf("Engage 75 smart-ringer = %+v dest=%d, want dest=1 editable=true", smart, destinations["smart-ringer"])
 	}
-	if rev, ok := byKey["reverse-stereo"]; !ok || destinations["reverse-stereo"] != 4 || rev.Editable {
-		t.Fatalf("Engage 75 reverse-stereo = %+v dest=%d, want dest=4 editable=false", rev, destinations["reverse-stereo"])
+	if rev, ok := byKey["reverse-stereo"]; !ok || destinations["reverse-stereo"] != 4 || !rev.Editable {
+		t.Fatalf("Engage 75 reverse-stereo = %+v dest=%d, want dest=4 editable=true", rev, destinations["reverse-stereo"])
 	}
 
 	// Engage 50 II catalog: smartRingerEnabled -> Destination 3 (writable).

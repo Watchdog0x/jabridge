@@ -140,7 +140,7 @@ func inspectDECTImageInfo(ctx context.Context, device USBDevice, io csrStageIO, 
 		case err != nil:
 			check.Detail = "transport or reply error; runtime GetInfo support is unknown"
 		default:
-			info, decodeErr := decodeSitelInfo(data)
+			info, decodeErr := decodeSitelInfoForEndpoint(data, target.address == 1)
 			if decodeErr != nil {
 				check.State, check.Detail = "BLOCKED", fmt.Sprintf("invalid device-info (%d bytes or unsupported geometry/mode); no image ID established", len(data))
 			} else {

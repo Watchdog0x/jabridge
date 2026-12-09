@@ -111,7 +111,7 @@ func (w *sitelDECTWorld) wait(ctx context.Context, previous USBDevice, pid uint1
 	}
 	w.base.generation++
 	device := w.base.device()
-	if device.ProductID != pid || device.SysPath != previous.SysPath {
+	if (pid != 0 && device.ProductID != pid) || (pid == 0 && !w.archive.Profile.runtime(device.ProductID)) || device.SysPath != previous.SysPath {
 		return USBDevice{}, errors.New("DECT reattached on a different port or model")
 	}
 	return device, nil

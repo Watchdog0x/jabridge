@@ -10,18 +10,25 @@ import (
 // for a debug report. Private identities, paths and hashes are never exposed.
 type SitelRecoveryInfo struct {
 	UpdateMode     bool
+	DECTDirectBoot bool
 	RuntimePID     uint16
 	Version, Phase string
 }
 
 func ReadSitelRecoveryInfo(pid uint16) (SitelRecoveryInfo, error) {
 	state, recovery, err := sitelRecoveryForPID(pid)
-	info := SitelRecoveryInfo{UpdateMode: recovery}
-	if err != nil || !recovery {
-		return info, err
+	if recovery {
+		info := SitelRecoveryInfo{UpdateMode: true}
+		if err != nil {
+			return info, err
+		}
+		info.RuntimePID, info.Version, info.Phase = state.RuntimePID, state.FirmwareVersion, state.Phase
+		return info, nil
 	}
-	info.RuntimePID, info.Version, info.Phase = state.RuntimePID, state.FirmwareVersion, state.Phase
-	return info, nil
+	if dect, ok := sitelDECTProfileForPID(pid); ok && dect.BootPID == pid {
+		return SitelRecoveryInfo{UpdateMode: true, DECTDirectBoot: true}, nil
+	}
+	return SitelRecoveryInfo{}, err
 }
 
 // Bootloader PIDs are absent from the model catalog. Use the recorded runtime

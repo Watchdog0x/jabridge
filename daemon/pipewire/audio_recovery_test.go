@@ -230,3 +230,68 @@ func TestAudioRecoveryKeepsCaptureDuringReportedTiming(t *testing.T) {
 		}
 	}
 }
+
+func TestAudioRecoveryRejectsAnonymousActiveCaptureStream(t *testing.T) {
+	c, f, target := recoveryTestController(t)
+	// Anonymous capture stream (empty NodeName) linked to the headset mic must fail pre-flight.
+	f.snap.Nodes = append(f.snap.Nodes, Node{
+		ID:    99,
+		State: "running",
+		Props: NodeProps{NodeName: "", MediaClass: "Stream/Input/Audio", ObjectSerial: "990"},
+	})
+	f.snap.Links = append(f.snap.Links, Link{OutputNodeID: 11, InputNodeID: 99, State: "active"})
+	if _, err := recoveryCaptureActive(&f.snap, f.snap.Nodes[1], ""); err == nil {
+		t.Fatal("recoveryCaptureActive with empty name matched anonymous stream instead of rejecting it")
+	}
+	if _, err := c.RecoverPlayback(context.Background(), target); err == nil {
+		t.Fatal("RecoverPlayback did not reject anonymous active capture stream")
+	}
+	if len(f.events) != 0 {
+		t.Fatalf("unexpected events with active anonymous capture: %v", f.events)
+	}
+}
+
+func TestAudioRecoverySupportsUSBPrefixPIDMixedCaseRunningAndDescribeRecoverable(t *testing.T) {
+	c, f, _ := recoveryTestController(t)
+	f.snap.Nodes[0].Props.ProductID = "usb:0e36"
+	f.snap.Nodes[1].Props.ProductID = "usb:0e36"
+	f.snap.Nodes[0].State = "Running"
+	target := SoundTarget{ID: 10, Token: c.token(&f.snap, f.snap.Nodes[0])}
+
+	described := c.describe(&f.snap, f.snap.Nodes[0])
+	if !described.Recoverable {
+		t.Fatalf("expected Evolve2 30 SE usb:0e36 output to be Recoverable=true: %+v", described)
+	}
+	nonRecoverable := f.snap.Nodes[0]
+	nonRecoverable.Props.ProductID = "0x24c7"
+	if other := c.describe(&f.snap, nonRecoverable); other.Recoverable {
+		t.Fatalf("expected Link 380 0x24c7 output to be Recoverable=false: %+v", other)
+	}
+
+	result, err := c.RecoverPlayback(context.Background(), target)
+	if err != nil || !result.SequenceCompleted || !result.CaptureStopped {
+		t.Fatalf("RecoverPlayback(usb:0e36, Running) = %+v, %v", result, err)
+	}
+}
+
+func TestAudioRecoveryCleanupStartSucceedsAfterDeadlineExpiry(t *testing.T) {
+	c, f, target := recoveryTestController(t)
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(time.Hour))
+	defer cancel()
+	// Expire parent context during post-Suspend wait; defer cleanup uses its own
+	// fresh 5s context and must still send Start to resume playback.
+	c.backend.RecoveryWait = func(waitCtx context.Context, d time.Duration) error {
+		if d == 500*time.Millisecond {
+			cancel()
+			return context.DeadlineExceeded
+		}
+		return waitCtx.Err()
+	}
+	_, err := c.RecoverPlayback(ctx, target)
+	if err == nil || !f.closed {
+		t.Fatalf("expected deadline error with closed capture, got err=%v closed=%v", err, f.closed)
+	}
+	if !reflect.DeepEqual(f.events, []string{"capture-start", "Suspend", "Start", "capture-stop"}) {
+		t.Fatalf("cleanup did not resume playback after deadline expiry: %v", f.events)
+	}
+}

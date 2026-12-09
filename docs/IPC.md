@@ -94,6 +94,7 @@ The stream is not a complete history of every physical button press.
 | Available methods and events | `service.capabilities` |
 | Devices and current selection | `devices.list` |
 | Battery or installed firmware | `device.battery`, `device.firmware` |
+| Busylight mode and live call status | `device.busylight` |
 | Base station clock read and sync | `device.clock`, `device.sync_clock` |
 | Settings and allowed choices | `settings.list` |
 | Remembered devices | `bt.list` |
@@ -146,8 +147,15 @@ from `settings.list` to `settings.set`, with `device`, `key` and the new `value`
 The service can then reject an edit if the device or setting has changed.
 Do not invent targets or reuse stale ones. Catalog settings loaded through
 Jabra's published property definitions use the same `settings.list` and
-`settings.set` methods, becoming writable only when the running firmware matches
-an exact catalog profile and passes safety checks.
+`settings.set` methods, becoming writable when the setting passes safety checks
+and answers a live read on exact or fallback firmware profiles.
+
+`device.busylight` reads the current busylight state when called without
+`mode`, or switches mode when `params` includes `"mode": "auto"|"on"|"off"`.
+It works out of the box without any experimental flag and returns `mode`,
+`active`, `on`, `inCall`, and optional `app`. Switching to `auto` immediately
+syncs the headset light to the active call state, and graceful daemon shutdown
+turns off a busylight left on by the service.
 
 `device.clock` reads the internal clock of a supported USB base station (such as
 Engage 75 or Engage 75 SE), accepting an optional numeric `id`. `device.sync_clock`
@@ -228,17 +236,20 @@ ignore this additive field. A successful current-value read is not proof that
 all values or combinations work. The same constrained choices apply to
 `settings.set`, the command line and the menu.
 
-Equalizer bands, noise button cycle and power saving are editable by default
-when the exact firmware profile, model data and current device reply match.
+Equalizer bands, noise button cycle, and power saving are editable by default
+when the model data and current device reply match, including multi mode noise
+cycle subsets of two or more modes on non qualified setups.
 `settings.list` reports `editable` and a reason when a control cannot change.
 Unknown structured codecs remain blocked by the service, including requests
 for the current value. Client flags cannot grant permission. `available`
 describes software support, not physical qualification of every choice.
 
-Link 390 `2e56` and `2e57`, variant `04-10`, firmware `3.2.0` may also expose
-`preferred-connection-mode` and `computer-audio` under `dongle`. They require
-exact model and device identities, use only listed values, and have no physical
-test report yet. Their support does not enable pairing or factory reset.
+Supported Link dongles (Link 370, Link 380, Link 390, and Link 400) expose their
+answering dongle settings under `dongle`, including `preferred-connection-mode`,
+`computer-audio`, `wireless-range`, `softphone-integration`, `headset-ringer`,
+and `bluetooth-radio`. Link 390 `2e56` and `2e57`, variant `04-10`, firmware
+`3.2.0` uses the verified Link 390 configuration flow. Their support does not
+enable pairing or factory reset.
 
 Link 390 configuration changes can restart the USB attachment. Allow 90 seconds
 for `settings.set` and `settings.list`. A successful configuration change returns

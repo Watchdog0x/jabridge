@@ -4,9 +4,10 @@ For Link 380c USB ID `0b0e:24c9`, Jabridge 1.6.1 enables Find headset and fresh
 pairing without a test option. An Evolve2 85 user [reported successful pairing](https://github.com/Watchdog0x/jabridge/issues/58#issuecomment-6573380991)
 with the earlier 1.5.0 test build. This is one setup, not a test of every headset.
 
-Remembered-device connect, disconnect and forget, dongle settings writes and
-factory reset remain disabled for this USB ID. Other Link 380 variants have
-not been added by this change. The old service-start option is no longer used.
+Remembered device connect, disconnect and forget, and factory reset remain
+disabled for this USB ID. Supported dongle settings can be edited with live
+readback checks. Other Link 380 variants have not been added by this change.
+The old service start option is no longer used.
 
 ## Pair a headset
 

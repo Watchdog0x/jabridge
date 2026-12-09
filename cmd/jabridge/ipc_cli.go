@@ -88,6 +88,19 @@ func runIPC(args []string) error {
 			return err
 		}
 		return printIPCJSON(battery)
+	case "busylight":
+		if len(args) > 2 {
+			return errors.New("usage: jabridge ipc busylight [auto|on|off]")
+		}
+		var params any
+		if len(args) == 2 {
+			params = map[string]string{"mode": args[1]}
+		}
+		var status ipc.BusylightStatus
+		if err := ipcCall(client, "device.busylight", params, &status); err != nil {
+			return err
+		}
+		return printIPCJSON(status)
 	case "settings":
 		if len(args) != 2 || (args[1] != "dongle" && args[1] != "headset" && args[1] != "controller") {
 			return errors.New("usage: jabridge ipc settings dongle|headset|controller")
@@ -140,8 +153,11 @@ func ipcSocketPath() string {
 
 func ipcCall(client *ipc.Client, method string, params, result any) error {
 	timeout := 5 * time.Second
-	if method == "settings.set" || method == "settings.list" || method == "device.reset.bound" {
+	switch method {
+	case "settings.set", "settings.list", "device.reset.bound":
 		timeout = 90 * time.Second
+	case "device.busylight":
+		timeout = 10 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -198,6 +214,7 @@ func printIPCUsage() {
   jabridge ipc devices
   jabridge ipc sound
   jabridge ipc battery
+  jabridge ipc busylight [auto|on|off]
   jabridge ipc settings dongle|headset
   jabridge ipc set dongle|headset SETTING VALUE
   jabridge ipc select DEVICE_ID

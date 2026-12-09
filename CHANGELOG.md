@@ -1,5 +1,69 @@
 # Changelog
 
+## 1.10.0 (2026-12-09)
+
+Fix five firmware flashing protocol bugs, unlock full dynamic read and write
+settings across headsets, dongles, and cameras, make automatic busylight
+control work out of the box with broader PipeWire call detection, harden
+Evolve2 30 SE sound recovery, improve `jabridge debug`, and add hardware tested
+Link 370 `0b0e:245e` pairing support.
+
+Fix Sitel DECT firmware flashing blockers on Engage 75, Engage 75 SE, and
+Engage 65 (#62, #68) so normal mode no longer stops when the headset or display
+rejects optional identity queries, while keeping full 32 bit chip `DeviceId`
+and `.hex` verification in bootloader mode before any erase. Support direct
+bootloader flashing for Sitel DECT bases already in update mode, scope the
+`4096` to `65536` zero version sector override to the base (`address == 1`)
+only, accept truncated `0x400` length headset HP replies cleanly (including
+`op 1` trimming), and share one rolling FWU sequence counter (`1..255`) across
+all Sitel endpoints including `sitelSPI`. Fix Protocol 17 split image firmware
+staging on Evolve3 45 and Evolve3 65 where firmware and language tunepacks
+share partition `0` with distinct versions, expand Evolve3 voice language
+support to all 12 Protocol 17 USB IDs (`0x2549..0x2554`), and add missing
+Protocol 1, Protocol 4, and Protocol 18 USB IDs from `DeviceInfo.xml v2.1.1`
+along with matching `70-jabridge.rules` entries.
+
+Unlock dynamic read and write settings across all supported devices, including
+PanaCast 20 discovered camera properties (allowing Intelligent Zoom to be
+turned off via `runtimeZoomMode` and `zoomModeInConfigMode`, #69), all dongles
+(Link 370, 380, 390, and 400), non exact firmware profiles, configuration mode
+writes (`0x0d/0x11` through `0x0d/0x12` with reconnect and readback retry),
+two command camera defaults (`0x26/...` plus `0x13/0xa5`), string settings
+capped safely to GNP payload limits, wire bounded integers, Engage 75
+`reverse-stereo`, and multi mode `noise-cycle` choices. Keep live read before
+write and readback checks on every write, and keep destructive flash, factory
+reset, reboot, admin, PIN, certificate, network, calibration, `hidDevice`,
+`usbDeviceType`, and `communicationProtocol` writes blocked.
+
+Enable automatic busylight control out of the box without any experimental
+environment variable. Target the selected headset deterministically on its real
+GNP address (`0x04` over a dongle, `0x08` over USB, `0x01` on a dongle or base)
+using Jabra's `busyStatePresence` command (`0x12/0x08` `[busy, 0x01]`) with
+readback check and legacy `0x04/0x22` fallback. Sync `auto` mode immediately on
+mode changes, turn off an active busylight when the daemon stops, add
+`jabridge busylight [auto|on|off|status] [--json]` plus the **Busylight** TUI
+screen, and expand PipeWire call detection across `AppName`, `ProcessBinary`,
+and `NodeName` for `WEBRTC VoiceEngine`, Brave, Edge, Vivaldi, LibreWolf, Zen,
+Vesktop, Telegram, Mumble, Jitsi, and desk microphone plus Jabra playback calls.
+
+Add Link 370 (`0b0e:245e`) pairing list reads, Find headset search, fresh
+pairing, remembered device connect and disconnect, and hardware validated
+`auto-pairing` based on testing by `@tiagoslucas` (#77) with Evolve2 65 Flex
+and Evolve 75, while keeping forgetting remembered devices and factory reset
+off until tested.
+
+Harden Evolve2 30 SE PipeWire sound recovery (#44) with `LC_ALL=C` and
+`PIPEWIRE_DEBUG=0` on `pw-cli`, structured `stderr` error checks and `stdout`
+POD dispatch checks, `--channel-map MONO` with graceful `SIGTERM` capture stop,
+empty `node.name` stream guards, `20s` recovery and `5s` cleanup timeouts, and
+`SoundNode.Recoverable` TUI gating.
+
+Improve `jabridge debug` with the embedded `Property definitions: v14.8.0`
+header, dynamic `propdefs` profile mappings, `NOT COVERED` skip reasons,
+redaction of dynamic string values and IPv4/IPv6/mobile device fields, clean
+GNP NAK handling in the diagnostic failure breaker, dongle choice checks, and
+direct bootloader mode detection for Sitel DECT bases.
+
 ## 1.9.1 (2026-12-09)
 
 Upgrade the terminal menu with a guided numeric setting editor, faster list

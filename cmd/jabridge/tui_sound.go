@@ -59,7 +59,7 @@ func soundNodeCanRecover(node pipewire.SoundNode) bool {
 	if _, ok := currentSoundRecoverer(); !ok {
 		return false
 	}
-	return node.Kind == "output" && node.Connection == "usb" && node.Editable && node.Target.ID > 0 && node.Target.Token != ""
+	return node.Recoverable && node.Kind == "output" && node.Connection == "usb" && node.Editable && node.Target.ID > 0 && node.Target.Token != ""
 }
 
 func soundNodeRowValue(node pipewire.SoundNode) string {
@@ -138,8 +138,8 @@ func soundRecoverAction(results chan<- actionResult) {
 		setStatus("Audio device changed. Reopen Sound.", true)
 		return
 	}
-	if node.Kind != "output" || node.Connection != "usb" || !node.Editable || node.Target.ID <= 0 || node.Target.Token == "" {
-		setStatus("Audio recovery is only available for verified USB outputs", true)
+	if !node.Recoverable || node.Kind != "output" || node.Connection != "usb" || !node.Editable || node.Target.ID <= 0 || node.Target.Token == "" {
+		setStatus("Audio recovery is only available for supported USB outputs", true)
 		return
 	}
 	setStatus("Recovering audio (briefly opens mic, audio discarded)...", false)

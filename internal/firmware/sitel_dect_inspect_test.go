@@ -67,7 +67,7 @@ func TestDECTIdentityErrorsNameComponent(t *testing.T) {
 	}{
 		{"headset-timeout", 10, 0x11, 1, "timeout", []string{"headset", "address 10", "0x11", "timeout"}, false},
 		{"base-second-PID", 1, 0x11, 2, "extra-byte", []string{"base", "address 1", "0x11", "3 bytes, expected 2"}, false},
-		{"display-boot-rejected", 3, 0x13, 1, "nak", []string{"engage 75 display identity:", "display", "address 3", "0x13", "rejected"}, false},
+		{"display-version-rejected", 3, 3, 1, "nak", []string{"engage 75 display identity:", "display", "address 3", "0x03", "rejected"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			archive := syntheticEngage75Archive()
@@ -116,8 +116,8 @@ func TestDECTInspectionKeepsStrictIdentityAndContinues(t *testing.T) {
 		fault, role string
 	}{
 		{10, 0x11, 1, "read-timeout", "headset"}, {1, 0x11, 2, "read-timeout", "base"},
-		{1, 0x11, 2, "extra-byte", "base"}, {10, 0x11, 1, "nak", "headset"},
-		{3, 0x13, 1, "nak", "display"}, {10, 2, 1, "transport", "headset"},
+		{1, 0x11, 2, "extra-byte", "base"}, {10, 3, 1, "nak", "headset"},
+		{3, 3, 1, "nak", "display"}, {10, 2, 1, "transport", "headset"},
 	} {
 		t.Run(fmt.Sprintf("%d/%d/%s", tc.addr, tc.op, tc.fault), func(t *testing.T) {
 			archive := syntheticEngage75Archive()
@@ -439,27 +439,28 @@ func TestDECTInspectionGeneralizedProfilesAndRoles(t *testing.T) {
 			t.Fatalf("Engage 65 queried Engage-75-only base op 0x%02x", p[6])
 		}
 	}
-	// Engage 65 3.4.1 headset rejecting 0x11/0x13 while answering version 3.4.1.
+	// Engage 65 3.4.1 headset rejecting 0x11/0x13 while answering version 3.4.1
+	// passes normal identity; child DeviceIds are verified in bootloader mode.
 	peer65Old := &genericDECTManagementPeer{
 		world:       w65,
 		rejectOps:   map[[2]byte]bool{{10, 0x11}: true, {10, 0x13}: true},
 		headVersion: "3.4.1",
 	}
 	report65Old, err := inspectDECTComponents(context.Background(), dev65, peer65Old, func() error { return nil }, time.Millisecond, 200*time.Millisecond)
-	if err != nil || report65Old.IdentityPassed {
-		t.Fatalf("Engage 65 old headset should block strict identity: %+v %v", report65Old, err)
+	if err != nil || !report65Old.IdentityPassed {
+		t.Fatalf("Engage 65 old headset with deferred 0x11/0x13 should pass normal identity: %+v %v", report65Old, err)
 	}
-	if !strings.Contains(report65Old.InstallerIdentity, "3.4.1") || !strings.Contains(report65Old.HeadsetPresence, "docked per its version reply") {
-		t.Fatalf("Engage 65 old headset summary missing version/presence evidence: %+v", report65Old)
+	if !strings.Contains(report65Old.HeadsetPresence, "docked per its version reply") {
+		t.Fatalf("Engage 65 old headset summary missing presence evidence: %+v", report65Old)
 	}
 
-	// Engage 75 SE (0x1142): full Engage 75 sequence including display rejection summary.
+	// Engage 75 SE (0x1142): display version NAK still blocks, while display 0x11 NAK is deferred.
 	w75SE := newEngage75World(syntheticEngage75Archive(), 0x35)
 	w75SE.base.pid = 0x1142
 	dev75SE := w75SE.base.device()
-	report75SE, err := inspectDECTComponents(context.Background(), dev75SE, &dectIdentityFaultIO{peer: &engage75ManagementPeer{world: w75SE}, address: 3, op: 0x11, occurrence: 1, fault: "nak"}, func() error { return nil }, time.Millisecond, 200*time.Millisecond)
-	if err != nil || report75SE.IdentityPassed || !strings.Contains(report75SE.InstallerIdentity, "display (address 3) product ID (0x11): rejected") {
-		t.Fatalf("Engage 75 SE display NAK not reported accurately: %+v %v", report75SE, err)
+	report75SE, err := inspectDECTComponents(context.Background(), dev75SE, &dectIdentityFaultIO{peer: &engage75ManagementPeer{world: w75SE}, address: 3, op: 3, occurrence: 1, fault: "nak"}, func() error { return nil }, time.Millisecond, 200*time.Millisecond)
+	if err != nil || report75SE.IdentityPassed || !strings.Contains(report75SE.InstallerIdentity, "display (address 3) version (0x03): rejected") {
+		t.Fatalf("Engage 75 SE display version NAK not reported accurately: %+v %v", report75SE, err)
 	}
 
 	// Legacy Pro 9450 (0x1021) and Pro 920 (0x1016): tolerate legacy optional NAKs and omit sound prompts.

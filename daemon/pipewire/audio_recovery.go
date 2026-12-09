@@ -33,7 +33,9 @@ func recoveryModel(node Node) bool {
 	if SoundConnection(node) != "usb" || !soundVendorVerified(node) || node.Props.DeviceAPI != "alsa" || node.Props.MediaClass != "Audio/Sink" {
 		return false
 	}
-	pid := strings.TrimPrefix(strings.ToLower(node.Props.ProductID), "0x")
+	pid := strings.ToLower(strings.TrimSpace(node.Props.ProductID))
+	pid = strings.TrimPrefix(pid, "usb:")
+	pid = strings.TrimPrefix(pid, "0x")
 	value, err := strconv.ParseUint(pid, 16, 16)
 	return err == nil && value >= 0x0e36 && value <= 0x0e39
 }
@@ -59,22 +61,24 @@ func recoveryMicrophone(snap *Snapshot, output Node) (Node, error) {
 func recoveryCaptureActive(snap *Snapshot, mic Node, name string) (bool, error) {
 	streamID := 0
 	streamRunning := false
-	for _, node := range snap.Nodes {
-		if node.Props.NodeName == name && node.Props.MediaClass == "Stream/Input/Audio" {
-			streamID = node.ID
-			streamRunning = node.State == "running"
+	if name != "" {
+		for _, node := range snap.Nodes {
+			if node.Props.NodeName == name && node.Props.MediaClass == "Stream/Input/Audio" {
+				streamID = node.ID
+				streamRunning = strings.EqualFold(node.State, "running")
+			}
 		}
 	}
 	active := false
 	for _, link := range snap.Links {
 		if link.OutputNodeID == mic.ID {
-			if link.InputNodeID != streamID {
+			if streamID == 0 || link.InputNodeID != streamID {
 				return false, errors.New("headset microphone is in use; stop the call or recording first")
 			}
-			active = active || link.State == "active"
+			active = active || strings.EqualFold(link.State, "active")
 		}
 	}
-	return streamID > 0 && streamRunning && mic.State == "running" && active, nil
+	return streamID > 0 && streamRunning && strings.EqualFold(mic.State, "running") && active, nil
 }
 
 // RecoverPlayback follows the sequence reported in issue 44. It does not change
@@ -86,7 +90,7 @@ func (c *SoundController) RecoverPlayback(parent context.Context, target SoundTa
 	}
 	c.opMu.Lock()
 	defer c.opMu.Unlock()
-	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
 	snap, err := c.backend.Snapshot(ctx)
 	if err != nil || snap == nil {
@@ -99,7 +103,7 @@ func (c *SoundController) RecoverPlayback(parent context.Context, target SoundTa
 	if !recoveryModel(output) {
 		return result, errors.New("audio recovery currently supports Evolve2 30 SE over direct USB only")
 	}
-	if output.State != "running" {
+	if !strings.EqualFold(output.State, "running") {
 		return result, errors.New("start audio playback on this headset before running recovery")
 	}
 	mic, err := recoveryMicrophone(snap, output)
@@ -161,7 +165,7 @@ func (c *SoundController) RecoverPlayback(parent context.Context, target SoundTa
 		// Attempt to resume the original playback node before closing capture.
 		// Never target a replacement node or changed audio profile.
 		if suspended {
-			cleanup, stop := context.WithTimeout(context.Background(), 3*time.Second)
+			cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
 			if _, _, e := check(cleanup); e == nil {
 				resultErr = errors.Join(resultErr, c.backend.NodeCommand(cleanup, output.ID, "Start"))
 			}
@@ -260,7 +264,7 @@ func (c *SoundController) RecoverPlayback(parent context.Context, target SoundTa
 		if e != nil {
 			return result, e
 		}
-		if node.State == "running" && capture.Alive() {
+		if strings.EqualFold(node.State, "running") && capture.Alive() {
 			result.SequenceCompleted = true
 			return result, nil
 		}

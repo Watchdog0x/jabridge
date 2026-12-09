@@ -23,6 +23,7 @@ import (
 	"github.com/Watchdog0x/jabridge/internal/buildinfo"
 	"github.com/Watchdog0x/jabridge/internal/firmware"
 	"github.com/Watchdog0x/jabridge/internal/history"
+	"github.com/Watchdog0x/jabridge/internal/propdefs"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
@@ -112,7 +113,7 @@ type debugOptions struct{ DECTImageInfo bool }
 func writeDebugReportWithOptions(destination io.Writer, options debugOptions) error {
 	var report bytes.Buffer
 	out := &report
-	fmt.Fprintf(out, "Jabridge debug %s\nGenerated at: %s\nPlatform: %s/%s\n", buildinfo.Version, time.Now().UTC().Format(time.RFC3339), runtime.GOOS, runtime.GOARCH)
+	fmt.Fprintf(out, "Jabridge debug %s\nGenerated at: %s\nPlatform: %s/%s\nProperty definitions: v%s (%d properties)\n", buildinfo.Version, time.Now().UTC().Format(time.RFC3339), runtime.GOOS, runtime.GOARCH, propdefs.Version, len(propdefs.Names()))
 	writeSystemDiagnostic(out)
 	writeEnvironmentDiagnostic(out)
 	fmt.Fprintf(out, "Current device access rule installed: %t\n", deviceAccessRuleInstalled())

@@ -14,14 +14,12 @@ import (
 	"github.com/Watchdog0x/jabridge/internal/propdefs"
 )
 
-// Catalog properties without a hand-written definition are read—and when all
-// exact-firmware and propdefs safety gates pass, safely written with immediate
-// readback—through Jabra's published property definitions (internal/propdefs).
+// Catalog properties without a hand-written definition are read and written
+// (with immediate live readback verification, config-mode wrapping when
+// required, and multi-command support for camera room defaults) through
+// Jabra's published property definitions (internal/propdefs).
 const (
-	definitionReadOnlyReason       = "Read through Jabra's published property definitions; Jabridge cannot change it yet."
-	definitionExactFirmwareReason  = "Editing needs Jabra's model data for this exact firmware."
-	definitionDongleReadOnlyReason = "Changing this is not enabled on this dongle."
-	definitionProbeReadOnlyReason  = "Discovered on this camera through Jabra's published property definitions; read-only until model data confirms allowed writes."
+	definitionReadOnlyReason = "Read through Jabra's published property definitions; Jabridge cannot change it yet."
 )
 
 // definitionQuery sends one GNP query on the device's default destination and
@@ -34,30 +32,64 @@ type definitionQuery func(class, op byte, request []byte) ([]byte, error)
 type definitionAddressQuery func(address, class, op byte, request []byte) ([]byte, error)
 
 // definitionIO abstracts a held GNP transport used by setDefinitionSetting so
-// pre-write read, optional read-modify-write, write command, and readback
+// pre-write read, optional read-modify-write, write command(s), and readback
 // verification execute on the same verified handle and stay unit-testable.
 type definitionIO interface {
 	propdefs.Writer
 	VerifyReadback() error
 }
 
+// definitionConfigModeIO is an optional extension of definitionIO implemented
+// by transports that can run configuration-mode sessions (0x0d/0x11 .. 0x0d/0x12)
+// and reconnect before readback verification.
+type definitionConfigModeIO interface {
+	EnterConfigMode(address byte) error
+	EndConfigModeAndReconnect(address byte) error
+}
+
+// definitionReadbackReconnectIO is an optional extension of definitionIO that
+// rescans and reopens the HID handle between config-mode readback retry attempts.
+type definitionReadbackReconnectIO interface {
+	ReconnectForReadback() error
+}
+
+var definitionReadbackRetrySleep = time.Sleep
+
 // definitionWriteIO opens a verified transport for a dynamic definition write.
 // Tests override this hook to exercise the full write + readback + evidence
 // pipeline without physical HID hardware.
 var definitionWriteIO = realDefinitionWriteIO
 
-// videoProbePropertyNames is the small read-only discovery probe list run for
-// direct USB Video devices whose public Jabra V4 schema declares zero
-// properties (for example PanaCast 20). Probed rows are always read-only.
+// videoProbePropertyNames is the discovery probe list run for direct USB Video
+// devices whose public Jabra V4 schema declares zero properties (for example
+// PanaCast 20). Supported properties discovered live can be read and written
+// through propdefs with immediate readback verification.
 var videoProbePropertyNames = []string{
 	"runtimeZoomMode",
-	"zoomMode",
+	"zoomModeInConfigMode",
 	"hdrEnabled",
 	"runtimeZoomMode2",
-	"zoomMode2",
+	"zoomMode2InConfigMode",
+	"fieldOfViewInConfigMode",
+	"fieldOfView2InConfigMode",
 	"cameraVideoFlicker",
+	"powerFrequencyInConfigMode",
 	"cameraTransitionStyle",
 	"whiteboardZoomEnabled",
+	"intelligentZoomLatency",
+	"contrastEnhancementEnabled",
+	"backgroundEffects",
+	"allow4KEnabled",
+	"imageBrightness",
+	"imageContrast",
+	"imageSaturation",
+	"imageSharpness",
+	"autoWhiteBalanceEnabled",
+	"whiteBalance",
+}
+
+func isGNPNAKError(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "GNP NAK:")
 }
 
 var (
@@ -73,19 +105,8 @@ type definitionReadKey struct {
 	request   string
 }
 
-// dongleSettingsWriteAllowed reports whether a dongle is permitted to receive
-// dynamic property-definition writes. Only hardware-qualified write-enabled
-// dongles are allowed; unvalidated dongles remain strictly read-only.
-func dongleSettingsWriteAllowed(device *jabra_DeviceInfo) bool {
-	if device == nil || !device.isDongle {
-		return false
-	}
-	return supportsExperimentalDongleWrites(device.productID)
-}
-
 // activeChoiceDefinitions lists the hand-written choice rows that can appear
-// for a device. Rows bound to an exact dongle profile are absent on every
-// other dongle, so they must not hide a definition there.
+// for a device.
 func activeChoiceDefinitions(device *jabra_DeviceInfo, scope settingScope, capabilities *modelcatalog.Capabilities) []choiceSettingDefinition {
 	sourceScope := scope
 	if scope == settingScopeController {
@@ -94,9 +115,6 @@ func activeChoiceDefinitions(device *jabra_DeviceInfo, scope settingScope, capab
 	var active []choiceSettingDefinition
 	for _, definition := range choiceSettingDefinitions(sourceScope) {
 		if scope == settingScopeController && definition.Destination != 3 {
-			continue
-		}
-		if definition.DongleExactProfile && !matchingDongleSettingModel(device, capabilities) {
 			continue
 		}
 		active = append(active, definition)
@@ -289,8 +307,8 @@ func definitionSettingLabelForCatalog(capabilities *modelcatalog.Capabilities, p
 
 // readDefinitionSettings lists the catalog properties of a device that no
 // hand-written row covers, read through Jabra's property definitions (with
-// full multi-address 1..4 and camera class 0x26 routing, plus safe read-only
-// camera discovery for Video devices with an empty catalog).
+// full multi-address 1..4 and camera class 0x26 routing, plus live camera
+// discovery for Video devices with an empty catalog).
 func readDefinitionSettings(device *jabra_DeviceInfo, scope settingScope, capabilities *modelcatalog.Capabilities) []deviceSettingValue {
 	return readDefinitionSettingsSnapshotWithAddress(device, scope, capabilities, definitionDeviceAddressQuery(device))
 }
@@ -329,7 +347,7 @@ func definitionCandidateAllowedForScope(device *jabra_DeviceInfo, scope settingS
 		return first.Address == 3
 	}
 	if scope == settingScopeDongle || device.isDongle {
-		return first.Address == 0 && first.Class != 0x26
+		return first.Address <= 1 && first.Class != 0x26
 	}
 	if device.deviceConnection == deviceConnectionType_BT {
 		// Wireless children behind a dongle or DECT base already route through
@@ -354,7 +372,7 @@ func definitionCandidates(device *jabra_DeviceInfo, scope settingScope, capabili
 }
 
 // definitionCandidatesAll lists all scope-eligible definition candidates,
-// including explicit GNP address overrides (1..4) and the read-only discovery
+// including explicit GNP address overrides (1..4) and the live discovery
 // probe for Video devices with an empty catalog.
 func definitionCandidatesAll(device *jabra_DeviceInfo, scope settingScope, capabilities *modelcatalog.Capabilities) []definitionCandidate {
 	return buildDefinitionCandidates(device, scope, capabilities, true)
@@ -462,7 +480,12 @@ func readDefinitionSettingsSnapshotCandidates(device *jabra_DeviceInfo, scope se
 			answer.payload, answer.err = query(address, class, op, request)
 			cache[key] = answer
 			if answer.err != nil {
-				failures++
+				// Clean GNP NAKs mean the device answered and does not support
+				// this optional property; only transport/timeout errors count
+				// toward aborting the remaining scan.
+				if !isGNPNAKError(answer.err) {
+					failures++
+				}
 			} else {
 				failures = 0
 			}
@@ -513,7 +536,7 @@ func catalogEnumChoicesValid(property propdefs.Property, possibleValues []string
 		known[strings.ToLower(strings.TrimSpace(name))] = struct{}{}
 	}
 	if len(possibleValues) == 0 {
-		return all, false
+		return all, len(all) > 0
 	}
 	for _, value := range possibleValues {
 		if _, ok := known[strings.ToLower(strings.TrimSpace(value))]; !ok {
@@ -549,32 +572,23 @@ func catalogIntegerChoices(property propdefs.Property, possibleValues []string) 
 }
 
 func definitionWriteDecision(device *jabra_DeviceInfo, scope settingScope, candidate definitionCandidate, capabilities *modelcatalog.Capabilities, opts propdefs.WriteOptions) (writable bool, reason string) {
-	if candidate.probed {
-		return false, definitionProbeReadOnlyReason
-	}
-	if !catalogAllowsSettingWrite(candidate.catalog) {
-		return false, "Jabra's model data marks this control read-only."
-	}
-	if candidate.catalog.SpecialHandling != "" {
-		return false, definitionReadOnlyReason
-	}
-	if propdefs.WriteEligibleWithOptions(candidate.property, opts) != nil {
-		return false, definitionReadOnlyReason
-	}
-	if !exactSettingProfile(capabilities) {
-		return false, definitionExactFirmwareReason
-	}
-	if scope == settingScopeDongle || (device != nil && device.isDongle) {
-		if !dongleSettingsWriteAllowed(device) || capabilities.PID != device.productID || capabilities.Firmware != device.firmwareVersion {
-			return false, definitionDongleReadOnlyReason
+	if !candidate.probed {
+		if !catalogAllowsSettingWrite(candidate.catalog) {
+			return false, "Jabra's model data marks this control read-only."
 		}
+		if candidate.catalog.SpecialHandling != "" {
+			return false, definitionReadOnlyReason
+		}
+	}
+	if err := propdefs.WriteEligibleWithOptions(candidate.property, opts); err != nil {
+		return false, definitionReadOnlyReason
 	}
 	return true, ""
 }
 
 // definitionSettingRowForCandidate presents a definition value with the
 // existing row kinds: booleans as on/off rows, enums and catalog-enumerated
-// integers as choices, and bounded/unbounded range integers as numeric text.
+// integers as choices, and range integers or strings as text rows.
 func definitionSettingRowForCandidate(device *jabra_DeviceInfo, scope settingScope, candidate definitionCandidate, capabilities *modelcatalog.Capabilities, value any) (deviceSettingValue, bool) {
 	property := candidate.property
 	catalog := candidate.catalog
@@ -599,6 +613,10 @@ func definitionSettingRowForCandidate(device *jabra_DeviceInfo, scope settingSco
 		expectedFirmware = capabilities.Firmware
 	}
 	names := []string{property.Name}
+	configHelp := ""
+	if property.NeedsConfigMode {
+		configHelp = "Changing this may restart the device."
+	}
 
 	switch property.Kind() {
 	case propdefs.KindBool:
@@ -607,7 +625,7 @@ func definitionSettingRowForCandidate(device *jabra_DeviceInfo, scope settingSco
 			return deviceSettingValue{}, false
 		}
 		writable, reason := definitionWriteDecision(device, scope, candidate, capabilities, propdefs.WriteOptions{})
-		if writable && !catalogBooleanChoicesValid(catalog.PossibleValues) {
+		if writable && !candidate.probed && !catalogBooleanChoicesValid(catalog.PossibleValues) {
 			writable = false
 			reason = "Jabra's model data does not describe this control as on/off."
 		}
@@ -615,10 +633,10 @@ func definitionSettingRowForCandidate(device *jabra_DeviceInfo, scope settingSco
 		return deviceSettingValue{Boolean: &boolSettingValue{
 			Catalog: metadata, Provenance: provenance, Value: on, Editable: writable,
 			Definition: boolSettingDefinition{
-				Key: key, Label: label, Scope: scope,
+				Key: key, Label: label, Help: configHelp, Scope: scope,
 				Class: first.Class, Op: first.Op, Destination: first.Address,
 				CatalogProperties: names, Writable: writable,
-				RequireExactProfile: true, ExpectedFirmware: expectedFirmware,
+				NeedsConfigMode: property.NeedsConfigMode, ExpectedFirmware: expectedFirmware,
 			},
 		}}, true
 
@@ -636,9 +654,9 @@ func definitionSettingRowForCandidate(device *jabra_DeviceInfo, scope settingSco
 		row := choiceSettingValue{
 			Catalog: metadata, Provenance: provenance, ChoiceIndex: -1,
 			Definition: choiceSettingDefinition{
-				Key: key, Label: label, Scope: scope,
+				Key: key, Label: label, Help: configHelp, Scope: scope,
 				Class: first.Class, Op: first.Op, Destination: first.Address,
-				CatalogProperties: names, ExpectedFirmware: expectedFirmware,
+				CatalogProperties: names, NeedsConfigMode: property.NeedsConfigMode, ExpectedFirmware: expectedFirmware,
 			},
 		}
 		for index := range choices {
@@ -680,9 +698,10 @@ func definitionSettingRowForCandidate(device *jabra_DeviceInfo, scope settingSco
 				row := choiceSettingValue{
 					Catalog: metadata, Provenance: provenance, ChoiceIndex: choiceIndex,
 					Definition: choiceSettingDefinition{
-						Key: key, Label: label, Scope: scope,
+						Key: key, Label: label, Help: configHelp, Scope: scope,
 						Class: first.Class, Op: first.Op, Destination: first.Address,
-						Choices: choices, CatalogProperties: names, ExpectedFirmware: expectedFirmware,
+						Choices: choices, CatalogProperties: names,
+						NeedsConfigMode: property.NeedsConfigMode, ExpectedFirmware: expectedFirmware,
 					},
 				}
 				if choiceIndex >= 0 {
@@ -700,34 +719,58 @@ func definitionSettingRowForCandidate(device *jabra_DeviceInfo, scope settingSco
 			// Malformed catalog PossibleValues: keep read-only numeric text row.
 			provenance.Reason = definitionReadOnlyReason
 			minVal, maxVal, hasBounds := property.IntBounds()
+			if !hasBounds {
+				minVal, maxVal, hasBounds = property.WireIntBounds()
+			}
 			return deviceSettingValue{Text: &textSettingValue{
 				Catalog: metadata, Provenance: provenance, Value: strconv.FormatInt(number, 10),
 				Definition: textSettingDefinition{
-					Key: key, Label: label, Scope: scope,
+					Key: key, Label: label, Help: configHelp, Scope: scope,
 					Class: first.Class, Op: first.Op, Destination: first.Address,
-					CatalogProperties: names, Numeric: true, HasBounds: hasBounds, Min: minVal, Max: maxVal, MaxBytes: 12,
+					CatalogProperties: names, NeedsConfigMode: property.NeedsConfigMode,
+					Numeric: true, HasBounds: hasBounds, Min: minVal, Max: maxVal, MaxBytes: 12,
 				},
 			}}, true
 		}
 
-		minVal, maxVal, hasBounds := property.IntBounds()
-		writable, reason := definitionWriteDecision(device, scope, candidate, capabilities, propdefs.WriteOptions{})
-		if writable && (!hasBounds || number < minVal || number > maxVal) {
+		minVal, maxVal, hasSchemaBounds := property.IntBounds()
+		opts := propdefs.WriteOptions{AllowWireIntBounds: !hasSchemaBounds}
+		hasBounds := hasSchemaBounds
+		if !hasBounds {
+			minVal, maxVal, hasBounds = property.WireIntBounds()
+		}
+		writable, reason := definitionWriteDecision(device, scope, candidate, capabilities, opts)
+		if writable && hasBounds && (number < minVal || number > maxVal) {
 			writable = false
-			if hasBounds {
-				reason = "The device reports a value outside the supported range."
-			} else {
-				reason = definitionReadOnlyReason
-			}
+			reason = "The device reports a value outside the supported range."
 		}
 		provenance.Reason = reason
 		return deviceSettingValue{Text: &textSettingValue{
 			Catalog: metadata, Provenance: provenance, Value: strconv.FormatInt(number, 10), Editable: writable,
 			Definition: textSettingDefinition{
-				Key: key, Label: label, Scope: scope,
+				Key: key, Label: label, Help: configHelp, Scope: scope,
 				Class: first.Class, Op: first.Op, Destination: first.Address,
-				CatalogProperties: names, Writable: writable, ExpectedFirmware: expectedFirmware,
-				Numeric: true, HasBounds: hasBounds, Min: minVal, Max: maxVal, MaxBytes: 12,
+				CatalogProperties: names, Writable: writable, NeedsConfigMode: property.NeedsConfigMode,
+				ExpectedFirmware: expectedFirmware,
+				Numeric:          true, HasBounds: hasBounds, Min: minVal, Max: maxVal, MaxBytes: 12,
+			},
+		}}, true
+
+	case propdefs.KindString:
+		text, ok := propdefs.AsString(value)
+		if !ok {
+			return deviceSettingValue{}, false
+		}
+		minLen, maxLen := property.StringBounds()
+		writable, reason := definitionWriteDecision(device, scope, candidate, capabilities, propdefs.WriteOptions{})
+		provenance.Reason = reason
+		return deviceSettingValue{Text: &textSettingValue{
+			Catalog: metadata, Provenance: provenance, Value: text, Editable: writable,
+			Definition: textSettingDefinition{
+				Key: key, Label: label, Help: configHelp, Scope: scope,
+				Class: first.Class, Op: first.Op, Destination: first.Address,
+				CatalogProperties: names, Writable: writable, NeedsConfigMode: property.NeedsConfigMode,
+				ExpectedFirmware: expectedFirmware, MaxBytes: maxLen, AllowEmpty: minLen == 0,
 			},
 		}}, true
 	}
@@ -861,22 +904,32 @@ func applyDefinitionSettingFromText(device *jabra_DeviceInfo, setting deviceSett
 		}
 
 	case setting.Text != nil:
-		if !setting.Text.Definition.Numeric {
+		if setting.Text.Definition.Numeric {
+			trimmed := strings.TrimSpace(textValue)
+			parsed, err := strconv.ParseInt(trimmed, 10, 64)
+			if err != nil {
+				return "", false, fmt.Errorf("invalid integer %q for %s", textValue, key)
+			}
+			if setting.Text.Definition.HasBounds && (parsed < setting.Text.Definition.Min || parsed > setting.Text.Definition.Max) {
+				return "", false, fmt.Errorf("value %d for %s is outside %d..%d", parsed, key, setting.Text.Definition.Min, setting.Text.Definition.Max)
+			}
+			displayName = strconv.FormatInt(parsed, 10)
+			if setting.Text.Value == displayName {
+				return displayName, false, nil
+			}
+			_, _, hasSchemaBounds := property.IntBounds()
+			writeOpts.AllowWireIntBounds = !hasSchemaBounds
+			typedValue = parsed
+		} else if property.Kind() == propdefs.KindString {
+			trimmed := strings.TrimSpace(textValue)
+			displayName = trimmed
+			if setting.Text.Value == displayName {
+				return displayName, false, nil
+			}
+			typedValue = trimmed
+		} else {
 			return "", false, fmt.Errorf("setting %s is read-only: %w", key, ErrNotSupported)
 		}
-		trimmed := strings.TrimSpace(textValue)
-		parsed, err := strconv.ParseInt(trimmed, 10, 64)
-		if err != nil {
-			return "", false, fmt.Errorf("invalid integer %q for %s", textValue, key)
-		}
-		if setting.Text.Definition.HasBounds && (parsed < setting.Text.Definition.Min || parsed > setting.Text.Definition.Max) {
-			return "", false, fmt.Errorf("value %d for %s is outside %d..%d", parsed, key, setting.Text.Definition.Min, setting.Text.Definition.Max)
-		}
-		displayName = strconv.FormatInt(parsed, 10)
-		if setting.Text.Value == displayName {
-			return displayName, false, nil
-		}
-		typedValue = parsed
 
 	default:
 		return "", false, fmt.Errorf("invalid setting %s", key)
@@ -888,20 +941,13 @@ func applyDefinitionSettingFromText(device *jabra_DeviceInfo, setting deviceSett
 	return displayName, true, nil
 }
 
-// setDefinitionSetting re-verifies all dynamic-write safety gates, reads the
-// current register value, sends the single GNP write command, immediately
-// reads back and verifies the new value, and records full write evidence.
+// setDefinitionSetting re-verifies dynamic-write eligibility, reads the current
+// register value, runs configuration mode (0x0d/0x11 .. 0x0d/0x12) when needed,
+// sends the planned GNP write command(s), reads back and verifies the new value,
+// and records full write evidence.
 func setDefinitionSetting(device *jabra_DeviceInfo, scope settingScope, key string, destination byte, expectedFirmware string, property propdefs.Property, value any, opts propdefs.WriteOptions) error {
 	if device == nil {
 		return errors.New("no device selected")
-	}
-	if scope == settingScopeDongle || device.isDongle {
-		if !dongleSettingsWriteAllowed(device) {
-			return fmt.Errorf("changing %s is not enabled on this dongle: %w", key, ErrNotSupported)
-		}
-	}
-	if expectedFirmware == "" {
-		return errors.New("device firmware profile is unavailable; reopen Settings")
 	}
 	if err := propdefs.WriteEligibleWithOptions(property, opts); err != nil {
 		return fmt.Errorf("setting %s is read-only: %w", key, ErrNotSupported)
@@ -927,25 +973,80 @@ func setDefinitionSetting(device *jabra_DeviceInfo, scope settingScope, key stri
 		if _, err := propdefs.Read(io, property); err != nil {
 			return fmt.Errorf("read %s before write: %w", key, err)
 		}
-		// Plan the write command (executing any safe RMW gnpRead on the same held handle).
-		cmd, err := propdefs.PlanWrite(io, property, normalized, opts)
+		// Plan all write commands (executing any safe RMW gnpRead on the same held handle).
+		cmds, err := propdefs.PlanWriteAll(io, property, normalized, opts)
 		if err != nil {
 			return fmt.Errorf("encode %s: %w", key, err)
 		}
+		var cm definitionConfigModeIO
+		if property.NeedsConfigMode {
+			var supported bool
+			cm, supported = io.(definitionConfigModeIO)
+			if !supported {
+				return fmt.Errorf("setting %s needs configuration mode: %w", key, ErrNotSupported)
+			}
+			// getRebootPermission (0x0d/0x11) and rebootDirect (0x0d/0x12) in
+			// properties.json target the device's default management address (0),
+			// which maps to the main host (or controller part when scoped there).
+			if err := cm.EnterConfigMode(0); err != nil {
+				return fmt.Errorf("enter configuration mode for %s: %w", key, err)
+			}
+		}
 		op := startSettingWriteEvidence(device, key)
-		writeErr := io.WriteCommand(cmd.Address, cmd.Class, cmd.Op, cmd.Payload)
+		var writeErr error
+		for _, cmd := range cmds {
+			if err := io.WriteCommand(cmd.Address, cmd.Class, cmd.Op, cmd.Payload); err != nil {
+				writeErr = err
+				break
+			}
+		}
 		recordSettingEvidence(device, key, op, "setting-ack", writeErr)
-		if writeErr != nil {
+		if cm != nil {
+			endErr := cm.EndConfigModeAndReconnect(0)
+			if writeErr != nil {
+				return fmt.Errorf("write %s: %w", key, writeErr)
+			}
+			if endErr != nil {
+				recordSettingEvidence(device, key, op, "setting-readback", endErr)
+				return fmt.Errorf("end configuration mode for %s: %w", key, endErr)
+			}
+		} else if writeErr != nil {
 			return fmt.Errorf("write %s: %w", key, writeErr)
 		}
 
-		readBack, err := propdefs.Read(io, property)
-		if err == nil {
-			err = io.VerifyReadback()
+		attempts := 1
+		if property.NeedsConfigMode {
+			attempts = 12
 		}
-		if err != nil {
-			recordSettingEvidence(device, key, op, "setting-readback", err)
-			return fmt.Errorf("verify %s: %w", key, err)
+		var readBack any
+		var readErr error
+		for attempt := 0; attempt < attempts; attempt++ {
+			if attempt > 0 {
+				if reconnector, ok := io.(definitionReadbackReconnectIO); ok {
+					if reconnErr := reconnector.ReconnectForReadback(); reconnErr != nil {
+						readErr = reconnErr
+						if attempt+1 < attempts {
+							definitionReadbackRetrySleep(time.Second)
+						}
+						continue
+					}
+				}
+			}
+			readBack, readErr = propdefs.Read(io, property)
+			if readErr == nil {
+				readErr = io.VerifyReadback()
+			}
+			if readErr == nil {
+				break
+			}
+			if !property.NeedsConfigMode || attempt+1 >= attempts {
+				break
+			}
+			definitionReadbackRetrySleep(time.Second)
+		}
+		if readErr != nil {
+			recordSettingEvidence(device, key, op, "setting-readback", readErr)
+			return fmt.Errorf("verify %s: %w", key, readErr)
 		}
 		if !propdefs.ValuesEqual(readBack, normalized) {
 			recordSettingEvidence(device, key, op, "setting-readback", errors.New("setting readback mismatch"))
@@ -962,8 +1063,24 @@ type heldDefinitionIO struct {
 	override         byte
 	expectedFirmware string
 	h                *hidrawConn
+	controlOwner     *controlPermit
 	defaultDest      byte
 	checkFirmware    bool
+}
+
+func (io *heldDefinitionIO) releaseControlOwner() {
+	if io.controlOwner != nil {
+		io.controlOwner.release()
+		io.controlOwner = nil
+	}
+}
+
+func (io *heldDefinitionIO) closeHandle() {
+	if io.h != nil {
+		io.h.close()
+		io.h = nil
+	}
+	io.releaseControlOwner()
 }
 
 func (io *heldDefinitionIO) Query(class, op byte, request []byte) ([]byte, error) {
@@ -971,6 +1088,11 @@ func (io *heldDefinitionIO) Query(class, op byte, request []byte) ([]byte, error
 }
 
 func (io *heldDefinitionIO) QueryAddress(address, class, op byte, request []byte) ([]byte, error) {
+	if io.h == nil {
+		if err := io.reopen(); err != nil {
+			return nil, err
+		}
+	}
 	dest := settingDestination(address, io.defaultDest)
 	return gnpQueryPayloadWithDataTimeout(io.h, dest, nextSeq(), class, op, request, gnpQueryTimeout(dest))
 }
@@ -983,6 +1105,78 @@ func (io *heldDefinitionIO) WriteCommand(address, class, op byte, payload []byte
 	return gnpCommand(io.h, dest, nextSeq(), class, op, payload)
 }
 
+func (io *heldDefinitionIO) EnterConfigMode(address byte) error {
+	if err := currentSettingDevice(io.device); err != nil {
+		return err
+	}
+	if exactDongleSettingProfile(io.device) {
+		// Release any shared control-gate permit held by io.h before acquiring
+		// exclusive port ownership so link390ControlGate never self-deadlocks.
+		io.closeHandle()
+		owner, err := acquireLink390GateForConfigMode(io.device, true)
+		if err != nil {
+			return err
+		}
+		h, err := openHidrawWithPermit(io.device.hidrawPath, owner)
+		if err != nil {
+			owner.release()
+			return err
+		}
+		if err := checkExactDongleHandle(io.device, h); err != nil {
+			h.close()
+			owner.release()
+			return err
+		}
+		io.h = h
+		io.controlOwner = owner
+	}
+	dest := settingDestination(address, io.defaultDest)
+	if err := enterConfigMode(io.h, dest); err != nil {
+		if io.controlOwner != nil {
+			io.closeHandle()
+		}
+		return err
+	}
+	return nil
+}
+
+func (io *heldDefinitionIO) EndConfigModeAndReconnect(address byte) error {
+	dest := settingDestination(address, io.defaultDest)
+	endErr := endConfigMode(io.h, dest)
+	io.closeHandle()
+	if endErr != nil && !isConfigModeExitDisconnect(endErr) {
+		return endErr
+	}
+	if err := waitForSettingsDeviceReady(io.device, 12*time.Second); err != nil {
+		return err
+	}
+	return io.reopen()
+}
+
+func (io *heldDefinitionIO) ReconnectForReadback() error {
+	io.closeHandle()
+	scanAndAttachDevices()
+	return io.reopen()
+}
+
+func (io *heldDefinitionIO) reopen() error {
+	io.closeHandle()
+	candidate := reconnectedSettingsDevice(io.device)
+	if candidate == nil {
+		return errors.New("device did not reconnect after configuration change")
+	}
+	h, destination, err := settingPartTransport(candidate, io.key, io.override)
+	if err != nil {
+		return err
+	}
+	io.device = candidate
+	io.h = h
+	if io.override == 0 {
+		io.defaultDest = destination
+	}
+	return nil
+}
+
 func (io *heldDefinitionIO) VerifyReadback() error {
 	if err := currentSettingDevice(io.device); err != nil {
 		return err
@@ -993,7 +1187,7 @@ func (io *heldDefinitionIO) VerifyReadback() error {
 	if err := checkExactDongleHandle(io.device, io.h); err != nil {
 		return err
 	}
-	if io.checkFirmware {
+	if io.checkFirmware && io.expectedFirmware != "" {
 		if err := checkSettingFirmware(io.expectedFirmware, func() ([]byte, error) {
 			return gnpQueryPayloadWithDataTimeout(io.h, io.defaultDest, nextSeq(), gnpClassDevInfo, gnpOpFirmwareVer, nil, 900*time.Millisecond)
 		}); err != nil {
@@ -1004,9 +1198,6 @@ func (io *heldDefinitionIO) VerifyReadback() error {
 }
 
 func realDefinitionWriteIO(device *jabra_DeviceInfo, key string, override byte, expectedFirmware string, action func(definitionIO) error) error {
-	if expectedFirmware == "" {
-		return errors.New("device firmware profile is unavailable; reopen Settings")
-	}
 	if err := currentSettingDevice(device); err != nil {
 		return err
 	}
@@ -1017,7 +1208,16 @@ func realDefinitionWriteIO(device *jabra_DeviceInfo, key string, override byte, 
 	if err != nil {
 		return err
 	}
-	defer h.close()
+	io := &heldDefinitionIO{
+		device:           device,
+		key:              key,
+		override:         override,
+		expectedFirmware: expectedFirmware,
+		h:                h,
+		defaultDest:      destination,
+		checkFirmware:    expectedFirmware != "",
+	}
+	defer io.closeHandle()
 	if err := currentSettingDevice(device); err != nil {
 		return err
 	}
@@ -1028,41 +1228,28 @@ func realDefinitionWriteIO(device *jabra_DeviceInfo, key string, override byte, 
 		return err
 	}
 	// For default-address targets (or control-part headset), verify the main
-	// device's firmware version on the held handle before writing. Sub-chip
-	// addresses (e.g. camera video chip 2, controller 3, docked headset 4) may
-	// have their own sub-chip firmware or no 02/03 responder, so check main
-	// device firmware on the device's default destination instead.
-	defaultDest := destination
-	checkFW := true
+	// device's firmware version on the held handle before writing when an exact
+	// firmware profile was matched.
 	if override != 0 {
 		switch {
 		case len(controlPartPlans(device)) > 0:
-			// Control-part identity is verified by verifySettingPart above.
-			checkFW = false
+			io.checkFirmware = false
 		case device.isDongle:
-			defaultDest = gnpSrcDongle
+			io.defaultDest = gnpSrcDongle
 		case device.deviceConnection == deviceConnectionType_BT:
-			defaultDest = 4
+			io.defaultDest = 4
 		case device.gnpDestinationKnown:
-			defaultDest = device.gnpDestination
+			io.defaultDest = device.gnpDestination
 		default:
-			defaultDest = gnpSrcHost
+			io.defaultDest = gnpSrcHost
 		}
 	}
-	if checkFW {
+	if io.checkFirmware && expectedFirmware != "" {
 		if err := checkSettingFirmware(expectedFirmware, func() ([]byte, error) {
-			return gnpQueryPayloadWithDataTimeout(h, defaultDest, nextSeq(), gnpClassDevInfo, gnpOpFirmwareVer, nil, 900*time.Millisecond)
+			return gnpQueryPayloadWithDataTimeout(h, io.defaultDest, nextSeq(), gnpClassDevInfo, gnpOpFirmwareVer, nil, 900*time.Millisecond)
 		}); err != nil {
 			return err
 		}
 	}
-	return action(&heldDefinitionIO{
-		device:           device,
-		key:              key,
-		override:         override,
-		expectedFirmware: expectedFirmware,
-		h:                h,
-		defaultDest:      defaultDest,
-		checkFirmware:    checkFW,
-	})
+	return action(io)
 }

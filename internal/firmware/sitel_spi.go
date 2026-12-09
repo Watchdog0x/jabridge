@@ -108,10 +108,10 @@ func (s *sitelSPI) exchange(ctx context.Context, opcode byte, address uint16, co
 		return nil, err
 	}
 	r := s.requester
-	r.sequence++
-	if r.sequence == 0 {
-		r.sequence++
+	if r == nil || r.link == nil {
+		return nil, errors.New("missing Sitel SPI connection")
 	}
+	r.sequence = r.link.nextFWUSequence()
 	packet := make([]byte, 10+2*len(words))
 	packet[0], packet[2], packet[3], packet[4], packet[5] = s.address, r.sequence, 0x40, 15, opcode
 	if words != nil {

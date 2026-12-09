@@ -203,14 +203,23 @@ func TestSettingEditPolicy(t *testing.T) {
 	for _, key := range []string{"bluetooth-radio", "softphone-integration"} {
 		restartDefinition, _ := findBoolSettingDefinition(settingScopeDongle, key)
 		if !canEditBoolSetting(&jabra_DeviceInfo{isDongle: true, productID: 0x24c7}, restartDefinition) {
-			t.Fatalf("validated Link 380 setting %q is not editable", key)
+			t.Fatalf("Link 380 setting %q is not editable", key)
 		}
-		if canEditBoolSetting(&jabra_DeviceInfo{isDongle: true, productID: 0x2e57}, restartDefinition) {
-			t.Fatalf("unverified Link 390 setting %q became editable", key)
+		if !canEditBoolSetting(&jabra_DeviceInfo{isDongle: true, productID: 0x2e57}, restartDefinition) {
+			t.Fatalf("Link 390 setting %q is not editable", key)
 		}
 	}
-	if canEditBoolSetting(&jabra_DeviceInfo{isDongle: true, productID: 0x0a17}, definition) {
-		t.Fatal("untested Link 370 setting became editable")
+	if !canEditBoolSetting(&jabra_DeviceInfo{isDongle: true, productID: 0x245e}, definition) || !definition.validatedForDongle(0x245e) {
+		t.Fatal("validated Link 370 0x245e auto-pairing setting is not marked validated")
+	}
+	if definition.validatedForDongle(0x245d) || definition.validatedForDongle(0x24ae) {
+		t.Fatal("untested Link 370 variant marked hardware validated")
+	}
+	if !canEditBoolSetting(&jabra_DeviceInfo{isDongle: true, productID: 0x0a17}, definition) {
+		t.Fatal("Link 370 setting is not editable")
+	}
+	if canEditBoolSetting(&jabra_DeviceInfo{productID: 0x24b7}, definition) {
+		t.Fatal("headset accepted a dongle-only setting")
 	}
 
 	headsetDefinition, _ := findBoolSettingDefinition(settingScopeHeadset, "sidetone")

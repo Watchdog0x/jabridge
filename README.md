@@ -39,20 +39,27 @@ Support depends on your model. Evolve2 40 still has an [unresolved firmware prob
 
 ## Experimental controls
 
-Equalizer, noise button cycle and power saving can be changed on matching
-firmware profiles. These controls have not been fully tested on hardware.
-See the [control test steps](docs/TEST_EVOLVE3_CONTROLS.md).
+Equalizer, noise button cycle and power saving can be changed when your device
+answers those controls and matches Jabra model data. These controls have not
+been fully tested on hardware. See the [control test steps](docs/TEST_EVOLVE3_CONTROLS.md).
 
-Link 380c `24c9` ([pairing guide](docs/TEST_LINK380C.md)) and Link 390 `2e56`
+Link 370 `245e` supports Find headset, fresh pairing, and remembered device
+connect and disconnect after hardware testing with Evolve2 65 Flex and Evolve
+75 (forgetting remembered devices and factory reset remain off). Link 380c
+`24c9` ([pairing guide](docs/TEST_LINK380C.md)) and Link 390 `2e56`
 ([Link 390 2e56 pairing guide](docs/TEST_LINK390_2E56.md)) support Find headset
 and fresh pairing without a test option after users reported successful pairing
-with Evolve2 85. Remembered device changes, dongle settings writes, and factory
-reset remain limited on both dongles.
+with Evolve2 85. Remembered device changes and factory reset remain limited on
+those dongles, while supported dongle settings can be edited with read before
+write and readback checks.
 
-Catalog settings matching an exact firmware profile can be edited through
-`jabridge settings` or the menu with read before write and readback checks.
+Supported catalog settings and discovered camera controls can be edited through
+`jabridge settings` or the menu with read before write and readback checks,
+including configuration mode settings that restart the device.
 Engage 75 and Engage 75 SE bases also support reading and syncing the base
-clock with `jabridge clock` and `jabridge clock sync`.
+clock with `jabridge clock` and `jabridge clock sync`. Automatic busylight
+control follows active voice and video calls through PipeWire out of the box
+and can be changed with `jabridge busylight` or the **Busylight** menu screen.
 
 ## Need help?
 
@@ -70,7 +77,7 @@ Package maintainers can [let their package manager handle updates and setup](doc
 
 ## Thank you
 
-Thanks to [am4c130d](https://github.com/am4c130d), [delacor](https://github.com/delacor), [Danfro](https://github.com/Danfro), [keydon](https://github.com/keydon), [zetneteork](https://github.com/zetneteork), [Atem18](https://github.com/Atem18) and everyone helping.
+Thanks to [am4c130d](https://github.com/am4c130d), [delacor](https://github.com/delacor), [Danfro](https://github.com/Danfro), [keydon](https://github.com/keydon), [zetneteork](https://github.com/zetneteork), [Atem18](https://github.com/Atem18), [tiagoslucas](https://github.com/tiagoslucas) and everyone helping.
 
 ## More help
 

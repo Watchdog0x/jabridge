@@ -725,7 +725,7 @@ func syntheticEngage75PreviewArchive() *sitelDECTArchive {
 func TestEngage75PreviewActualNormalizedLoader65536Write1001(t *testing.T) {
 	enableEngage75PreviewTest(t)
 	w := newEngage75PreviewWorld(syntheticEngage75PreviewArchive(), 0x35)
-	w.head.sectorSize, w.head.infoVersionZero = 65536, true
+	w.head.sectorSize = 65536
 	area := w.head.areas[0]
 	area.Size = 65536
 	w.head.areas[0] = area
@@ -740,8 +740,8 @@ func TestEngage75PreviewActualNormalizedLoader65536Write1001(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	info, err := decodeSitelInfo(raw)
-	if err != nil || info.SectorSize != 65536 || info.WriteSize != 1001 || info.Version != 0 {
+	info, err := decodeSitelInfoForEndpoint(raw, false)
+	if err != nil || info.SectorSize != 65536 || info.WriteSize != 1001 {
 		t.Fatal("actual decoded loader geometry lost", info, err)
 	}
 	peer := engage75PreviewPeer{next: rawPeer, address: 10, loaderInfo: &info}

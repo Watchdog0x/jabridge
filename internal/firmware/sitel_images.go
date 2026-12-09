@@ -25,6 +25,14 @@ type sitelPreparedImage struct {
 }
 
 func decodeSitelInfo(data []byte) (sitelDeviceInfo, error) {
+	return decodeSitelInfoForEndpoint(data, true)
+}
+
+// decodeSitelInfoForEndpoint decodes a Sitel op 0x00 GetInfo reply.
+// Official sitel_wrapper (FwuDeviceInfoCfm) overrides 4096-byte sectors to
+// 65536 only for the base endpoint (address 1) when FwuVersion == 0, never
+// for headset (10), display/MMI (3), USB (2), or wireless OTA (4) chips.
+func decodeSitelInfoForEndpoint(data []byte, isBase bool) (sitelDeviceInfo, error) {
 	if len(data) != 17 && len(data) != 19 && len(data) != 20 {
 		return sitelDeviceInfo{}, errors.New("invalid Sitel device-info reply")
 	}
@@ -39,7 +47,7 @@ func decodeSitelInfo(data []byte) (sitelDeviceInfo, error) {
 		info.VersionTriplet = fmt.Sprintf("%d.%d.%d", data[17], data[18], data[19])
 		zeroVersion = data[17] == 0 && data[18] == 0 && data[19] == 0
 	}
-	if zeroVersion && info.SectorSize == 4096 {
+	if isBase && zeroVersion && info.SectorSize == 4096 {
 		info.SectorSize = 65536
 	}
 	if info.ID == 0 || info.SectorSize == 0 || info.SectorSize > 1<<20 || info.SectorSize&(info.SectorSize-1) != 0 || info.WriteSize == 0 || info.WriteSize > 1014 || info.Mode > 3 {

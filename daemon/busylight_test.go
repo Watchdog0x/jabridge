@@ -147,3 +147,91 @@ func TestParseBusylightMode(t *testing.T) {
 		}
 	}
 }
+
+func TestBusylightAutoSyncsImmediatelyToCallState(t *testing.T) {
+	sender := &mockSender{}
+	ctrl := NewBusylightController(sender)
+
+	// Start in manual off, then a call begins while in manual off.
+	if err := ctrl.SetMode(BusylightOff); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.OnCallStateChange(pipewire.CallState{InCall: true, AppName: "Vesktop"})
+	if ctrl.IsOn() {
+		t.Fatal("light turned on while in manual off mode")
+	}
+	status := ctrl.Status()
+	if status.Mode != "off" || status.Active || status.On || !status.InCall || status.App != "Vesktop" {
+		t.Fatalf("unexpected status during manual off call: %+v", status)
+	}
+
+	// Switching back to auto must immediately turn the light ON.
+	if err := ctrl.SetMode(BusylightAuto); err != nil {
+		t.Fatal(err)
+	}
+	if !ctrl.IsOn() {
+		t.Fatal("light did not turn ON immediately when switching to auto during an active call")
+	}
+	status = ctrl.Status()
+	if status.Mode != "auto" || !status.Active || !status.On || !status.InCall || status.App != "Vesktop" {
+		t.Fatalf("unexpected status after auto sync on: %+v", status)
+	}
+
+	// Switch to manual on, end call while in manual on, then switch to auto -> must turn OFF immediately.
+	if err := ctrl.SetMode(BusylightOn); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.OnCallStateChange(pipewire.CallState{InCall: false})
+	if !ctrl.IsOn() {
+		t.Fatal("manual on turned off when call ended")
+	}
+	if err := ctrl.SetMode(BusylightAuto); err != nil {
+		t.Fatal(err)
+	}
+	if ctrl.IsOn() {
+		t.Fatal("light did not turn OFF immediately when switching from manual on to auto with no call")
+	}
+	status = ctrl.Status()
+	if status.Mode != "auto" || status.Active || status.On || status.InCall || status.App != "" {
+		t.Fatalf("unexpected status after auto sync off: %+v", status)
+	}
+}
+
+func TestBusylightAutoSyncRollsBackOnHardwareError(t *testing.T) {
+	ctrl := NewBusylightController(failingSender{})
+	// Record active call while controller is in off mode (set mode directly to avoid failingSender on off).
+	ctrl.mu.Lock()
+	ctrl.mode = BusylightOff
+	ctrl.mu.Unlock()
+	ctrl.OnCallStateChange(pipewire.CallState{InCall: true, AppName: "Zoom"})
+
+	if err := ctrl.SetMode(BusylightAuto); err == nil {
+		t.Fatal("expected hardware error when syncing auto mode to active call")
+	}
+	if ctrl.Mode() != BusylightOff || ctrl.IsOn() {
+		t.Fatalf("mode/state did not roll back: mode=%v on=%v", ctrl.Mode(), ctrl.IsOn())
+	}
+}
+
+func TestBusylightShutdownTurnsOffActiveLight(t *testing.T) {
+	sender := &mockSender{}
+	ctrl := NewBusylightController(sender)
+
+	// No-op when light is already off.
+	ctrl.Shutdown()
+	if len(sender.calls) != 0 {
+		t.Fatalf("shutdown sent command while light was off: %v", sender.calls)
+	}
+
+	// Turns off when light is on.
+	if err := ctrl.SetMode(BusylightOn); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.Shutdown()
+	if ctrl.IsOn() {
+		t.Fatal("light remained on after shutdown")
+	}
+	if len(sender.calls) != 2 || !sender.calls[0] || sender.calls[1] {
+		t.Fatalf("sender calls = %v, want [true false]", sender.calls)
+	}
+}

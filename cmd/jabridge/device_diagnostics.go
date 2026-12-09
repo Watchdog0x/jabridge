@@ -211,10 +211,13 @@ func diagnoseSettings(device *jabra_DeviceInfo, capabilities *modelcatalog.Capab
 		default:
 			value, err := read()
 			if err != nil {
-				failures[role]++
+				if !isGNPNAKError(err) {
+					failures[role]++
+				}
 				check.State = "FAIL"
 				check.Detail = protocolDiagnosticError(err)
 			} else {
+				failures[role] = 0
 				check.State = "PASS"
 				check.Detail = value + " (current device read; no write sent by this report)"
 			}
@@ -231,9 +234,6 @@ func diagnoseSettings(device *jabra_DeviceInfo, capabilities *modelcatalog.Capab
 	}
 	for _, definition := range choiceSettingDefinitions(scope) {
 		if definition.DongleExactProfile {
-			if !matchingDongleSettingModel(device, capabilities) {
-				continue
-			}
 			if _, supported := firstCatalogProperty(capabilities, definition.CatalogProperties); !supported {
 				continue
 			}
@@ -309,25 +309,36 @@ func diagnoseSettings(device *jabra_DeviceInfo, capabilities *modelcatalog.Capab
 		default:
 			value, err := propdefs.Read(addressedQuery, candidate.property)
 			if err != nil {
-				failures[role]++
+				if !isGNPNAKError(err) {
+					failures[role]++
+				}
 				check.State = "FAIL"
 				check.Detail = protocolDiagnosticError(err)
 			} else {
-				if candidate.probed {
-					failures[role] = 0
-				}
+				failures[role] = 0
 				row, ok := definitionSettingRowForCandidate(device, scope, candidate, capabilities, value)
 				if !ok {
-					failures[role]++
 					check.State = "FAIL"
 					check.Detail = protocolDiagnosticError(errors.New("value kind is not presented"))
 				} else {
 					check.State = "PASS"
-					suffix := "; read through published property definition"
-					if candidate.probed {
-						suffix = "; discovered read-only camera probe"
+					access := "read-only"
+					if row.editable() {
+						if row.needsConfigMode() {
+							access = "editable, config-mode"
+						} else {
+							access = "editable"
+						}
 					}
-					check.Detail = row.valueName() + suffix + " (current device read; no write sent by this report)"
+					suffix := fmt.Sprintf("; propdefs (%s)", access)
+					if candidate.probed {
+						suffix = fmt.Sprintf("; discovered camera probe (%s)", access)
+					}
+					displayValue := row.valueName()
+					if candidate.property.Kind() == propdefs.KindString || (row.Text != nil && !row.Text.Definition.Numeric) {
+						displayValue = "text read; value omitted for privacy"
+					}
+					check.Detail = displayValue + suffix + " (current device read; no write sent by this report)"
 				}
 			}
 		}
@@ -377,12 +388,35 @@ func catalogCoverageChecks(capabilities *modelcatalog.Capabilities, covered map[
 	var checks []ipc.DiagnosticCheck
 	for _, key := range keys {
 		state := "NOT COVERED"
+		detail := catalogPropertyDetail(capabilities.Properties[key])
 		if covered[key] {
 			state = "INFO"
+		} else if reason := catalogUncoveredReason(key); reason != "" {
+			detail += "; reason=" + reason
 		}
-		checks = append(checks, ipc.DiagnosticCheck{Feature: "catalog property " + key, State: state, Detail: catalogPropertyDetail(capabilities.Properties[key])})
+		checks = append(checks, ipc.DiagnosticCheck{Feature: "catalog property " + key, State: state, Detail: detail})
 	}
 	return checks
+}
+
+func catalogUncoveredReason(name string) string {
+	if propdefs.Sensitive(name) {
+		return "sensitive property omitted for privacy"
+	}
+	def, ok := propdefs.Lookup(name)
+	if !ok {
+		return "no published property definition"
+	}
+	if len(def.Read) == 0 {
+		return "no read operation"
+	}
+	if def.Kind() == propdefs.KindOther {
+		return "complex value kind not yet mapped"
+	}
+	if propdefs.Eligible(def) != nil {
+		return "read transport unsupported"
+	}
+	return "not active on this device scope"
 }
 
 func catalogPropertyDetail(property modelcatalog.Property) string {
@@ -412,6 +446,8 @@ func pairingAccessCheck(device *jabra_DeviceInfo) (ipc.DiagnosticCheck, bool) {
 	policy := pairingPolicyFor(device)
 	detail := "Pairing is not enabled for this USB ID. Policy check only; no device query sent."
 	switch {
+	case device.productID == 0x245e:
+		detail = "Pairing list, Find headset, fresh pairing and remembered-device connect/disconnect are enabled for USB ID 245e after a hardware report. Forgetting remembered devices stays off. Policy check only; no device query sent."
 	case device.productID == 0x2e56:
 		detail = "Pairing list, Find headset and fresh pairing are enabled for USB ID 2e56 after a reported successful pairing. Remembered-device changes stay off. Policy check only; no device query sent."
 	case device.productID == 0x24c9:

@@ -72,20 +72,39 @@ func HIDAccessFailureCode(err error) string {
 	return "failed"
 }
 
+func isSitelBootPID(pid uint16) bool {
+	if profile, ok := sitelProfileForPID(pid); ok && pid == profile.BootPID {
+		return true
+	}
+	if dect, ok := sitelDECTProfileForPID(pid); ok && pid == dect.BootPID {
+		return true
+	}
+	return false
+}
+
 // CheckSitelBootAccess performs the same Linux open/identity/descriptor checks
 // as the installer. It never starts the protocol or sends a device command.
 func CheckSitelBootAccess(pid uint16) error {
-	profile, ok := sitelProfileForPID(pid)
-	if !ok || pid != profile.BootPID {
+	return checkSitelBootAccessWith(pid, enumerateBoundUSB, func(device USBDevice) error {
+		raw, err := openSitelFirmwareHID(device)
+		if err != nil {
+			return err
+		}
+		return raw.file.Close()
+	})
+}
+
+func checkSitelBootAccessWith(pid uint16, enum func() ([]USBDevice, error), open func(USBDevice) error) error {
+	if !isSitelBootPID(pid) {
 		return errors.New("not a supported Sitel bootloader")
 	}
-	devices, err := enumerateBoundUSB()
+	devices, err := enum()
 	if err != nil {
 		return hidAccessFailure("hid-scan", err)
 	}
 	var selected []USBDevice
 	for _, device := range devices {
-		if device.ProductID == pid {
+		if device.ProductID == pid && device.VendorID == JabraVendorID && !device.ViaDongle {
 			selected = append(selected, device)
 		}
 	}
@@ -95,9 +114,5 @@ func CheckSitelBootAccess(pid uint16) error {
 	if len(selected) == 0 {
 		return hidAccessFailure("hid-no-match", errors.New("one matching USB attachment is required"))
 	}
-	raw, err := openSitelBoot(selected[0])
-	if err != nil {
-		return err
-	}
-	return raw.file.Close()
+	return open(selected[0])
 }

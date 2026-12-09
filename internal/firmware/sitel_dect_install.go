@@ -14,22 +14,108 @@ import (
 	"time"
 )
 
+const (
+	sitelIdentityFieldPID     uint8 = 1 << 0
+	sitelIdentityFieldSerial  uint8 = 1 << 1
+	sitelIdentityFieldVariant uint8 = 1 << 2
+	sitelIdentityFieldMask    uint8 = sitelIdentityFieldPID | sitelIdentityFieldSerial | sitelIdentityFieldVariant
+)
+
 type sitelDECTRecovery struct {
 	HeadsetIdentitySHA256 string `json:"headsetIdentitySha256"`
 	HeadsetImagePID       uint16 `json:"headsetImagePid"`
+	HeadsetDeferredFields uint8  `json:"headsetDeferredFields,omitempty"`
 	USBIdentitySHA256     string `json:"usbIdentitySha256,omitempty"`
+	USBDeferredFields     uint8  `json:"usbDeferredFields,omitempty"`
 	BaseRegion            byte   `json:"baseRegion,omitempty"`
 	HeadsetRegion         byte   `json:"headsetRegion,omitempty"`
 	MMIIdentitySHA256     string `json:"mmiIdentitySha256,omitempty"`
+	MMIDeferredFields     uint8  `json:"mmiDeferredFields,omitempty"`
 	RadioRevision         uint16 `json:"radioRevision,omitempty"`
 	SettingsVerified      bool   `json:"settingsVerified,omitempty"`
 	LanguageRegion        byte   `json:"languageRegion,omitempty"`
 }
 
+func sitelDeferredIdentityFields(id sitelIdentity) uint8 {
+	var deferred uint8
+	if id.PID == 0 {
+		deferred |= sitelIdentityFieldPID
+	}
+	if id.Serial == "" {
+		deferred |= sitelIdentityFieldSerial
+	}
+	if id.Variant == "" {
+		deferred |= sitelIdentityFieldVariant
+	}
+	return deferred
+}
+
+func sitelIdentityMatchesDeferred(savedHash string, deferred uint8, current sitelIdentity) bool {
+	masked := current
+	if deferred&sitelIdentityFieldPID != 0 {
+		masked.PID = 0
+	}
+	if deferred&sitelIdentityFieldSerial != 0 {
+		masked.Serial = ""
+	}
+	if deferred&sitelIdentityFieldVariant != 0 {
+		masked.Variant = ""
+	}
+	return sitelIdentityHash(masked) == savedHash
+}
+
 func validSitelDECTRecovery(state firmwareRecoveryState) error {
-	profile, ok := sitelDECTProfileForPID(state.RuntimePID)
+	if state.Protocol != 4 || state.SitelDECT == nil || state.USBPort == "" || state.ControllerIdentitySHA256 != "" {
+		return errors.New("invalid DECT recovery identity")
+	}
+	if state.SitelDECT.HeadsetDeferredFields&^sitelIdentityFieldMask != 0 ||
+		state.SitelDECT.USBDeferredFields&^sitelIdentityFieldMask != 0 ||
+		state.SitelDECT.MMIDeferredFields&^sitelIdentityFieldMask != 0 {
+		return errors.New("invalid DECT deferred identity mask")
+	}
 	pids, err := parseTargetPIDs(state.TargetUSBPIDs)
-	if !ok || state.Protocol != 4 || state.SitelDECT == nil || !profile.runtime(state.RuntimePID) || state.BootPID != profile.BootPID || state.SitelDECT.HeadsetImagePID != profile.HeadsetImagePID || err != nil || len(pids) != 1 || pids[0] != profile.BootPID || state.USBPort == "" || state.ControllerIdentitySHA256 != "" {
+	if err != nil || len(pids) != 1 {
+		return errors.New("invalid DECT recovery identity")
+	}
+	if state.USBSerialSHA256 != "" {
+		decoded, err := hex.DecodeString(state.USBSerialSHA256)
+		if err != nil || len(decoded) != 32 {
+			return errors.New("invalid DECT USB identity digest")
+		}
+	}
+	if state.RuntimePID == 0 {
+		// Direct bootloader recovery starts without runtime management reads;
+		// identity hashes and regions must all be absent until post-flash runtime.
+		profile, ok := sitelDECTProfileForPID(state.BootPID)
+		if !ok || state.BootPID != profile.BootPID || state.SitelDECT.HeadsetImagePID != profile.HeadsetImagePID || pids[0] != profile.BootPID {
+			return errors.New("invalid DECT recovery identity")
+		}
+		if state.TargetIdentitySHA256 != "" || state.SitelDECT.HeadsetIdentitySHA256 != "" ||
+			state.SitelDECT.USBIdentitySHA256 != "" || state.SitelDECT.MMIIdentitySHA256 != "" ||
+			state.SitelDECT.BaseRegion != 0 || state.SitelDECT.HeadsetRegion != 0 ||
+			state.SitelDECT.HeadsetDeferredFields != 0 || state.SitelDECT.USBDeferredFields != 0 || state.SitelDECT.MMIDeferredFields != 0 {
+			return errors.New("unexpected partial DECT recovery identity in direct bootloader mode")
+		}
+		if profile.MMIImagePID != 0 {
+			if state.SitelDECT.LanguageRegion != 7 {
+				return errors.New("missing Engage 75 display or language identity")
+			}
+			revision := state.SitelDECT.RadioRevision
+			if revision != 0 && byte(revision) != 0x28 && byte(revision) != 0x35 || state.SitelDECT.SettingsVerified && revision == 0 {
+				return errors.New("invalid Engage 75 radio recovery identity")
+			}
+		} else if state.SitelDECT.RadioRevision != 0 || state.SitelDECT.SettingsVerified || state.SitelDECT.LanguageRegion != 0 {
+			return errors.New("unexpected Engage 75 recovery fields")
+		}
+		switch state.Phase {
+		case "flashing", "booting-runtime":
+		default:
+			return errors.New("invalid DECT recovery phase")
+		}
+		return nil
+	}
+	profile, ok := sitelDECTProfileForPID(state.RuntimePID)
+	if !ok || !profile.runtime(state.RuntimePID) || state.BootPID != profile.BootPID || state.SitelDECT.HeadsetImagePID != profile.HeadsetImagePID || pids[0] != profile.BootPID {
 		return errors.New("invalid DECT recovery identity")
 	}
 	for _, value := range []string{state.TargetIdentitySHA256, state.SitelDECT.HeadsetIdentitySHA256} {
@@ -43,16 +129,10 @@ func validSitelDECTRecovery(state firmwareRecoveryState) error {
 		if err != nil || len(value) != sha256.Size {
 			return errors.New("DECT USB controller recovery identity is missing")
 		}
-	} else if state.SitelDECT.USBIdentitySHA256 != "" {
+	} else if state.SitelDECT.USBIdentitySHA256 != "" || state.SitelDECT.USBDeferredFields != 0 {
 		return errors.New("unexpected DECT USB controller recovery identity")
 	}
-	if state.USBSerialSHA256 != "" {
-		decoded, err := hex.DecodeString(state.USBSerialSHA256)
-		if err != nil || len(decoded) != 32 {
-			return errors.New("invalid DECT USB identity digest")
-		}
-	}
-	if profile.Legacy && (state.SitelDECT.BaseRegion != 0 || state.SitelDECT.HeadsetRegion != 0) || !profile.Legacy && (state.SitelDECT.BaseRegion == 0 || state.SitelDECT.HeadsetRegion == 0) {
+	if profile.Legacy && (state.SitelDECT.BaseRegion != 0 || state.SitelDECT.HeadsetRegion != 0) || !profile.Legacy && state.SitelDECT.BaseRegion == 0 {
 		return errors.New("invalid DECT recovery regions")
 	}
 	if profile.MMIImagePID != 0 {
@@ -64,7 +144,7 @@ func validSitelDECTRecovery(state firmwareRecoveryState) error {
 		if revision != 0 && byte(revision) != 0x28 && byte(revision) != 0x35 || state.SitelDECT.SettingsVerified && revision == 0 {
 			return errors.New("invalid Engage 75 radio recovery identity")
 		}
-	} else if state.SitelDECT.MMIIdentitySHA256 != "" || state.SitelDECT.RadioRevision != 0 || state.SitelDECT.SettingsVerified || state.SitelDECT.LanguageRegion != 0 {
+	} else if state.SitelDECT.MMIIdentitySHA256 != "" || state.SitelDECT.MMIDeferredFields != 0 || state.SitelDECT.RadioRevision != 0 || state.SitelDECT.SettingsVerified || state.SitelDECT.LanguageRegion != 0 {
 		return errors.New("unexpected Engage 75 recovery fields")
 	}
 	switch state.Phase {
@@ -76,41 +156,107 @@ func validSitelDECTRecovery(state firmwareRecoveryState) error {
 }
 
 func bindSitelDECTRecovery(state *firmwareRecoveryState, identity sitelDECTIdentity, device USBDevice, archive *sitelDECTArchive) error {
-	if state == nil || identity.Base.BootPID != archive.Profile.BootPID || identity.Headset.BootPID != archive.Profile.HeadsetImagePID || !archive.Profile.runtime(identity.Base.PID) || identity.Headset.Address != 10 {
+	if state == nil || identity.Base.BootPID != archive.Profile.BootPID ||
+		(identity.Headset.BootPID != 0 && identity.Headset.BootPID != archive.Profile.HeadsetImagePID) ||
+		!archive.Profile.runtime(identity.Base.PID) || identity.Headset.Address != 10 {
 		return errors.New("DECT component identity does not match the archive")
 	}
-	if archive.Engage75 != nil && (identity.MMI.Address != 3 || identity.MMI.BootPID != 0x1117 || identity.LanguageRegion != 7) {
+	if archive.Engage75 != nil && (identity.MMI.Address != 3 || (identity.MMI.BootPID != 0 && identity.MMI.BootPID != 0x1117) || identity.LanguageRegion != 7) {
 		return errors.New("engage 75 display or language changed")
 	}
 	baseHash, headHash := sitelIdentityHash(identity.Base), sitelIdentityHash(identity.Headset)
 	usbHash := ""
 	if archive.Profile.USBImagePID != 0 {
-		if identity.USB.Address != 2 || identity.USB.BootPID != archive.Profile.USBImagePID {
+		if identity.USB.Address != 2 || (identity.USB.BootPID != 0 && identity.USB.BootPID != archive.Profile.USBImagePID) {
 			return errors.New("DECT USB controller does not match its archive")
 		}
 		usbHash = sitelIdentityHash(identity.USB)
 	}
 	port := filepath.Base(device.SysPath)
-	if state.Protocol != 0 {
+	headImagePID := identity.Headset.BootPID
+	if headImagePID == 0 {
+		headImagePID = archive.Profile.HeadsetImagePID
+	}
+	if state.Protocol != 0 && state.RuntimePID != 0 {
 		if err := validSitelDECTRecovery(*state); err != nil {
 			return err
 		}
-		if state.USBPort != port || state.TargetIdentitySHA256 != baseHash || state.SitelDECT.HeadsetIdentitySHA256 != headHash || state.SitelDECT.USBIdentitySHA256 != usbHash || state.SitelDECT.BaseRegion != identity.BaseRegion || state.SitelDECT.HeadsetRegion != identity.HeadsetRegion {
+		headMatch := sitelIdentityMatchesDeferred(state.SitelDECT.HeadsetIdentitySHA256, state.SitelDECT.HeadsetDeferredFields, identity.Headset)
+		if headMatch && state.SitelDECT.HeadsetDeferredFields&sitelIdentityFieldPID != 0 && identity.Headset.PID != 0 {
+			headMatch = identity.Headset.PID == archive.Profile.HeadsetImagePID || SupportsWirelessFirmware(identity.Base.PID, identity.Headset.PID)
+		}
+		usbMatch := state.SitelDECT.USBIdentitySHA256 == ""
+		if archive.Profile.USBImagePID != 0 {
+			usbMatch = sitelIdentityMatchesDeferred(state.SitelDECT.USBIdentitySHA256, state.SitelDECT.USBDeferredFields, identity.USB)
+			if usbMatch && state.SitelDECT.USBDeferredFields&sitelIdentityFieldPID != 0 && identity.USB.PID != 0 {
+				usbMatch = identity.USB.PID == archive.Profile.USBImagePID || archive.Profile.runtime(identity.USB.PID)
+			}
+		}
+		headRegionMatch := state.SitelDECT.HeadsetRegion == identity.HeadsetRegion ||
+			(state.SitelDECT.HeadsetRegion == 0 && !archive.Profile.Legacy)
+		if state.USBPort != port || state.TargetIdentitySHA256 != baseHash || !headMatch || !usbMatch || state.SitelDECT.BaseRegion != identity.BaseRegion || !headRegionMatch {
 			return errors.New("DECT base, docked headset or region changed during recovery")
 		}
-		if archive.Engage75 != nil && (state.SitelDECT.MMIIdentitySHA256 != sitelIdentityHash(identity.MMI) || state.SitelDECT.LanguageRegion != identity.LanguageRegion) {
-			return errors.New("engage 75 display changed during recovery")
+		if archive.Engage75 != nil {
+			mmiMatch := sitelIdentityMatchesDeferred(state.SitelDECT.MMIIdentitySHA256, state.SitelDECT.MMIDeferredFields, identity.MMI)
+			if mmiMatch && state.SitelDECT.MMIDeferredFields&sitelIdentityFieldPID != 0 && identity.MMI.PID != 0 {
+				mmiMatch = identity.MMI.PID == archive.Profile.MMIImagePID
+			}
+			if !mmiMatch || state.SitelDECT.LanguageRegion != identity.LanguageRegion {
+				return errors.New("engage 75 display changed during recovery")
+			}
 		}
 		return nil
+	}
+	if state.Protocol != 0 {
+		// Direct bootloader recovery observing its first post-flash runtime identity.
+		// Preserve Phase, RadioRevision and SettingsVerified while verifying USB port.
+		if err := validSitelDECTRecovery(*state); err != nil {
+			return err
+		}
+		if state.BootPID != archive.Profile.BootPID || state.USBPort != port {
+			return errors.New("DECT base, docked headset or region changed during recovery")
+		}
+		state.RuntimePID = identity.Base.PID
+		state.TargetIdentitySHA256 = baseHash
+		if device.Serial != "" && state.USBSerialSHA256 == "" {
+			state.USBSerialSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(device.Serial)))
+		}
+		state.SitelDECT.HeadsetIdentitySHA256 = headHash
+		state.SitelDECT.HeadsetImagePID = headImagePID
+		state.SitelDECT.HeadsetDeferredFields = sitelDeferredIdentityFields(identity.Headset)
+		state.SitelDECT.USBIdentitySHA256 = usbHash
+		if archive.Profile.USBImagePID != 0 {
+			state.SitelDECT.USBDeferredFields = sitelDeferredIdentityFields(identity.USB)
+		}
+		state.SitelDECT.BaseRegion = identity.BaseRegion
+		state.SitelDECT.HeadsetRegion = identity.HeadsetRegion
+		if archive.Engage75 != nil {
+			state.SitelDECT.MMIIdentitySHA256 = sitelIdentityHash(identity.MMI)
+			state.SitelDECT.MMIDeferredFields = sitelDeferredIdentityFields(identity.MMI)
+			state.SitelDECT.LanguageRegion = identity.LanguageRegion
+		}
+		return validSitelDECTRecovery(*state)
 	}
 	state.Protocol, state.RuntimePID, state.BootPID = 4, identity.Base.PID, archive.Profile.BootPID
 	state.USBPort, state.TargetIdentitySHA256, state.Phase = port, baseHash, "entering-bootloader"
 	if device.Serial != "" {
 		state.USBSerialSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(device.Serial)))
 	}
-	state.SitelDECT = &sitelDECTRecovery{HeadsetIdentitySHA256: headHash, HeadsetImagePID: identity.Headset.BootPID, USBIdentitySHA256: usbHash, BaseRegion: identity.BaseRegion, HeadsetRegion: identity.HeadsetRegion}
+	state.SitelDECT = &sitelDECTRecovery{
+		HeadsetIdentitySHA256: headHash,
+		HeadsetImagePID:       headImagePID,
+		HeadsetDeferredFields: sitelDeferredIdentityFields(identity.Headset),
+		USBIdentitySHA256:     usbHash,
+		BaseRegion:            identity.BaseRegion,
+		HeadsetRegion:         identity.HeadsetRegion,
+	}
+	if archive.Profile.USBImagePID != 0 {
+		state.SitelDECT.USBDeferredFields = sitelDeferredIdentityFields(identity.USB)
+	}
 	if archive.Engage75 != nil {
 		state.SitelDECT.MMIIdentitySHA256 = sitelIdentityHash(identity.MMI)
+		state.SitelDECT.MMIDeferredFields = sitelDeferredIdentityFields(identity.MMI)
 		state.SitelDECT.LanguageRegion = identity.LanguageRegion
 	}
 	return validSitelDECTRecovery(*state)
@@ -148,7 +294,11 @@ func dectVersionsMatch(identity sitelDECTIdentity, archive *sitelDECTArchive) bo
 		return false
 	}
 	for _, image := range archive.Images {
-		if dectComponentVersion(identity, image.File) != image.File.Version {
+		observed := dectComponentVersion(identity, image.File)
+		if image.File.Target == "headset" && image.File.Content == "tunepack" && observed == "" {
+			continue
+		}
+		if observed != image.File.Version {
 			return false
 		}
 	}
@@ -241,7 +391,7 @@ func prepareSitelDECTTransferPolicy(ctx context.Context, backend sitelDECTBacken
 				}
 				return nil, fmt.Errorf("prepare DECT endpoint (address %d, %s, op 0x00): %w", address, stage, err)
 			}
-			info, err = decodeSitelInfo(data)
+			info, err = decodeSitelInfoForEndpoint(data, address == 1)
 			if err != nil {
 				cancel()
 				return nil, fmt.Errorf("prepare DECT endpoint (address %d, decode op 0x00): %w", address, err)
@@ -358,14 +508,26 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 		if device.ProductID != profile.BootPID {
 			return errors.New("DECT firmware does not match this USB device")
 		}
-		if err := validSitelDECTRecovery(*state); err != nil {
-			return err
-		}
-		if state.BootPID != profile.BootPID {
-			return errors.New("DECT recovery record belongs to another model")
-		}
-		if state.USBPort != filepath.Base(device.SysPath) {
-			return errors.New("DECT recovery needs its original USB port")
+		if state.Protocol != 0 || state.RuntimePID != 0 {
+			if err := validSitelDECTRecovery(*state); err != nil {
+				return err
+			}
+			if state.BootPID != profile.BootPID {
+				return errors.New("DECT recovery record belongs to another model")
+			}
+			if state.USBPort != filepath.Base(device.SysPath) {
+				return errors.New("DECT recovery needs its original USB port")
+			}
+		} else {
+			// Direct bootloader recovery (matching SitelHidUpdater::handleDfuAdd):
+			// every component's 32-bit DeviceId and .hex metadata are verified in
+			// bootloader mode before any erase is sent.
+			state.Protocol, state.BootPID = 4, profile.BootPID
+			state.USBPort = filepath.Base(device.SysPath)
+			state.SitelDECT = &sitelDECTRecovery{HeadsetImagePID: profile.HeadsetImagePID}
+			if archive.Engage75 != nil {
+				state.SitelDECT.LanguageRegion = 7
+			}
 		}
 	}
 	if err := checkpoint("flashing"); err != nil {
@@ -385,7 +547,7 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 	if err != nil {
 		return fmt.Errorf("read DECT base bootloader info (phase %s, address %d, op 0x00): %w", dectInstallPhase(state.Phase), carrier, err)
 	}
-	info, err := decodeSitelInfo(data)
+	info, err := decodeSitelInfoForEndpoint(data, carrier == 1)
 	if err != nil {
 		return fmt.Errorf("decode DECT base bootloader info (phase %s, address %d, op 0x00): %w", dectInstallPhase(state.Phase), carrier, err)
 	}
@@ -448,6 +610,9 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 	device, err = backend.wait(wait, device, state.RuntimePID)
 	cancel()
 	if err != nil {
+		if state.RuntimePID == 0 {
+			return fmt.Errorf("wait for DECT runtime USB (phase %s): %w", dectInstallPhase(state.Phase), err)
+		}
 		return fmt.Errorf("wait for DECT runtime USB 0x%04x (phase %s): %w", state.RuntimePID, dectInstallPhase(state.Phase), err)
 	}
 	identity, err := backend.runtime(ctx, device, archive)
@@ -514,7 +679,7 @@ func installSitelDECTChecked(snapshot *firmwareSnapshot, accepted bool, validate
 		if prepared.Recovery && state.USBPort != filepath.Base(device.SysPath) {
 			continue
 		}
-		if archive.Profile.runtime(device.ProductID) || prepared.Recovery && device.ProductID == archive.Profile.BootPID {
+		if archive.Profile.runtime(device.ProductID) || device.ProductID == archive.Profile.BootPID {
 			matches = append(matches, device)
 		}
 	}
@@ -525,6 +690,9 @@ func installSitelDECTChecked(snapshot *firmwareSnapshot, accepted bool, validate
 	lookup := device.ProductID
 	if lookup == archive.Profile.BootPID {
 		lookup = state.RuntimePID
+		if lookup == 0 && len(archive.Profile.RuntimePIDs) > 0 {
+			lookup = archive.Profile.RuntimePIDs[0]
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

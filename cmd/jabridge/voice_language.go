@@ -45,7 +45,7 @@ func voiceLanguageSettingFromPayload(pid uint16, payload []byte) (deviceSettingV
 		return deviceSettingValue{}, errors.New("voice language returned an invalid value")
 	}
 	help := "Voice language changes are not enabled for this model."
-	if pid == 0x2549 {
+	if firmware.VoiceLanguageSupported(pid) {
 		help = "Use Firmware > Voice language with the headset connected directly by USB."
 	}
 	definition := textSettingDefinition{Key: "voice-language", Label: "Voice prompt language", Class: gnpClassConfig, Op: 0x74, CatalogProperties: []string{"currentVoiceLanguage"}, Writable: false, Help: help}

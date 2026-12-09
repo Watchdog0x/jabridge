@@ -39,6 +39,7 @@ type SoundNode struct {
 	Volume         *int        `json:"volume,omitempty"`
 	Muted          *bool       `json:"muted,omitempty"`
 	Editable       bool        `json:"editable"`
+	Recoverable    bool        `json:"recoverable,omitempty"`
 	Note           string      `json:"note,omitempty"`
 	AboveLimit     bool        `json:"aboveLimit,omitempty"`
 }
@@ -192,6 +193,7 @@ func (c *SoundController) describe(snap *Snapshot, node Node) SoundNode {
 	}
 	value.AudioMode, value.Modes = describeAudioMode(snap, node)
 	value.Editable = value.Target.Token != "" && soundVendorVerified(node)
+	value.Recoverable = value.Editable && recoveryModel(node)
 	if !soundVendorVerified(node) {
 		value.Note = "Name match only; device identity is not verified"
 	}

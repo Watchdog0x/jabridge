@@ -785,6 +785,22 @@ func configureIPCButtonsMode(mode string) (buttons.Status, error) {
 	return state, nil
 }
 
+func loadIPCBusylightStatus() (ipc.BusylightStatus, error) {
+	var status ipc.BusylightStatus
+	if err := tuiIPCCall("device.busylight", nil, &status); err != nil {
+		return ipc.BusylightStatus{}, err
+	}
+	return status, nil
+}
+
+func setIPCBusylightMode(mode string) (ipc.BusylightStatus, error) {
+	var status ipc.BusylightStatus
+	if err := tuiIPCCall("device.busylight", map[string]string{"mode": mode}, &status); err != nil {
+		return ipc.BusylightStatus{}, err
+	}
+	return status, nil
+}
+
 func loadIPCDiagnostics(deviceID uint16) ([]ipc.DiagnosticCheck, error) {
 	var checks []ipc.DiagnosticCheck
 	if err := tuiIPCCall("diagnostics.device", map[string]uint16{"id": deviceID}, &checks); err != nil {

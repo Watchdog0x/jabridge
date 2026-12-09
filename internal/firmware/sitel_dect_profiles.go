@@ -21,7 +21,7 @@ type sitelDECTProfile struct {
 
 var sitelDECTProfiles = []sitelDECTProfile{
 	{Name: "Jabra Engage 45 SE", RuntimePIDs: []uint16{0x1126}, BootPID: 0x1125, HeadsetImagePID: 0x1116, Targets: []byte{1, 28, 21, 27}},
-	{Name: "Jabra Engage 65 / 65 SE", RuntimePIDs: []uint16{0x1118, 0x111a, 0x111b, 0x1121, 0x1122, 0x1123, 0x1124, 0x1146, 0x1147, 0x1148, 0x114e, 0x114f, 0x1150, 0x1151}, BootPID: 0x1119, HeadsetImagePID: 0x1116, Targets: []byte{1, 28, 21, 27}},
+	{Name: "Jabra Engage 65 / 65 SE", RuntimePIDs: []uint16{0x1118, 0x111a, 0x111b, 0x1121, 0x1122, 0x1123, 0x1124, 0x1146, 0x1147, 0x1148, 0x114e, 0x114f, 0x1150, 0x1151, 0xae60, 0xae62, 0xae63}, BootPID: 0x1119, HeadsetImagePID: 0x1116, Targets: []byte{1, 28, 21, 27}},
 	{Name: "Jabra Pro 9450", RuntimePIDs: []uint16{0x1021, 0x1022, 0x1023}, BootPID: 0x1020, HeadsetImagePID: 0x1010, Legacy: true, Targets: []byte{1, 3}},
 	{Name: "Jabra Pro 920 / 930", RuntimePIDs: []uint16{0x1016, 0x1017, 0x1018}, BootPID: 0x1015, HeadsetImagePID: 0x1011, USBImagePID: 0x1015, Legacy: true, Targets: []byte{1, 7, 6}},
 }

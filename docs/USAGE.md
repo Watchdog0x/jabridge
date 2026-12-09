@@ -1,9 +1,12 @@
 # Using Jabridge
 
-On Link 390 `2e56` or `2e57`, variant `04-10`, firmware `3.2.0`, Dongle settings
-can offer Preferred connection mode and Computer audio. These require matching
-device and model data and have software tests only. They are separate from
-Prioritize computer audio and do not enable extra pairing or reset actions.
+Dongle settings can offer Auto pairing, Wireless range, Softphone integration,
+Headset ringer, Preferred connection mode, Computer audio, Bluetooth radio, and
+other supported catalog controls across Link 370, Link 380, Link 390, and Link
+400 dongles. Link 390 `2e56` or `2e57`, variant `04-10`, firmware `3.2.0` uses
+the verified Link 390 configuration flow. Editing dongle settings is separate
+from Prioritize computer audio and does not enable extra pairing or reset
+actions.
 
 For downloads and setup, see the [quick start](../README.md#start).
 
@@ -30,12 +33,13 @@ For downloads and setup, see the [quick start](../README.md#start).
 Long lists scroll as you move. Numeric settings open a bounded integer editor
 where `↑`/`↓` step by `1` and `Shift+↑`/`Shift+↓` or `PgUp`/`PgDn` step by `5`,
 with inline range validation before saving. The Home menu also provides
+**Busylight** (choose `Auto`, `On`, or `Off` and view live call state),
 **Buttons** (view HID button sources and toggle `play-pause` music control),
 **Diagnostics** (view only device checks and exact versus fallback catalog
 profile status), and **Check for app update** when self updates are enabled.
 Choose Quit from the main menu to close the app.
 
-**Find headset** is available on Link 380 USB IDs `24c7`, `24c8` and `24c9` and Link 390 USB IDs `2e56` and `2e57`. Link 380c `24c9` ([pairing guide](TEST_LINK380C.md)) and Link 390 `2e56` ([Link 390 2e56 pairing guide](TEST_LINK390_2E56.md)) both enable fresh pairing by default without a test option while keeping remembered device changes, dongle settings writes and reset off. Other USB IDs do not show it. Where it is shown, choose it and put your headset in pairing mode. Q stops the search. `jabridge debug` reports whether pairing is enabled for your dongle.
+**Find headset** is available on Link 370 USB ID `245e`, Link 380 USB IDs `24c7`, `24c8` and `24c9`, and Link 390 USB IDs `2e56` and `2e57`. Link 370 `245e` also allows remembered device connect and disconnect while keeping forget and factory reset off. Link 380c `24c9` ([pairing guide](TEST_LINK380C.md)) and Link 390 `2e56` ([Link 390 2e56 pairing guide](TEST_LINK390_2E56.md)) both enable fresh pairing by default without a test option while keeping remembered device changes and factory reset off. Other USB IDs do not show it. Where it is shown, choose it and put your headset in pairing mode. Q stops the search. `jabridge debug` reports whether pairing is enabled for your dongle.
 
 ## App updates
 
@@ -126,12 +130,33 @@ See all commands:
 | --- | --- |
 | `./jabridge status` | Show connected devices |
 | `./jabridge battery` | Show battery level |
+| `./jabridge busylight` | Show or change busylight mode |
 | `./jabridge clock` | Read or sync a base station clock |
 | `./jabridge settings` | View or change settings |
 | `./jabridge sound` | Control volume and microphone |
 | `./jabridge firmware` | Check device firmware |
 | `./jabridge update` | Update Jabridge |
 | `./jabridge service status` | Check the background service |
+
+### Busylight and automatic call detection
+
+The background service starts in `auto` mode and watches PipeWire audio streams
+to toggle the headset busylight automatically during voice and video calls.
+It recognizes communication streams and common browsers, WebRTC voice engines,
+and desktop meeting apps when they capture from a Jabra microphone, or when
+they use a separate desk microphone while sending call audio to a Jabra
+headset output. Music and video playback alone never turn the light on.
+
+```sh
+jabridge busylight
+jabridge busylight auto
+jabridge busylight on
+jabridge busylight off
+```
+
+Add `--json` for structured output, or open **Busylight** from the terminal
+menu to switch between **Auto**, **On**, and **Off**. When the service stops,
+it turns off any busylight it left on.
 
 ### Base station clock
 
@@ -154,13 +179,15 @@ Automatic clock sync on connect stays off by default.
 
 Settings listed in Jabra's model catalog without a custom row in Jabridge are
 read through Jabra's published property definitions across headset, base,
-controller, and camera addresses (`1` to `4`). When your device matches an
-exact firmware version in the catalog and the setting passes safety checks, you
-can change it in the menu or with `jabridge settings set`. Every edit reads the
+controller, and camera addresses (`1` to `4`). When a setting passes safety
+checks and answers a live read, you can change it in the menu or with
+`jabridge settings set` on both exact and fallback firmware profiles, including
+configuration mode controls that restart the device. Every edit reads the
 device first, checks the acknowledgement, and reads the setting back to confirm
 the new value. Direct USB Jabra cameras with an empty public catalog (such as
-the PanaCast 20) run a view only discovery probe in settings and
-`jabridge debug` without sending any writes.
+the PanaCast 20) run a live discovery probe in settings so supported controls
+can be changed with readback verification, while `jabridge debug` stays view
+only and sends no writes.
 
 ## Problems
 
@@ -196,10 +223,12 @@ Check that file before sharing it. Then [open an issue](https://github.com/Watch
 
 ### Link 390 settings
 
-Wireless range, softphone integration, headset ringer, preferred connection mode
-and computer audio use Jabra's exact model data on Link 390 `2e56`/`2e57`,
-variant `04-10`, firmware `3.2.0`. These controls passed software tests; they
-still need physical testing. Other firmware keeps its existing support.
+Wireless range, softphone integration, headset ringer, preferred connection mode,
+computer audio, and Bluetooth radio are supported on Link 390 `2e56`/`2e57` and
+other Link dongles that answer those controls. Link 390 `2e56`/`2e57`, variant
+`04-10`, firmware `3.2.0` uses the verified Link 390 configuration flow; other
+Link dongles and firmware versions use live read before write and readback
+checks.
 
 ```bash
 jabridge settings set dongle.wireless-range low
@@ -207,10 +236,10 @@ jabridge settings set dongle.softphone-integration on
 jabridge settings set dongle.headset-ringer on
 ```
 
-Range choices are `normal`, `low` and `very-low`. Range and softphone changes
-may restart the dongle. Jabridge waits for verified reads before showing success.
-If the result is unknown, read the setting again before retrying. Bluetooth radio
-stays read-only on Link 390.
+Range choices are `normal`, `low` and `very-low`. Range, softphone, and
+Bluetooth radio changes may restart the dongle. Jabridge waits for verified
+reads before showing success. If the result is unknown, read the setting again
+before retrying.
 
 ### Reset Link 390
 

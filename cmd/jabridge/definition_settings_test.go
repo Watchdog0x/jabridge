@@ -77,32 +77,31 @@ func TestDefinitionRowsAreReadOnlyAndTyped(t *testing.T) {
 		if static[row.key()] {
 			t.Fatalf("%s collides with a hand-written key", row.key())
 		}
-		if row.editable() {
-			t.Fatalf("%s is editable", row.key())
-		}
 		support := row.support()
-		if support == nil || support.State != "read-only" || !strings.Contains(strings.Join(support.Sources, ","), "property-definition") || !strings.Contains(strings.Join(support.Sources, ","), "model-catalog") || !strings.Contains(strings.Join(support.Sources, ","), "device-read") {
+		if support == nil || !strings.Contains(strings.Join(support.Sources, ","), "property-definition") || !strings.Contains(strings.Join(support.Sources, ","), "model-catalog") || !strings.Contains(strings.Join(support.Sources, ","), "device-read") {
 			t.Fatalf("%s support = %+v", row.key(), support)
 		}
 		if strings.Contains(strings.Join(support.Sources, ","), "exact-firmware-profile") {
 			t.Fatalf("%s claims an exact profile", row.key())
 		}
-		wantReason := definitionReadOnlyReason
-		if row.key() == "earcup-mics-enabled" {
-			wantReason = definitionExactFirmwareReason
-		}
-		if support.Reason != wantReason || !strings.Contains(row.help(), wantReason) {
-			t.Fatalf("%s reason = %q help = %q, want %q", row.key(), support.Reason, row.help(), wantReason)
+		if row.key() == "current-language" || row.key() == "hid-device" {
+			if row.editable() || support.State != "read-only" || support.Reason != definitionReadOnlyReason || !strings.Contains(row.help(), definitionReadOnlyReason) {
+				t.Fatalf("%s should stay read-only: editable=%v support=%+v help=%q", row.key(), row.editable(), support, row.help())
+			}
+		} else {
+			if !row.editable() || support.State != "available" {
+				t.Fatalf("%s should be editable: editable=%v support=%+v", row.key(), row.editable(), support)
+			}
 		}
 	}
 	text, boolean, choice := rows[0], rows[1], rows[2]
 	if text.Text == nil || text.Text.Value != "1033" || text.label() != "Device language" || text.Text.Definition.Writable {
 		t.Fatalf("integer row = %+v", text.Text)
 	}
-	if boolean.Boolean == nil || !boolean.Boolean.Value || boolean.label() != "Earcup microphone" || boolean.Boolean.Definition.Writable || boolean.valueName() != "On" {
+	if boolean.Boolean == nil || !boolean.Boolean.Value || boolean.label() != "Earcup microphone" || !boolean.Boolean.Definition.Writable || boolean.valueName() != "On" {
 		t.Fatalf("boolean row = %+v", boolean.Boolean)
 	}
-	if choice.Choice == nil || choice.valueName() != "enable" || choice.Choice.Raw != 1 || choice.Choice.ChoiceIndex != 1 || choice.label() != "HID device" || choice.Choice.Definition.Writable {
+	if choice.Choice == nil || choice.valueName() != "enable" || choice.Choice.Raw != 1 || choice.Choice.ChoiceIndex != 1 || choice.label() != "HID device" || choice.Choice.Definition.Writable || !choice.Choice.Definition.NeedsConfigMode {
 		t.Fatalf("choice row = %+v", choice.Choice)
 	}
 	var names []string
@@ -113,20 +112,27 @@ func TestDefinitionRowsAreReadOnlyAndTyped(t *testing.T) {
 		t.Fatalf("choices = %s, want the catalog subset", got)
 	}
 	for _, test := range []struct {
-		row  deviceSettingValue
-		kind string
-	}{{text, "text"}, {boolean, "boolean"}, {choice, "choice"}} {
+		row        deviceSettingValue
+		kind       string
+		editable   bool
+		mayRestart bool
+	}{
+		{text, "text", false, false},
+		{boolean, "boolean", true, false},
+		{choice, "choice", false, true},
+	} {
 		info := ipcSettingInfo("headset", test.row)
-		if info.Kind != test.kind || info.Editable || info.Support == nil || info.Support.State != "read-only" || info.MayRestart {
+		wantState := "read-only"
+		if test.editable {
+			wantState = "available"
+		}
+		if info.Kind != test.kind || info.Editable != test.editable || info.Support == nil || info.Support.State != wantState || info.MayRestart != test.mayRestart {
 			t.Fatalf("ipc %s = %+v", test.kind, info)
 		}
 	}
 	dongle := &jabra_DeviceInfo{isDongle: true, productID: 0x2e51}
-	if !definitionCoveredProperties(dongle, settingScopeDongle, nil)["autoPairingEnabled"] || !definitionCoveredProperties(device, settingScopeHeadset, profile)["equalizerConfig"] {
+	if !definitionCoveredProperties(dongle, settingScopeDongle, nil)["autoPairingEnabled"] || !definitionCoveredProperties(dongle, settingScopeDongle, nil)["radioPower"] || !definitionCoveredProperties(device, settingScopeHeadset, profile)["equalizerConfig"] {
 		t.Fatal("hand-written coverage is incomplete")
-	}
-	if definitionCoveredProperties(dongle, settingScopeDongle, nil)["radioPower"] {
-		t.Fatal("an exact-profile-only row hides the definition on a dongle without that profile")
 	}
 }
 
@@ -159,13 +165,20 @@ func TestDefinitionSnapshotStopsAfterRepeatedFailuresOrBudget(t *testing.T) {
 		"earcupMicsEnabled": definitionTestProperties["earcupMicsEnabled"],
 		"hidDevice":         definitionTestProperties["hidDevice"],
 	})
+	// Transport timeouts stop after definitionSnapshotFailures consecutive errors.
 	calls := 0
-	if rows := readDefinitionSettingsSnapshot(device, settingScopeHeadset, profile, definitionQueryForTest(nil, &calls)); len(rows) != 0 || calls != definitionSnapshotFailures {
-		t.Fatalf("rows = %d after %d failing queries", len(rows), calls)
+	timeoutQuery := func(class, op byte, request []byte) ([]byte, error) {
+		calls++
+		return nil, errors.New("GNP query timed out")
 	}
+	if rows := readDefinitionSettingsSnapshot(device, settingScopeHeadset, profile, timeoutQuery); len(rows) != 0 || calls != definitionSnapshotFailures {
+		t.Fatalf("rows = %d after %d timeout queries", len(rows), calls)
+	}
+	// Clean GNP NAKs mean the device answered and skipped an unsupported property;
+	// scanning continues to later supported properties.
 	calls = 0
 	if rows := readDefinitionSettingsSnapshot(device, settingScopeHeadset, profile, definitionQueryForTest(definitionTestReplies, &calls)); len(rows) != 3 || calls != 5 {
-		t.Fatalf("rows = %d, calls = %d; failures must not stop the listing when reads succeed in between", len(rows), calls)
+		t.Fatalf("rows = %d, calls = %d; clean NAKs must not stop scanning remaining properties", len(rows), calls)
 	}
 	oldBudget := definitionSnapshotBudget
 	definitionSnapshotBudget = 0
@@ -182,14 +195,12 @@ func TestDefinitionRowsRejectWrites(t *testing.T) {
 	if len(rows) != 3 {
 		t.Fatalf("rows = %d", len(rows))
 	}
-	for _, test := range []struct{ key, value string }{{"current-language", "1031"}, {"earcup-mics-enabled", "Off"}, {"hid-device", "disable"}} {
-		row, ok := findDeviceSettingValue(rows, test.key)
-		if !ok {
-			t.Fatalf("%s missing", test.key)
-		}
-		if _, _, err := applyDeviceSettingFromText(device, row, test.value); err == nil || !strings.Contains(err.Error(), "read-only") {
-			t.Fatalf("%s write = %v, want a read-only refusal", test.key, err)
-		}
+	row, ok := findDeviceSettingValue(rows, "current-language")
+	if !ok {
+		t.Fatal("current-language missing")
+	}
+	if _, _, err := applyDeviceSettingFromText(device, row, "1031"); err == nil || !strings.Contains(err.Error(), "read-only") {
+		t.Fatalf("current-language write = %v, want a read-only refusal", err)
 	}
 	api := &editablePolicyAPI{values: rows, device: device}
 	client := policyIPCClient(t, api)
@@ -200,7 +211,7 @@ func TestDefinitionRowsRejectWrites(t *testing.T) {
 		t.Fatalf("list = %d rows, %v", len(listed), err)
 	}
 	var info ipc.SettingInfo
-	err := client.Call(ctx, "settings.set", map[string]string{"device": "headset", "key": "earcup-mics-enabled", "value": "Off"}, &info)
+	err := client.Call(ctx, "settings.set", map[string]string{"device": "headset", "key": "current-language", "value": "1031"}, &info)
 	if err == nil || !strings.Contains(err.Error(), "read-only") {
 		t.Fatalf("settings.set = %v, want a read-only refusal", err)
 	}
@@ -239,8 +250,8 @@ func TestDefinitionCollisionsWithHandWrittenRowsAreKnown(t *testing.T) {
 		capabilities *modelcatalog.Capabilities
 		expected     string
 	}{
-		{"headset", &jabra_DeviceInfo{productID: 0x24db}, settingScopeHeadset, nil, "ancModePcApp:13/87 intellitoneSoundLevel2:13/26 secondaryDeviceReversedStereoChannelsInConfigModeEnabled:13/82 sidetoneLevel:key spatialSoundForCallHeadTrackingEnabled:13/e4 spatialSoundForMediaHeadTrackingEnabled:13/e4 usbHeadsetRinger:13/13"},
-		{"dongle without exact profile", &jabra_DeviceInfo{isDongle: true, productID: 0x2e51}, settingScopeDongle, nil, ""},
+		{"headset", &jabra_DeviceInfo{productID: 0x24db}, settingScopeHeadset, nil, "ancModePcApp:13/87 controllerNameInConfigMode:13/5b intellitoneSoundLevel2:13/26 secondaryDeviceReversedStereoChannelsInConfigModeEnabled:13/82 sidetoneLevel:key spatialSoundForCallHeadTrackingEnabled:13/e4 spatialSoundForMediaHeadTrackingEnabled:13/e4 usbHeadsetRinger:13/13"},
+		{"dongle without exact profile", &jabra_DeviceInfo{isDongle: true, productID: 0x2e51}, settingScopeDongle, nil, "usbHeadsetRinger:13/13"},
 		{"dongle with exact profile", exactDongle, settingScopeDongle, exactProfile, "usbHeadsetRinger:13/13"},
 	} {
 		covered, keys, reads := definitionCoveredProperties(test.device, test.scope, test.capabilities), staticSettingKeys(test.scope), staticSettingReads(test.device, test.scope, test.capabilities)
@@ -516,8 +527,26 @@ func TestDefinitionExactFirmwareEnablesSafeWritesAndNonExactStaysReadOnly(t *tes
 		t.Fatalf("ringer-volume text = %+v", ringerText)
 	}
 
-	// Denied, config-mode, ReadOnly, SpecialHandling, and invalid-enum rows MUST remain read-only.
-	for _, key := range []string{"termination-switch", "current-language", "hid-device", "auto-mute-call-audio", "audio-announcements", "bluetooth-low-energy", "display-backlight-level"} {
+	// Config-mode and previously-gated safe properties are now editable too.
+	for _, key := range []string{"termination-switch", "bluetooth-low-energy"} {
+		row, ok := byKey[key]
+		if !ok {
+			t.Fatalf("missing row %q", key)
+		}
+		if !row.editable() {
+			t.Fatalf("%s unexpectedly read-only (reason=%q)", key, row.support().Reason)
+		}
+	}
+
+	// Denied, ReadOnly, SpecialHandling, and invalid-enum rows MUST remain read-only.
+	readOnlyKeys := map[string]bool{
+		"current-language":        true,
+		"hid-device":              true,
+		"auto-mute-call-audio":    true,
+		"audio-announcements":     true,
+		"display-backlight-level": true,
+	}
+	for key := range readOnlyKeys {
 		row, ok := byKey[key]
 		if !ok {
 			t.Fatalf("missing read-only row %q", key)
@@ -527,21 +556,27 @@ func TestDefinitionExactFirmwareEnablesSafeWritesAndNonExactStaysReadOnly(t *tes
 		}
 	}
 
-	// Non-exact firmware MUST force EVERY dynamic row to read-only.
-	fuzzyProfile := *exactProfile
-	fuzzyProfile.ExactFirmwareProfile = false
-	for _, row := range readDefinitionSettingsSnapshotWithAddress(device, settingScopeHeadset, &fuzzyProfile, addressedQueryForTest(replies, nil)) {
-		if row.editable() {
-			t.Fatalf("non-exact profile enabled write for %s", row.key())
+	// Non-exact firmware profiles and unread DeviceFirmware still allow dynamic writes
+	// with live read-before-write and readback verification, while keeping denied/ReadOnly
+	// rows read-only.
+	for _, variant := range []struct {
+		name  string
+		alter func(*modelcatalog.Capabilities)
+	}{
+		{"non-exact", func(c *modelcatalog.Capabilities) { c.ExactFirmwareProfile = false }},
+		{"unread-firmware", func(c *modelcatalog.Capabilities) { c.DeviceFirmware = "" }},
+	} {
+		candidate := *exactProfile
+		variant.alter(&candidate)
+		gotRows := readDefinitionSettingsSnapshotWithAddress(device, settingScopeHeadset, &candidate, addressedQueryForTest(replies, nil))
+		if len(gotRows) != len(rows) {
+			t.Fatalf("%s rows = %d, want %d", variant.name, len(gotRows), len(rows))
 		}
-	}
-
-	// Empty DeviceFirmware MUST also force EVERY dynamic row to read-only.
-	unreadFW := *exactProfile
-	unreadFW.DeviceFirmware = ""
-	for _, row := range readDefinitionSettingsSnapshotWithAddress(device, settingScopeHeadset, &unreadFW, addressedQueryForTest(replies, nil)) {
-		if row.editable() {
-			t.Fatalf("empty DeviceFirmware enabled write for %s", row.key())
+		for _, row := range gotRows {
+			wantEditable := !readOnlyKeys[row.key()]
+			if row.editable() != wantEditable {
+				t.Fatalf("%s %s editable=%v, want %v (support=%+v)", variant.name, row.key(), row.editable(), wantEditable, row.support())
+			}
 		}
 	}
 }
@@ -557,47 +592,27 @@ func TestDefinitionDongleWritePolicyGating(t *testing.T) {
 		"2:26/0a/": {1},
 	}
 
-	// Unvalidated dongles (Link 390 0x2e56, Link 380c 0x24c9, Link 390 0x2e51) MUST stay read-only.
-	for _, pid := range []uint16{0x2e56, 0x24c9, 0x2e51} {
+	// All dongles (Link 370, Link 380c, Link 390) exclude camera class-0x26/addr-2
+	// properties and allow live-verified writes on safe dongle properties.
+	for _, pid := range []uint16{0x245e, 0x2e56, 0x24c9, 0x2e51, 0x2e57} {
 		dongle := &jabra_DeviceInfo{deviceID: 1, isDongle: true, productID: pid, variantType: "04-10", firmwareVersion: "3.2.0", instance: "dongle", serialNumber: "S1"}
 		profile := &modelcatalog.Capabilities{PID: pid, Variant: "04-10", Firmware: "3.2.0", DeviceFirmware: "3.2.0", ExactFirmwareProfile: true, Properties: props}
 		rows := readDefinitionSettingsSnapshotWithAddress(dongle, settingScopeDongle, profile, addressedQueryForTest(replies, nil))
 		if len(rows) != 1 || rows[0].key() != "earcup-mics-enabled" {
 			t.Fatalf("pid 0x%04x rows = %d (must exclude camera addr-2/0x26)", pid, len(rows))
 		}
-		if rows[0].editable() || rows[0].support().Reason != definitionDongleReadOnlyReason {
-			t.Fatalf("pid 0x%04x row editable=%v reason=%q", pid, rows[0].editable(), rows[0].support().Reason)
+		if !rows[0].editable() {
+			t.Fatalf("pid 0x%04x row editable=%v reason=%q, want editable", pid, rows[0].editable(), rows[0].support().Reason)
 		}
-		// Even a forged editable row MUST be refused by setDefinitionSetting before touching transport or lease.
-		stateDir := t.TempDir()
-		t.Setenv("JABRIDGE_FIRMWARE_STATE_DIR", stateDir)
-		forged := rows[0]
-		forged.Boolean.Editable = true
-		forged.Boolean.Definition.Writable = true
-		forged.Boolean.Definition.ExpectedFirmware = "3.2.0"
-		if _, _, err := applyDeviceSettingFromText(dongle, forged, "off"); !errors.Is(err, ErrNotSupported) {
-			t.Fatalf("pid 0x%04x forged write = %v, want ErrNotSupported", pid, err)
+		sim := newFakeDefinitionIO()
+		sim.registers["0:13/ac/"] = []byte{1}
+		withFakeDefinitionWriteIO(t, sim, nil, nil)
+		if val, changed, err := applyDeviceSettingFromText(dongle, rows[0], "off"); err != nil || !changed || val != "off" {
+			t.Fatalf("pid 0x%04x dongle write = (%q, %v, %v)", pid, val, changed, err)
 		}
-		if entries, err := os.ReadDir(stateDir); err != nil || len(entries) != 0 {
-			t.Fatalf("pid 0x%04x forged write acquired lease: %v %v", pid, entries, err)
+		if len(sim.writes) != 1 || sim.writes[0].Class != 0x13 || sim.writes[0].Op != 0xac || !bytes.Equal(sim.writes[0].Payload, []byte{0}) {
+			t.Fatalf("pid 0x%04x dongle writes = %+v", pid, sim.writes)
 		}
-	}
-
-	// Hardware-qualified write-enabled dongle (Link 390 0x2e57) with exact matching profile unlocks safe writes.
-	qualified := &jabra_DeviceInfo{deviceID: 1, isDongle: true, productID: 0x2e57, variantType: "04-10", firmwareVersion: "3.2.0", instance: "dongle", serialNumber: "S2"}
-	profile := &modelcatalog.Capabilities{PID: 0x2e57, Variant: "04-10", Firmware: "3.2.0", DeviceFirmware: "3.2.0", ExactFirmwareProfile: true, Properties: props}
-	rows := readDefinitionSettingsSnapshotWithAddress(qualified, settingScopeDongle, profile, addressedQueryForTest(replies, nil))
-	if len(rows) != 1 || !rows[0].editable() {
-		t.Fatalf("qualified dongle 0x2e57 row = %+v, want editable", rows)
-	}
-	sim := newFakeDefinitionIO()
-	sim.registers["0:13/ac/"] = []byte{1}
-	withFakeDefinitionWriteIO(t, sim, nil, nil)
-	if val, changed, err := applyDeviceSettingFromText(qualified, rows[0], "off"); err != nil || !changed || val != "off" {
-		t.Fatalf("qualified dongle write = (%q, %v, %v)", val, changed, err)
-	}
-	if len(sim.writes) != 1 || sim.writes[0].Class != 0x13 || sim.writes[0].Op != 0xac || !bytes.Equal(sim.writes[0].Payload, []byte{0}) {
-		t.Fatalf("qualified dongle writes = %+v", sim.writes)
 	}
 }
 
@@ -654,15 +669,13 @@ func TestDefinitionCameraClass26AndAddress2ReadWrite(t *testing.T) {
 	if len(byKey) != 9 {
 		t.Fatalf("camera rows = %d, want 9: %v", len(byKey), byKey)
 	}
-	for _, key := range []string{"hdr-enabled", "runtime-zoom-mode2", "whiteboard-zoom-enabled", "auto-white-balance-enabled", "room-capacity", "aux-out-enabled"} {
+	for _, key := range []string{"hdr-enabled", "runtime-zoom-mode2", "whiteboard-zoom-enabled", "auto-white-balance-enabled", "room-capacity", "aux-out-enabled", "room-boundaries-depth", "bluetooth-low-energy"} {
 		if !byKey[key].editable() {
 			t.Fatalf("camera %s unexpectedly read-only: %+v", key, byKey[key].support())
 		}
 	}
-	for _, key := range []string{"camera-status", "room-boundaries-depth", "bluetooth-low-energy"} {
-		if byKey[key].editable() {
-			t.Fatalf("camera %s unexpectedly editable", key)
-		}
+	if byKey["camera-status"].editable() {
+		t.Fatal("camera-status (no write ops) unexpectedly editable")
 	}
 
 	// Write HDR (addr 2, class 0x26/0x0a), runtimeZoomMode2 (addr 2, 0x26/0x0b), and RMW autoWhiteBalanceEnabled (addr 2, 0x26/0x16).
@@ -728,31 +741,45 @@ func TestDefinitionEmptyCatalogVideoReadOnlyProbe(t *testing.T) {
 		"0:26/0b/": {1}, // runtimeZoomMode = intelligentZoom
 		"2:26/0a/": {1}, // hdrEnabled = true
 	}
-	rows := readDefinitionSettingsSnapshotWithAddress(cam, settingScopeHeadset, emptyVideo, addressedQueryForTest(replies, nil))
+	// Clean GNP NAKs on unsupported probes do not trip the transport failure breaker.
+	nakQuery := func(address, class, op byte, request []byte) ([]byte, error) {
+		key := fmt.Sprintf("%d:%02x/%02x/%x", address, class, op, request)
+		if payload, ok := replies[key]; ok {
+			return append([]byte(nil), payload...), nil
+		}
+		return nil, errors.New("GNP NAK: 0x01")
+	}
+	rows := readDefinitionSettingsSnapshotWithAddress(cam, settingScopeHeadset, emptyVideo, nakQuery)
 	if len(rows) != 2 {
 		t.Fatalf("probed video rows = %d, want 2", len(rows))
 	}
 	for _, row := range rows {
-		if row.editable() {
-			t.Fatalf("probed row %s must be strictly read-only", row.key())
+		if !row.editable() {
+			t.Fatalf("probed row %s should be editable: %+v", row.key(), row.support())
 		}
 		support := row.support()
-		if support == nil || support.State != "read-only" || support.Reason != definitionProbeReadOnlyReason {
-			t.Fatalf("probed row %s support = %+v", row.key(), support)
-		}
 		sources := strings.Join(support.Sources, ",")
 		if strings.Contains(sources, "model-catalog") || strings.Contains(sources, "exact-firmware-profile") {
 			t.Fatalf("probed row %s unexpectedly claims catalog sources: %s", row.key(), sources)
 		}
-		if _, _, err := applyDeviceSettingFromText(cam, row, "off"); err == nil || !strings.Contains(err.Error(), "read-only") {
-			t.Fatalf("probed row %s write = %v, want read-only refusal", row.key(), err)
-		}
 	}
 
-	// Failure breaker stops probing after 3 consecutive NAKs.
+	// Verify turning Intelligent Zoom off on PanaCast 20 works end-to-end.
+	sim := newFakeDefinitionIO()
+	sim.registers["0:26/0b/"] = []byte{1}
+	withFakeDefinitionWriteIO(t, sim, nil, nil)
+	if val, changed, err := applyDeviceSettingFromText(cam, rows[0], "fullScreen"); err != nil || !changed || val != "fullScreen" {
+		t.Fatalf("PanaCast 20 runtimeZoomMode write = (%q, %v, %v)", val, changed, err)
+	}
+
+	// Transport/timeout failure breaker still stops probing after 3 consecutive non-NAK errors.
 	calls := 0
-	if got := readDefinitionSettingsSnapshotWithAddress(cam, settingScopeHeadset, emptyVideo, addressedQueryForTest(nil, &calls)); len(got) != 0 || calls != definitionSnapshotFailures {
-		t.Fatalf("empty video NAK probe: rows=%d calls=%d, want 0 rows and %d calls", len(got), calls, definitionSnapshotFailures)
+	timeoutQuery := func(address, class, op byte, request []byte) ([]byte, error) {
+		calls++
+		return nil, errors.New("GNP query timed out")
+	}
+	if got := readDefinitionSettingsSnapshotWithAddress(cam, settingScopeHeadset, emptyVideo, timeoutQuery); len(got) != 0 || calls != definitionSnapshotFailures {
+		t.Fatalf("empty video transport-error probe: rows=%d calls=%d, want 0 rows and %d calls", len(got), calls, definitionSnapshotFailures)
 	}
 
 	// Non-Video device with empty catalog MUST NOT run camera probe.
@@ -973,7 +1000,7 @@ func TestDefinitionWriteReadbackEvidenceNAKAndMismatch(t *testing.T) {
 		}
 	})
 
-	t.Run("forged editable denied property or empty firmware is rejected before transport", func(t *testing.T) {
+	t.Run("forged editable denied property or mismatched address is rejected before transport", func(t *testing.T) {
 		called := false
 		old := definitionWriteIO
 		definitionWriteIO = func(*jabra_DeviceInfo, string, byte, string, func(definitionIO) error) error {
@@ -982,23 +1009,23 @@ func TestDefinitionWriteReadbackEvidenceNAKAndMismatch(t *testing.T) {
 		}
 		t.Cleanup(func() { definitionWriteIO = old })
 
-		forgedDenied := deviceSettingValue{Boolean: &boolSettingValue{
+		forgedDenied := deviceSettingValue{Text: &textSettingValue{
 			Provenance: settingProvenance{Sources: settingSourceDefinition | settingSourceDeviceRead},
-			Value:      false,
+			Value:      "1033",
 			Editable:   true,
-			Definition: boolSettingDefinition{
-				Key: "over-the-air-pairing-enabled", Scope: settingScopeHeadset,
-				CatalogProperties: []string{"overTheAirPairingEnabled"}, Writable: true, ExpectedFirmware: "1.11.7",
+			Definition: textSettingDefinition{
+				Key: "current-language", Scope: settingScopeHeadset,
+				CatalogProperties: []string{"currentLanguage"}, Writable: true, Numeric: true, ExpectedFirmware: "1.11.7",
 			},
 		}}
-		if _, _, err := applyDeviceSettingFromText(device, forgedDenied, "on"); !errors.Is(err, ErrNotSupported) || called {
+		if _, _, err := applyDeviceSettingFromText(device, forgedDenied, "1031"); !errors.Is(err, ErrNotSupported) || called {
 			t.Fatalf("forged denied = %v, called=%v", err, called)
 		}
 
-		forgedNoFW := byKey["earcup-mics-enabled"]
-		forgedNoFW.Boolean.Definition.ExpectedFirmware = ""
-		if _, _, err := applyDeviceSettingFromText(device, forgedNoFW, "off"); err == nil || !strings.Contains(err.Error(), "firmware profile") || called {
-			t.Fatalf("forged empty firmware = %v, called=%v", err, called)
+		forgedBadDest := byKey["earcup-mics-enabled"]
+		forgedBadDest.Boolean.Definition.Destination = 3
+		if _, _, err := applyDeviceSettingFromText(device, forgedBadDest, "off"); !errors.Is(err, ErrNotSupported) || called {
+			t.Fatalf("forged bad destination = %v, called=%v", err, called)
 		}
 	})
 }

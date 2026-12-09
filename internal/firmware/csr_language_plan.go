@@ -8,6 +8,70 @@ import (
 	"strings"
 )
 
+type csr17LanguageProfile struct {
+	Name       string
+	ArchivePID uint16
+	PIDs       []uint16
+}
+
+// Protocol 17 split-image voice language profiles from DeviceInfo.xml v2.1.1.
+var csr17LanguageProfiles = []csr17LanguageProfile{
+	{Name: "Evolve3 65", ArchivePID: 0x2549, PIDs: []uint16{0x2549, 0x254a, 0x254b}},
+	{Name: "Evolve3 65 Mono", ArchivePID: 0x254c, PIDs: []uint16{0x254c, 0x254d, 0x254e}},
+	{Name: "Evolve3 45", ArchivePID: 0x254f, PIDs: []uint16{0x254f, 0x2550, 0x2551}},
+	{Name: "Evolve3 45 Mono", ArchivePID: 0x2552, PIDs: []uint16{0x2552, 0x2553, 0x2554}},
+}
+
+func csr17LanguageProfileForPID(pid uint16) (csr17LanguageProfile, bool) {
+	for _, profile := range csr17LanguageProfiles {
+		for _, candidate := range profile.PIDs {
+			if candidate == pid {
+				return profile, true
+			}
+		}
+	}
+	return csr17LanguageProfile{}, false
+}
+
+func (p csr17LanguageProfile) matchesPID(target uint16) bool {
+	if target == p.ArchivePID {
+		return true
+	}
+	for _, pid := range p.PIDs {
+		if target == pid {
+			return true
+		}
+	}
+	return false
+}
+
+func (p csr17LanguageProfile) matchesTargets(targets []uint16) bool {
+	if len(targets) == 0 {
+		return false
+	}
+	for _, target := range targets {
+		if !p.matchesPID(target) {
+			return false
+		}
+	}
+	return true
+}
+
+// VoiceLanguageSupported reports whether pid is a Protocol 17 split-image
+// headset supporting native voice language pack updates over direct USB.
+func VoiceLanguageSupported(pid uint16) bool {
+	_, ok := csr17LanguageProfileForPID(pid)
+	return ok
+}
+
+func formatCSRVariantType(raw string) string {
+	cleaned := strings.ToUpper(strings.TrimSpace(raw))
+	if len(cleaned) == 4 && !strings.Contains(cleaned, "-") {
+		return cleaned[:2] + "-" + cleaned[2:]
+	}
+	return cleaned
+}
+
 // A language transfer is distinct from reinstalling the main firmware. Both
 // files can use partition zero, and the tunes pack has its own version.
 type csrLanguagePlan struct {
@@ -16,6 +80,7 @@ type csrLanguagePlan struct {
 	TuneVersion [3]byte
 	Partition   byte
 	Preload     uint16
+	TargetPIDs  []uint16
 	Image       []byte
 }
 
@@ -69,8 +134,17 @@ func prepareCSRLanguagePlan(manifest *BuildVector, contents map[string][]byte, p
 		return csrLanguagePlan{}, err
 	}
 	targets, err := parseTargetPIDs(manifest.TargetUSBPIDs)
-	if err != nil || len(targets) != 1 || targets[0] != 0x2549 {
-		return csrLanguagePlan{}, errors.New("this language package is not for the supported Evolve3 65 USB model")
+	if err != nil || len(targets) == 0 {
+		return csrLanguagePlan{}, errors.New("this language package is not for a supported Protocol 17 USB headset model")
+	}
+	firstProfile, ok := csr17LanguageProfileForPID(targets[0])
+	if !ok {
+		return csrLanguagePlan{}, errors.New("this language package is not for a supported Protocol 17 USB headset model")
+	}
+	for _, target := range targets[1:] {
+		if !firstProfile.matchesTargets([]uint16{target}) {
+			return csrLanguagePlan{}, errors.New("this language package mixes incompatible headset models")
+		}
 	}
 	if strings.HasPrefix(csrLanguageName(language), "Unknown") {
 		return csrLanguagePlan{}, errors.New("requested voice language is not supported")
@@ -126,5 +200,5 @@ func prepareCSRLanguagePlan(manifest *BuildVector, contents map[string][]byte, p
 	if err != nil {
 		return csrLanguagePlan{}, err
 	}
-	return csrLanguagePlan{Firmware: manifest.Version, Language: language, TuneVersion: version, Partition: byte(selected.Partition), Preload: uint16(manifest.MaxPreloadCount), Image: append([]byte(nil), contents[selected.Name]...)}, nil
+	return csrLanguagePlan{Firmware: manifest.Version, Language: language, TuneVersion: version, Partition: byte(selected.Partition), Preload: uint16(manifest.MaxPreloadCount), TargetPIDs: targets, Image: append([]byte(nil), contents[selected.Name]...)}, nil
 }

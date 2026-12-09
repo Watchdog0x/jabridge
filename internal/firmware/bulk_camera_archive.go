@@ -24,8 +24,8 @@ type bulkCameraProfile struct {
 }
 
 var bulkCameraProfiles = []bulkCameraProfile{
-	{Name: "Jabra PanaCast 40 VBS", ArchivePID: 0x3080, RuntimePIDs: []uint16{0x3081, 0x3085, 0x3086}},
-	{Name: "Jabra PanaCast U30", ArchivePID: 0x3093, RuntimePIDs: []uint16{0x3092, 0x3093, 0x3094}},
+	{Name: "Jabra PanaCast 40 VBS", ArchivePID: 0x3080, RuntimePIDs: []uint16{0x3081, 0x3083, 0x3085, 0x3086}},
+	{Name: "Jabra PanaCast U30", ArchivePID: 0x3093, RuntimePIDs: []uint16{0x3092, 0x3093, 0x3094, 0x3095, 0x3096}},
 }
 
 func bulkCameraProfileForPID(pid uint16) (bulkCameraProfile, bool) {

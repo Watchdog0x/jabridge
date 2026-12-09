@@ -72,6 +72,7 @@ type actionResult struct {
 	settingUpdate           *settingRowUpdate
 	clockUpdate             *clockSettingUpdate
 	buttonsLoad             *buttonsLoadResult
+	busylightLoad           *busylightLoadResult
 	diagnosticsLoad         *diagnosticsLoadResult
 	appUpdateCheck          *appUpdateCheckResult
 	appUpdateInstalled      string
@@ -201,6 +202,7 @@ const (
 	startMenuIDButtons     = 9
 	startMenuIDDiagnostics = 10
 	startMenuIDAppUpdate   = 11
+	startMenuIDBusylight   = 12
 )
 
 type firmwareViewState struct {
@@ -235,6 +237,7 @@ const (
 	screenSoundDetail
 	screenSoundVolume
 	screenButtons
+	screenBusylight
 	screenDiagnostics
 	screenAppUpdate
 )
@@ -639,7 +642,7 @@ func handleBackKey(results chan<- actionResult) bool {
 	case screenSearch:
 		returnToStartMenu()
 		queueSearchCommand(results, false)
-	case screenPairedDevices, screenDongleSettings, screenHeadsetSettings, screenSwitchDevice, screenFirmware, screenButtons, screenDiagnostics, screenAppUpdate:
+	case screenPairedDevices, screenDongleSettings, screenHeadsetSettings, screenSwitchDevice, screenFirmware, screenButtons, screenBusylight, screenDiagnostics, screenAppUpdate:
 		resetConfirmUntil = time.Time{}
 		forgetConfirmUntil = time.Time{}
 		forgetConfirmKey = ""
@@ -701,6 +704,8 @@ func handleEnterKey(results chan<- actionResult) bool {
 		startFirmwareUpdate(results)
 	case screenButtons:
 		handleButtonsEnter(results)
+	case screenBusylight:
+		handleBusylightEnter(results)
 	case screenDiagnostics:
 		startDiagnosticsLoad(results)
 	case screenAppUpdate:
@@ -749,6 +754,8 @@ func activateStartMenuItem(item menuItem, results chan<- actionResult) bool {
 		syncSoundSelection()
 	case startMenuIDButtons:
 		openButtonsScreen(results)
+	case startMenuIDBusylight:
+		openBusylightScreen(results)
 	case startMenuIDDiagnostics:
 		openDiagnosticsScreen(results)
 	case startMenuIDAppUpdate:
@@ -841,6 +848,10 @@ func handleRememberedDeviceAction(event keyEvent, results chan<- actionResult) {
 			return connectRememberedDevice(selection)
 		})
 	case keyAction2:
+		if !canForgetRememberedDevices() {
+			setStatus("Forgetting remembered devices is not enabled for this dongle", true)
+			return
+		}
 		confirmationKey := fmt.Sprintf("%d:%s", currentSelection, device.deviceName)
 		if !confirmForgetRememberedDevice(time.Now(), confirmationKey) {
 			setStatus("WARNING: press 2 again within 10 seconds to forget "+device.deviceName, true)
@@ -1018,8 +1029,8 @@ func toggleSelectedSetting(scope settingScope, results chan<- actionResult) {
 		return
 	}
 	if !setting.editable() {
-		if setting.needsConfigMode() {
-			setStatus("This setting needs configuration mode and is read-only for now", true)
+		if support := setting.support(); support != nil && support.Reason != "" {
+			setStatus(support.Reason, true)
 		} else {
 			setStatus("This setting is read-only", true)
 		}
@@ -1365,6 +1376,17 @@ func applyActionResult(result actionResult, results chan<- actionResult) {
 		}
 		return
 	}
+	if result.busylightLoad != nil {
+		applyBusylightLoad(result.busylightLoad, result.err)
+		if result.err != nil {
+			setResultStatus(result.err.Error(), true, "Could not finish")
+			return
+		}
+		if result.message != "" {
+			setResultStatus(result.message, false, "Saved")
+		}
+		return
+	}
 	if result.diagnosticsLoad != nil {
 		applyDiagnosticsLoad(result.diagnosticsLoad, result.err)
 		if result.err != nil {
@@ -1514,13 +1536,29 @@ func applySettingRowUpdate(update *settingRowUpdate) bool {
 		if remote == nil || remote.Key != update.key || remote.Component != update.component {
 			continue
 		}
+		oldTarget := remote.Target
+		targetChanged := update.updated.Target != nil && oldTarget != nil && *update.updated.Target != *oldTarget
+		restarted := targetChanged || remote.MayRestart || update.updated.MayRestart
 		newValue := update.updated.Value
 		if newValue == "" && update.updated.Key == "" {
 			newValue = update.fallbackValue
 		}
 		remote.Value = newValue
 		if update.updated.Target != nil {
-			remote.Target = update.updated.Target
+			targetCopy := *update.updated.Target
+			remote.Target = &targetCopy
+			if targetChanged {
+				for j := range values {
+					sibling := values[j].Remote
+					if sibling == nil || sibling == remote || sibling.Target == nil {
+						continue
+					}
+					if *sibling.Target == *oldTarget {
+						sibCopy := targetCopy
+						sibling.Target = &sibCopy
+					}
+				}
+			}
 		}
 		if len(update.updated.Choices) > 0 {
 			remote.Choices = append([]string(nil), update.updated.Choices...)
@@ -1545,6 +1583,10 @@ func applySettingRowUpdate(update *settingRowUpdate) bool {
 			remote.HasBounds = update.updated.HasBounds
 			remote.Min = update.updated.Min
 			remote.Max = update.updated.Max
+		}
+		if restarted {
+			requestUIRedraw()
+			return false
 		}
 		return true
 	}
@@ -1747,6 +1789,8 @@ func currentMenuLength() int {
 		return len(switchDeviceItems)
 	case screenButtons:
 		return buttonsRowCount()
+	case screenBusylight:
+		return busylightRowCount()
 	case screenDiagnostics:
 		return diagnosticsRowCount()
 	case screenAppUpdate:
@@ -2115,9 +2159,12 @@ func menuPairedDevices() {
 	if device, err := rememberedDeviceAt(currentSelection); err == nil && device.isConnected {
 		primaryAction = "Enter Disconnect"
 	}
-	actions := []string{"Q Back", "↑/↓ Select", primaryAction, "2 Forget"}
-	if !forgetConfirmUntil.IsZero() && time.Now().Before(forgetConfirmUntil) {
-		actions = []string{"Q Cancel", "2 CONFIRM forget"}
+	actions := []string{"Q Back", "↑/↓ Select", primaryAction}
+	if canForgetRememberedDevices() {
+		actions = append(actions, "2 Forget")
+		if !forgetConfirmUntil.IsZero() && time.Now().Before(forgetConfirmUntil) {
+			actions = []string{"Q Cancel", "2 CONFIRM forget"}
+		}
 	}
 	drawSplitActionBar(actions[:1], actions[1:])
 }
@@ -2354,7 +2401,7 @@ func renderFirmware() {
 	firmwareViewMu.RUnlock()
 	row := drawFirmwareTargets()
 	actions := []string{"1-9 Device", "↑/↓ Select", "Enter Update"}
-	if target.Device.productID == 0x2549 {
+	if firmware.VoiceLanguageSupported(target.Device.productID) {
 		actions = append(actions, "L Voice language")
 	}
 	if len(firmwareTargetItems) >= 10 {
@@ -2674,7 +2721,7 @@ func stripANSI(s string) string {
 // render pass means composing a frame never moves the highlight.
 func updateSelectionState() {
 	switch menuState {
-	case screenSearch, screenPairedDevices, screenDongleSettings, screenHeadsetSettings, screenSwitchDevice, screenFirmware, screenSound, screenSoundDetail, screenSoundVolume, screenButtons, screenDiagnostics, screenAppUpdate:
+	case screenSearch, screenPairedDevices, screenDongleSettings, screenHeadsetSettings, screenSwitchDevice, screenFirmware, screenSound, screenSoundDetail, screenSoundVolume, screenButtons, screenBusylight, screenDiagnostics, screenAppUpdate:
 	default:
 		menuState = screenStartMenu
 	}
@@ -2758,6 +2805,7 @@ func augmentTUIStartMenu() {
 	}
 	var extras []menuItem
 	if currentTUIBackend() != nil {
+		extras = append(extras, menuItem{id: startMenuIDBusylight, label: "Busylight"})
 		extras = append(extras, menuItem{id: startMenuIDButtons, label: "Buttons"})
 	}
 	if hasDongle || hasHeadset {
@@ -3001,6 +3049,8 @@ func composeFrame() *frame {
 		renderFirmware()
 	case screenButtons:
 		renderButtons()
+	case screenBusylight:
+		renderBusylight()
 	case screenDiagnostics:
 		renderDiagnostics()
 	case screenAppUpdate:
@@ -3101,7 +3151,7 @@ func startUi(parent context.Context) error {
 		firmwareLoading := firmwareView.loading
 		firmwareViewMu.RUnlock()
 		searching := menuState == screenSearch && (searchViewState.State == "starting" || searchViewState.State == "searching")
-		if uiBusy() || menuState == screenFirmware && firmwareLoading || searching || menuState == screenButtons && buttonsView.loading || menuState == screenDiagnostics && diagnosticsView.loading || menuState == screenAppUpdate && appUpdateView.loading {
+		if uiBusy() || menuState == screenFirmware && firmwareLoading || searching || menuState == screenButtons && buttonsView.loading || menuState == screenBusylight && busylightView.loading || menuState == screenDiagnostics && diagnosticsView.loading || menuState == screenAppUpdate && appUpdateView.loading {
 			dirty = true
 		}
 		getScreenSize()

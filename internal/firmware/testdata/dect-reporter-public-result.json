@@ -68,8 +68,8 @@
       "Address": 10,
       "Query": "product ID (0x11)",
       "Step": "component identity",
-      "State": "BLOCKED",
-      "Detail": "DECT headset (address 10) product ID (0x11): rejected",
+      "State": "INFO",
+      "Detail": "DECT headset (address 10) product ID (0x11): rejected (deferred to bootloader verification before flashing)",
       "ElapsedMS": 0
     },
     {
@@ -104,8 +104,8 @@
       "Address": 10,
       "Query": "boot ID (0x13)",
       "Step": "component identity",
-      "State": "BLOCKED",
-      "Detail": "DECT headset (address 10) boot ID (0x13): rejected",
+      "State": "INFO",
+      "Detail": "DECT headset (address 10) boot ID (0x13): rejected (deferred to bootloader verification before flashing)",
       "ElapsedMS": 0
     },
     {
@@ -113,8 +113,8 @@
       "Address": 3,
       "Query": "product ID (0x11)",
       "Step": "component identity",
-      "State": "BLOCKED",
-      "Detail": "DECT display (address 3) product ID (0x11): rejected",
+      "State": "INFO",
+      "Detail": "DECT display (address 3) product ID (0x11): rejected (deferred to bootloader verification before flashing)",
       "ElapsedMS": 0
     },
     {
@@ -122,8 +122,8 @@
       "Address": 3,
       "Query": "serial (0x01)",
       "Step": "component identity",
-      "State": "BLOCKED",
-      "Detail": "DECT display (address 3) serial (0x01): rejected",
+      "State": "INFO",
+      "Detail": "DECT display (address 3) serial (0x01): rejected (deferred to bootloader verification before flashing)",
       "ElapsedMS": 0
     },
     {
@@ -149,8 +149,8 @@
       "Address": 3,
       "Query": "boot ID (0x13)",
       "Step": "component identity",
-      "State": "BLOCKED",
-      "Detail": "DECT display (address 3) boot ID (0x13): rejected",
+      "State": "INFO",
+      "Detail": "DECT display (address 3) boot ID (0x13): rejected (deferred to bootloader verification before flashing)",
       "ElapsedMS": 0
     },
     {
@@ -226,11 +226,11 @@
       "ElapsedMS": 0
     }
   ],
-  "InstallerIdentity": "would stop at DECT headset (address 10) product ID (0x11): rejected. The component answered its version (4.4.1) but does not report this identity value, so the installer cannot confirm its firmware image and stops before writing.",
-  "FirstFailure": "DECT headset (address 10) product ID (0x11): rejected",
-  "LastFailure": "DECT display (address 3) boot ID (0x13): rejected",
-  "IdentityPassed": false,
+  "InstallerIdentity": "one installer identity attempt would pass with these replies (sound-prompt regions are checked against the archive at install time)",
+  "FirstFailure": "",
+  "LastFailure": "",
+  "IdentityPassed": true,
   "HeadsetPresenceState": "INFO",
   "HeadsetPresence": "measured: answered at address 10 (version reply); docked per its version reply",
-  "LaterIdentityBlockers": "measured: headset 10 boot ID (0x13), display 3 product ID (0x11), display 3 serial (0x01), display 3 boot ID (0x13)"
+  "LaterIdentityBlockers": ""
 }

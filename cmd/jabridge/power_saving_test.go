@@ -106,8 +106,11 @@ func TestPowerSavingRequiresExactBooleanCatalog(t *testing.T) {
 	if !catalogAllowsBoolSettingWrite(definition, capabilities, property) {
 		t.Fatal("matching read/write profile was refused")
 	}
-	if catalogAllowsBoolSettingWrite(definition, nil, property) || catalogAllowsBoolSettingWrite(definition, &modelcatalog.Capabilities{}, property) {
-		t.Fatal("power-saving write allowed without an exact firmware profile")
+	if catalogAllowsBoolSettingWrite(definition, nil, property) {
+		t.Fatal("power-saving write allowed without a catalog")
+	}
+	if !catalogAllowsBoolSettingWrite(definition, &modelcatalog.Capabilities{}, property) {
+		t.Fatal("power-saving write blocked on a non-exact catalog with valid boolean choices")
 	}
 	for _, values := range [][]string{nil, {"true"}, {"false"}, {"true", "true"}, {"on", "off"}, {"true", "false", "other"}} {
 		candidate := property

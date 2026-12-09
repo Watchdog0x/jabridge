@@ -1,14 +1,19 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
 	"github.com/Watchdog0x/jabridge/daemon/ipc"
+	firmwaretool "github.com/Watchdog0x/jabridge/internal/firmware"
 	"github.com/Watchdog0x/jabridge/internal/modelcatalog"
 )
 
@@ -35,6 +40,7 @@ type boolSettingDefinition struct {
 	Writable              bool
 	NeedsConfigMode       bool
 	Link390Config         bool
+	ValidatedLink370      bool
 	ValidatedLink380      bool
 	ValidatedLink390      bool
 	CatalogProperties     []string
@@ -84,6 +90,7 @@ type textSettingDefinition struct {
 	Destination       byte
 	CatalogProperties []string
 	Writable          bool
+	NeedsConfigMode   bool
 	MaxBytes          int
 	LengthPrefixed    bool
 	AllowEmpty        bool
@@ -242,6 +249,9 @@ func (setting deviceSettingValue) needsConfigMode() bool {
 	if setting.Boolean != nil {
 		return setting.Boolean.Definition.NeedsConfigMode
 	}
+	if setting.Text != nil {
+		return setting.Text.Definition.NeedsConfigMode
+	}
 	return setting.Choice != nil && setting.Choice.Definition.NeedsConfigMode
 }
 
@@ -299,7 +309,7 @@ func writeNextDeviceSetting(device *jabra_DeviceInfo, setting deviceSettingValue
 var dongleBoolSettingDefinitions = []boolSettingDefinition{
 	{
 		Key: "auto-pairing", Label: "Auto pairing", Scope: settingScopeDongle,
-		Class: gnpClassConfig, Op: 0x40, Writable: true, ValidatedLink380: true, ValidatedLink390: true,
+		Class: gnpClassConfig, Op: 0x40, Writable: true, ValidatedLink370: true, ValidatedLink380: true, ValidatedLink390: true,
 		CatalogProperties: []string{"autoPairingEnabled"},
 	},
 	{
@@ -397,7 +407,7 @@ var headsetBoolSettingDefinitions = []boolSettingDefinition{
 	},
 	{
 		Key: "reverse-stereo", Label: "Reverse left and right audio", Scope: settingScopeHeadset,
-		Class: gnpClassConfig, Op: 0x82, Destination: 4, Writable: false,
+		Class: gnpClassConfig, Op: 0x82, Destination: 4, Writable: true,
 		CatalogProperties: []string{"secondaryDeviceReversedStereoChannelsEnabled"},
 	},
 	{
@@ -619,22 +629,17 @@ func encodeBoolSettingPayload(definition boolSettingDefinition, value bool) []by
 }
 
 // canEditBoolSetting reports whether a setting may be written on the device.
-// Dongle settings need an allowlisted USB ID (supportsExperimentalDongleWrites)
-// and a definition whose write and read-back were checked on that dongle
-// (docs/HARDWARE_TESTING.md).
+// Every write is immediately read back and verified on the same target.
 func canEditBoolSetting(device *jabra_DeviceInfo, definition boolSettingDefinition) bool {
 	if device == nil || !definition.Writable {
 		return false
 	}
-	if definition.Link390Config {
+	if definition.Scope == settingScopeDongle && !device.isDongle {
+		return false
+	}
+	if definition.Link390Config && exactDongleSettingProfile(device) {
 		return isLink390ConfigBool(device, definition)
 	}
-	if device.isDongle {
-		return supportsExperimentalDongleWrites(device.productID) && definition.validatedForDongle(device.productID)
-	}
-	// Headset settings are shown only after the matching destination answers,
-	// and every write is immediately read back. Direct USB uses destination 8;
-	// a headset behind a dongle uses destination 4.
 	return true
 }
 
@@ -642,6 +647,8 @@ func canEditBoolSetting(device *jabra_DeviceInfo, definition boolSettingDefiniti
 // checked on the given dongle USB ID.
 func (definition boolSettingDefinition) validatedForDongle(pid uint16) bool {
 	switch pid {
+	case 0x245e: // Link 370
+		return definition.ValidatedLink370
 	case 0x24c7, 0x24c8: // Link 380
 		return definition.ValidatedLink380
 	case 0x2e57: // Link 390
@@ -651,7 +658,7 @@ func (definition boolSettingDefinition) validatedForDongle(pid uint16) bool {
 }
 
 func writeBoolSetting(device *jabra_DeviceInfo, definition boolSettingDefinition, value bool) error {
-	if definition.Link390Config {
+	if definition.Link390Config && exactDongleSettingProfile(device) {
 		if !isLink390ConfigBool(device, definition) {
 			return ErrNotSupported
 		}
@@ -667,16 +674,18 @@ func writeBoolSetting(device *jabra_DeviceInfo, definition boolSettingDefinition
 	if !canEditBoolSetting(device, definition) {
 		return fmt.Errorf("setting %s is read-only on this device: %w", definition.Key, ErrNotSupported)
 	}
-	if definition.RequireExactProfile && definition.ExpectedFirmware == "" {
-		return errors.New("headset firmware profile is unavailable; reopen Settings")
+	if err := currentSettingDevice(device); err != nil {
+		return err
 	}
-	if definition.PreservePayload {
-		release, err := beginSettingTransaction()
-		if err != nil {
-			return err
-		}
-		defer release()
+	release, err := beginSettingTransaction()
+	if err != nil {
+		return err
 	}
+	defer release()
+	if err := checkExactDongleBeforeOpen(device); err != nil {
+		return fmt.Errorf("write %s: %w", definition.Key, err)
+	}
+
 	payload := encodeBoolSettingPayload(definition, value)
 	if definition.PreservePayload {
 		current, err := readBoolSettingPayload(device, definition)
@@ -691,13 +700,15 @@ func writeBoolSetting(device *jabra_DeviceInfo, definition boolSettingDefinition
 		if err != nil {
 			return fmt.Errorf("setting %s: %w", definition.Key, err)
 		}
+	} else {
+		if _, err := readBoolSetting(device, definition); err != nil {
+			return fmt.Errorf("read %s before write: %w", definition.Key, err)
+		}
 	}
 	op := startSettingWriteEvidence(device, definition.Key)
 	var writeErr error
-	if definition.RequireExactProfile {
-		if definition.NeedsConfigMode {
-			return errors.New("this firmware profile needs an unsupported configuration mode")
-		}
+	checkExactFW := definition.RequireExactProfile && definition.ExpectedFirmware != "" && !definition.NeedsConfigMode
+	if checkExactFW {
 		writeErr = writeProfiledSettingPacket(device, definition.Key, op, definition.Destination, definition.Class, definition.Op, payload, definition.ExpectedFirmware)
 	} else {
 		writeErr = writeSettingPacket(device, definition.Key, op, definition.Destination, definition.Class, definition.Op, payload, definition.NeedsConfigMode)
@@ -708,9 +719,13 @@ func writeBoolSetting(device *jabra_DeviceInfo, definition boolSettingDefinition
 
 	readBack, err := readBoolSettingWithRetry(device, definition)
 	if err == nil {
-		err = verifySettingReadbackPart(device, definition.Key, definition.Destination)
+		target := refreshedSettingsDevice(device)
+		if definition.NeedsConfigMode {
+			target = reconnectedSettingsDevice(device)
+		}
+		err = verifySettingReadbackPart(target, definition.Key, definition.Destination)
 	}
-	if err == nil && definition.RequireExactProfile {
+	if err == nil && checkExactFW {
 		err = verifyProfiledSettingReadback(device, definition.Key, definition.Destination, definition.ExpectedFirmware)
 	}
 	if err != nil {
@@ -738,30 +753,101 @@ func mergeSettingPayload(current []byte, index int, mask, raw byte) ([]byte, err
 	return result, nil
 }
 
+func isConfigModeExitDisconnect(err error) bool {
+	if err == nil || isGNPNAKError(err) {
+		return false
+	}
+	if errors.Is(err, firmwaretool.ErrControlReadTimeout) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, syscall.ENODEV) ||
+		errors.Is(err, syscall.EIO) ||
+		errors.Is(err, os.ErrDeadlineExceeded) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "timeout") ||
+		strings.Contains(lower, "timed out") ||
+		strings.Contains(lower, "disconnected") ||
+		strings.Contains(lower, "poll failed") ||
+		strings.Contains(lower, "no such device") ||
+		strings.Contains(lower, "input/output error")
+}
+
+func acquireLink390GateForConfigMode(device *jabra_DeviceInfo, needsConfigMode bool) (*controlPermit, error) {
+	if !needsConfigMode || !exactDongleSettingProfile(device) {
+		return nil, nil
+	}
+	port, err := filepath.EvalSymlinks(device.usbDevicePath)
+	if err != nil {
+		return nil, errLink390Identity
+	}
+	acquireCtx, acquireCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	owner, err := link390ControlGate.exclusive(acquireCtx, port, device.usbDevicePath)
+	acquireCancel()
+	if err != nil {
+		return nil, err
+	}
+	return owner, nil
+}
+
 func writeSettingPacket(device *jabra_DeviceInfo, key string, operation uint64, overrideDestination, class, op byte, payload []byte, needsConfigMode bool) error {
 	if err := currentSettingDevice(device); err != nil {
 		return err
 	}
-	h, destination, err := settingPartTransport(device, key, overrideDestination)
-	if err != nil {
-		return err
+	var (
+		owner       *controlPermit
+		h           *hidrawConn
+		destination byte
+		err         error
+	)
+	if needsConfigMode && exactDongleSettingProfile(device) {
+		owner, err = acquireLink390GateForConfigMode(device, true)
+		if err != nil {
+			return err
+		}
+		h, err = openHidrawWithPermit(device.hidrawPath, owner)
+		if err != nil {
+			owner.release()
+			return err
+		}
+		if err := checkExactDongleHandle(device, h); err != nil {
+			h.close()
+			owner.release()
+			return err
+		}
+		destination = settingDestination(overrideDestination, gnpSrcDongle)
+	} else {
+		h, destination, err = settingPartTransport(device, key, overrideDestination)
+		if err != nil {
+			return err
+		}
+	}
+	cleanup := func() {
+		if h != nil {
+			h.close()
+			h = nil
+		}
+		if owner != nil {
+			owner.release()
+			owner = nil
+		}
 	}
 	if err := currentSettingDevice(device); err != nil {
-		h.close()
+		cleanup()
 		return err
 	}
 	if err := verifySettingPart(device, key, overrideDestination, h); err != nil {
-		h.close()
+		cleanup()
 		return err
 	}
 	if needsConfigMode {
 		if err := enterConfigMode(h, destination); err != nil {
-			h.close()
+			cleanup()
 			return err
 		}
 	}
 	if err := currentSettingDevice(device); err != nil {
-		h.close()
+		cleanup()
 		return err
 	}
 	writeErr := gnpCommand(h, destination, nextSeq(), class, op, payload)
@@ -770,14 +856,13 @@ func writeSettingPacket(device *jabra_DeviceInfo, key string, operation uint64, 
 	if needsConfigMode {
 		endErr = endConfigMode(h, destination)
 	}
-	h.close()
+	cleanup()
 	if writeErr != nil {
 		return writeErr
 	}
 	// Some devices reboot as configuration mode ends and drop the ACK. The
 	// caller still performs a reconnect/readback check before reporting success.
-	if endErr != nil && !strings.Contains(strings.ToLower(endErr.Error()), "timeout") &&
-		!strings.Contains(strings.ToLower(endErr.Error()), "poll failed") {
+	if endErr != nil && !isConfigModeExitDisconnect(endErr) {
 		return fmt.Errorf("end configuration mode: %w", endErr)
 	}
 	if needsConfigMode {
@@ -797,7 +882,7 @@ func waitForSettingsDeviceReady(original *jabra_DeviceInfo, timeout time.Duratio
 	consecutive := 0
 	for time.Now().Before(deadline) {
 		scanAndAttachDevices()
-		candidate := refreshedSettingsDevice(original)
+		candidate := reconnectedSettingsDevice(original)
 		ready := candidate != nil && candidate.hidrawPath != ""
 		if ready {
 			if _, err := os.Stat(candidate.hidrawPath); err == nil {
@@ -835,6 +920,9 @@ func readBoolSettingWithRetry(device *jabra_DeviceInfo, definition boolSettingDe
 	var lastErr error
 	for attempt := 0; attempt < 12; attempt++ {
 		candidate := refreshedSettingsDevice(device)
+		if definition.NeedsConfigMode {
+			candidate = reconnectedSettingsDevice(device)
+		}
 		value, err := readBoolSetting(candidate, definition)
 		if err == nil {
 			return value, nil
@@ -847,6 +935,71 @@ func readBoolSettingWithRetry(device *jabra_DeviceInfo, definition boolSettingDe
 		scanAndAttachDevices()
 	}
 	return false, lastErr
+}
+
+func sameControlPartIdentities(before, after []controlPart) bool {
+	if len(before) == 0 {
+		return true
+	}
+	for _, want := range before {
+		if !want.Ready {
+			continue
+		}
+		matched := false
+		for _, got := range after {
+			if got.Role != want.Role || got.Address != want.Address || !got.Ready {
+				continue
+			}
+			if want.Variant != "" && got.Variant != want.Variant {
+				return false
+			}
+			if want.Identity != "" && got.Identity != want.Identity {
+				return false
+			}
+			matched = true
+			break
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+// reconnectedSettingsDevice finds the same physical device after a config-mode
+// USB reboot, including multi-part setups (e.g. Engage 50 II) whose instance
+// and controlTopology rotate on USB re-enumeration, while still requiring
+// matching USB port, serial, and control part identities.
+func reconnectedSettingsDevice(original *jabra_DeviceInfo) *jabra_DeviceInfo {
+	if original == nil {
+		return nil
+	}
+	if current := refreshedSettingsDevice(original); current != nil {
+		return current
+	}
+	if len(controlPartPlans(original)) == 0 {
+		return nil
+	}
+	for _, candidate := range deviceSnapshots() {
+		if candidate == nil || candidate.productID != original.productID || candidate.isDongle != original.isDongle || candidate.deviceConnection != original.deviceConnection {
+			continue
+		}
+		// Never follow a same-instance part swap without a USB detach/reconnect.
+		if candidate.instance == original.instance {
+			continue
+		}
+		if original.usbDevicePath != "" && candidate.usbDevicePath != "" && candidate.usbDevicePath != original.usbDevicePath {
+			continue
+		}
+		if original.serialNumber != "" && candidate.serialNumber != original.serialNumber {
+			continue
+		}
+		if !sameControlPartIdentities(original.controlParts, candidate.controlParts) {
+			continue
+		}
+		return candidate
+	}
+	return nil
 }
 
 func refreshedSettingsDevice(original *jabra_DeviceInfo) *jabra_DeviceInfo {
@@ -871,15 +1024,6 @@ func refreshedSettingsDevice(original *jabra_DeviceInfo) *jabra_DeviceInfo {
 	return original
 }
 
-func readSupportedBoolSettings(device *jabra_DeviceInfo, scope settingScope) []boolSettingValue {
-	var capabilities *modelcatalog.Capabilities
-	var catalogErr error
-	if scope == settingScopeHeadset || scope == settingScopeDongle && exactDongleSettingProfile(device) {
-		capabilities, catalogErr = lookupDeviceModel(device)
-	}
-	return readBoolSettingsSnapshot(device, scope, capabilities, catalogErr, readBoolSetting)
-}
-
 func readBoolSettingsSnapshot(device *jabra_DeviceInfo, scope settingScope, capabilities *modelcatalog.Capabilities, catalogErr error, read func(*jabra_DeviceInfo, boolSettingDefinition) (bool, error)) []boolSettingValue {
 	values := make([]boolSettingValue, 0, len(settingDefinitions(scope)))
 	seen := make(map[string]struct{})
@@ -892,12 +1036,14 @@ func readBoolSettingsSnapshot(device *jabra_DeviceInfo, scope settingScope, capa
 		catalogMatched := scope != settingScopeHeadset || len(definition.CatalogProperties) == 0
 		var metadata settingCatalogMetadata
 		var property modelcatalog.Property
-		if (scope == settingScopeHeadset || definition.Link390Config) && catalogErr == nil {
+		if catalogErr == nil && capabilities != nil {
 			var matched bool
 			property, matched = firstCatalogProperty(capabilities, definition.CatalogProperties)
-			catalogMatched = matched
-			definition.Writable = definition.Writable && catalogAllowsBoolSettingWrite(definition, capabilities, property)
+			if scope == settingScopeHeadset || definition.Link390Config {
+				catalogMatched = matched
+			}
 			if matched {
+				definition.Writable = definition.Writable && catalogAllowsBoolSettingWrite(definition, capabilities, property)
 				metadata = bindSettingCatalogMetadata(device, definition.Key, definition.Destination, property, capabilities)
 			}
 		} else if scope == settingScopeHeadset && catalogErr != nil {
@@ -915,10 +1061,8 @@ func readBoolSettingsSnapshot(device *jabra_DeviceInfo, scope settingScope, capa
 			definition.ExpectedFirmware = capabilities.Firmware
 		}
 		reason := ""
-		editable := canEditBoolSetting(device, definition) && (scope != settingScopeHeadset || catalogErr == nil)
-		if scope == settingScopeHeadset && catalogErr != nil {
-			reason = "Model data is unavailable; this control is read-only."
-		} else if !editable {
+		editable := canEditBoolSetting(device, definition)
+		if !editable {
 			reason = boolSettingWriteReason(device, definition, wanted, capabilities, property)
 		}
 		values = append(values, boolSettingValue{
@@ -936,11 +1080,11 @@ func catalogAllowsBoolSettingWrite(definition boolSettingDefinition, capabilitie
 	if !catalogAllowsSettingWrite(property) {
 		return false
 	}
-	if definition.RequireExactProfile && !exactSettingProfile(capabilities) {
-		return false
-	}
 	if !definition.RequireBooleanChoices {
 		return true
+	}
+	if capabilities == nil {
+		return false
 	}
 	if !strings.EqualFold(property.Kind, "Enum") || len(property.PossibleValues) != 2 {
 		return false
@@ -991,25 +1135,9 @@ func readSupportedDeviceSettings(device *jabra_DeviceInfo, scope settingScope) [
 }
 
 func readSupportedDeviceSettingsForScope(device *jabra_DeviceInfo, scope settingScope, includeDefinitions bool) []deviceSettingValue {
-	// One catalog lookup per listing, including failures. Without this, an
-	// offline catalog adds a six-second wait for every snapshot that needs
-	// model data. Dongles without an exact profile keep their hand-written
-	// rows catalog-free; the lookup only feeds their definition rows.
-	var booleans []boolSettingValue
-	var choices []choiceSettingValue
-	var capabilities *modelcatalog.Capabilities
-	var catalogErr error
-	if scope == settingScopeHeadset || exactDongleSettingProfile(device) {
-		capabilities, catalogErr = lookupDeviceModel(device)
-		booleans = readBoolSettingsSnapshot(device, scope, capabilities, catalogErr, readBoolSetting)
-		choices = readChoiceSettingsSnapshot(device, choiceSettingDefinitions(scope), capabilities, catalogErr, readChoiceSettingPayload)
-	} else {
-		booleans = readSupportedBoolSettings(device, scope)
-		choices = readSupportedChoiceSettings(device, scope)
-		if includeDefinitions {
-			capabilities, catalogErr = lookupDeviceModel(device)
-		}
-	}
+	capabilities, catalogErr := lookupDeviceModel(device)
+	booleans := readBoolSettingsSnapshot(device, scope, capabilities, catalogErr, readBoolSetting)
+	choices := readChoiceSettingsSnapshot(device, choiceSettingDefinitions(scope), capabilities, catalogErr, readChoiceSettingPayload)
 	settings := make([]deviceSettingValue, 0, len(booleans)+len(choices))
 	for _, value := range booleans {
 		copy := value
@@ -1092,6 +1220,27 @@ func decodeSettingText(definition textSettingDefinition, payload []byte) (string
 	return string(payload), nil
 }
 
+func readTextSettingWithRetry(device *jabra_DeviceInfo, definition textSettingDefinition) (string, error) {
+	var lastErr error
+	for attempt := 0; attempt < 12; attempt++ {
+		candidate := refreshedSettingsDevice(device)
+		if definition.NeedsConfigMode {
+			candidate = reconnectedSettingsDevice(device)
+		}
+		value, err := readTextSetting(candidate, definition)
+		if err == nil {
+			return value, nil
+		}
+		lastErr = err
+		if !definition.NeedsConfigMode {
+			break
+		}
+		time.Sleep(time.Second)
+		scanAndAttachDevices()
+	}
+	return "", lastErr
+}
+
 func writeTextSetting(device *jabra_DeviceInfo, definition textSettingDefinition, value string) error {
 	value = strings.TrimSpace(value)
 	if !definition.Writable {
@@ -1101,13 +1250,31 @@ func writeTextSetting(device *jabra_DeviceInfo, definition textSettingDefinition
 	if err != nil {
 		return err
 	}
-	op := startSettingWriteEvidence(device, definition.Key)
-	if err := writeSettingPacket(device, definition.Key, op, definition.Destination, definition.Class, definition.Op, payload, false); err != nil {
+	if err := currentSettingDevice(device); err != nil {
+		return err
+	}
+	release, err := beginSettingTransaction()
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := checkExactDongleBeforeOpen(device); err != nil {
 		return fmt.Errorf("write %s: %w", definition.Key, err)
 	}
-	readBack, err := readTextSetting(device, definition)
+	if _, err := readTextSetting(device, definition); err != nil {
+		return fmt.Errorf("read %s before write: %w", definition.Key, err)
+	}
+	op := startSettingWriteEvidence(device, definition.Key)
+	if err := writeSettingPacket(device, definition.Key, op, definition.Destination, definition.Class, definition.Op, payload, definition.NeedsConfigMode); err != nil {
+		return fmt.Errorf("write %s: %w", definition.Key, err)
+	}
+	readBack, err := readTextSettingWithRetry(device, definition)
 	if err == nil {
-		err = verifySettingReadbackPart(device, definition.Key, definition.Destination)
+		target := refreshedSettingsDevice(device)
+		if definition.NeedsConfigMode {
+			target = reconnectedSettingsDevice(device)
+		}
+		err = verifySettingReadbackPart(target, definition.Key, definition.Destination)
 	}
 	if err != nil {
 		recordSettingEvidence(device, definition.Key, op, "setting-readback", err)

@@ -5,6 +5,11 @@ func rememberedPreviewIsReadOnly() bool {
 	return exists && !supportsExperimentalDongleWrites(dongle.productID)
 }
 
+func canForgetRememberedDevices() bool {
+	dongle, exists := selectedDongleSnapshot()
+	return exists && supportsRememberedForget(dongle.productID)
+}
+
 // The service owns pairing permission. Direct mode uses the same policy table.
 func dongleSearchConnectAllowed(device *jabra_DeviceInfo) bool {
 	if device == nil || !device.isDongle {

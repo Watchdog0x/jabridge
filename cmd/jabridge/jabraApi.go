@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -246,9 +247,10 @@ const (
 	gnpOpVersionEncoded byte = 0x0e // → 6 bytes (padding + major.minor.patch)
 
 	// Status and legacy-status operations.
-	gnpOpBattery     byte = 0x02 // STATUS__HS_BATTERY → [flags, level, ...]
-	gnpOpBusylight   byte = 0x22 // GET: query returns 0/1; SET: command with payload [0x01=on, 0x00=off]
-	gnpOpFeatureList byte = 0x2d // → 12 bytes capability bitmap
+	gnpOpBattery           byte = 0x02 // STATUS__HS_BATTERY → [flags, level, ...]
+	gnpOpBusyStatePresence byte = 0x08 // STATUS__BUSY_STATE → GET: [0|1]; SET: [busy, 0x01]
+	gnpOpBusylight         byte = 0x22 // legacy class 0x04 GET: [0|1]; SET: [0x01=on, 0x00=off]
+	gnpOpFeatureList       byte = 0x2d // → 12 bytes capability bitmap
 
 	// Current Jabra Device Pairing SDK command surface, recovered from the
 	// official managed package and kept separate from older device-specific
@@ -511,6 +513,10 @@ func gnpQueryPayloadWithDataTimeout(h *hidrawConn, destination, seq, class, op b
 
 // gnpCommand sends a GNP command (flag 0x80) and waits for ACK.
 func gnpCommand(h *hidrawConn, src, seq, class, op byte, payload []byte) error {
+	return gnpCommandTimeout(h, src, seq, class, op, payload, 5*time.Second)
+}
+
+func gnpCommandTimeout(h *hidrawConn, src, seq, class, op byte, payload []byte, timeout time.Duration) error {
 	permit, err := controlExchangePermit(h)
 	if err != nil {
 		return err
@@ -526,7 +532,7 @@ func gnpCommand(h *hidrawConn, src, seq, class, op byte, payload []byte) error {
 		return err
 	}
 	// Wait for ACK (byte[3]=0xca, byte[4]=0xff)
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		resp, err := h.read(time.Until(deadline))
 		if err != nil {
@@ -2197,44 +2203,182 @@ func decodeDeviceVariant(payload []byte) (string, bool) {
 
 // ── Busylight GNP control ────────────────────────────────────────────
 
+var (
+	busylightCommandTimeout     = 2 * time.Second
+	busylightReadbackTimeout    = 500 * time.Millisecond
+	busylightReadbackRetryDelay = 100 * time.Millisecond
+)
+
+type busylightTarget struct {
+	device        *jabra_DeviceInfo
+	transport     *jabra_DeviceInfo
+	destination   byte
+	wirelessChild bool
+}
+
+func resolveBusylightTarget(dev *jabra_DeviceInfo) (busylightTarget, bool) {
+	if dev == nil {
+		return busylightTarget{}, false
+	}
+	if dev.deviceConnection == deviceConnectionType_BT {
+		parent := deviceForID(dev.parentDeviceID)
+		if !isWirelessChildParent(parent) || parent.hidrawPath == "" {
+			return busylightTarget{}, false
+		}
+		return busylightTarget{
+			device:        dev,
+			transport:     parent,
+			destination:   4,
+			wirelessChild: true,
+		}, true
+	}
+	transport := dev
+	dest := gnpSrcHost
+	if dev.isDongle {
+		dest = gnpSrcDongle
+	} else if part, ok := findControlPart(dev, "headset"); ok && part.Address != 0 {
+		dest = part.Address
+		if part.Path != "" && part.Path != dev.hidrawPath {
+			cloned := cloneDeviceInfo(dev)
+			cloned.hidrawPath = part.Path
+			transport = cloned
+		}
+	} else if dev.gnpDestinationKnown && dev.gnpDestination != 0 {
+		dest = dev.gnpDestination
+	} else if firmwaretool.IsEngageDECTBase(dev.productID) {
+		dest = gnpSrcDongle
+	}
+	if transport.hidrawPath == "" {
+		return busylightTarget{}, false
+	}
+	return busylightTarget{
+		device:      dev,
+		transport:   transport,
+		destination: dest,
+	}, true
+}
+
+func selectBusylightTarget() (busylightTarget, error) {
+	if headset, ok := selectedHeadsetSnapshot(); ok {
+		if target, valid := resolveBusylightTarget(headset); valid {
+			return target, nil
+		}
+	}
+	snaps := deviceSnapshots()
+	ordered := make([]*jabra_DeviceInfo, 0, len(snaps))
+	for _, d := range snaps {
+		if d != nil {
+			ordered = append(ordered, d)
+		}
+	}
+	sort.Slice(ordered, func(i, j int) bool {
+		return ordered[i].deviceID < ordered[j].deviceID
+	})
+	for _, d := range ordered {
+		if d.isDongle {
+			continue
+		}
+		if target, valid := resolveBusylightTarget(d); valid {
+			return target, nil
+		}
+	}
+	if dongle, ok := selectedDongleSnapshot(); ok {
+		if target, valid := resolveBusylightTarget(dongle); valid {
+			return target, nil
+		}
+	}
+	for _, d := range ordered {
+		if !d.isDongle {
+			continue
+		}
+		if target, valid := resolveBusylightTarget(d); valid {
+			return target, nil
+		}
+	}
+	return busylightTarget{}, fmt.Errorf("busylight: no connected Jabra device with management interface: %w", ErrNotSupported)
+}
+
+func isBusylightFallbackError(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := err.Error()
+	return strings.Contains(text, "GNP NAK:") || strings.Contains(text, "timeout") || strings.Contains(text, "timed out")
+}
+
+func busylightStateWord(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
+}
+
+func verifyBusylightPresenceReadback(h *hidrawConn, dest byte, want bool) error {
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 && busylightReadbackRetryDelay > 0 {
+			time.Sleep(busylightReadbackRetryDelay)
+		}
+		payload, err := gnpQueryPayloadWithDataTimeout(h, dest, nextSeq(), gnpClassStatus, gnpOpBusyStatePresence, nil, busylightReadbackTimeout)
+		if err != nil || len(payload) == 0 {
+			// Accept the write ACK when the device does not answer 0x12/0x08 readback.
+			return nil
+		}
+		got := payload[0] != 0
+		if got == want {
+			return nil
+		}
+		if attempt == 1 {
+			return fmt.Errorf("busylight: device readback remained %s", busylightStateWord(got))
+		}
+	}
+	return nil
+}
+
 // jabraBusylightSender sends busylight commands via GNP.
 // Implements daemon.BusylightSender interface.
 type jabraBusylightSender struct{}
 
 func (s *jabraBusylightSender) SetBusylight(on bool) error {
-	if !experimentalDeviceWritesEnabled() {
-		return fmt.Errorf("busylight device write disabled; set %s=1 only after hardware validation", experimentalWritesEnv)
-	}
-	// Find device with hidraw (prefer dongle for busylight LED)
-	var dev *jabra_DeviceInfo
-	for _, d := range deviceSnapshots() {
-		if d.hidrawPath != "" {
-			dev = d
-			break
-		}
-	}
-	if dev == nil {
-		return fmt.Errorf("busylight: no device with hidraw")
+	target, err := selectBusylightTarget()
+	if err != nil {
+		return err
 	}
 
-	h, err := openDeviceHidrawResult(dev)
+	h, err := openDeviceHidrawResult(target.transport)
 	if err != nil {
 		return fmt.Errorf("busylight: %w", err)
 	}
 	defer h.close()
 
-	payload := byte(0x00)
+	busy := byte(0x00)
 	if on {
-		payload = 0x01
+		busy = 0x01
 	}
 
-	// Busylight: class=0x04, op=0x22, src=dongle(0x01) or host(0x08)
-	// Try dongle src first, fall back to host
-	for _, src := range []byte{gnpSrcDongle, gnpSrcHost} {
-		err := gnpCommand(h, src, nextSeq(), gnpClassLegacyStatus, gnpOpBusylight, []byte{payload})
+	// Primary command: official Jabra busyStatePresence (STATUS__BUSY_STATE,
+	// class 0x12, op 0x08, payload [busy, 0x01]).
+	err = gnpCommandTimeout(h, target.destination, nextSeq(), gnpClassStatus, gnpOpBusyStatePresence, []byte{busy, 0x01}, busylightCommandTimeout)
+	if err == nil {
+		return verifyBusylightPresenceReadback(h, target.destination, on)
+	}
+	if !isBusylightFallbackError(err) {
+		return fmt.Errorf("busylight: %w", err)
+	}
+
+	// Legacy fallback: class 0x04, op 0x22, payload [busy] on the resolved
+	// destination, plus dongle address 0x01 when routing to a wireless headset.
+	legacyDestinations := []byte{target.destination}
+	if target.wirelessChild && target.destination != gnpSrcDongle {
+		legacyDestinations = append(legacyDestinations, gnpSrcDongle)
+	}
+	for _, dest := range legacyDestinations {
+		err = gnpCommandTimeout(h, dest, nextSeq(), gnpClassLegacyStatus, gnpOpBusylight, []byte{busy}, busylightCommandTimeout)
 		if err == nil {
 			return nil
 		}
+		if !isBusylightFallbackError(err) {
+			return fmt.Errorf("busylight: %w", err)
+		}
 	}
-	return fmt.Errorf("busylight: no src address accepted")
+	return fmt.Errorf("busylight: device does not support busylight control: %w", ErrNotSupported)
 }

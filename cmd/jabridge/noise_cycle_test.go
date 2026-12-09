@@ -45,7 +45,7 @@ func FuzzNoiseCycleReply(f *testing.F) {
 }
 
 func TestNoiseCycleBashCompletion(t *testing.T) {
-	values := []string{"off,hearthrough,anc"}
+	values := []string{"off,hearthrough", "off,anc", "hearthrough,anc", "off,hearthrough,anc"}
 	for _, test := range []struct {
 		words string
 		index string
@@ -151,12 +151,12 @@ func TestNoiseCycleCatalogAndClientGuard(t *testing.T) {
 	if info.Kind != "choice" || info.Key != "noise-cycle" || len(info.Choices) != 1 || info.Value != "Off, HearThrough, ANC" || !info.Editable {
 		t.Fatal("incorrect TUI/IPC control", info)
 	}
-	readonly, supported := choiceSettingForCatalog(original, property, false)
-	if !supported || readonly.Writable {
-		t.Fatal("fallback firmware profile enabled a cycle write")
+	fallback, supported := choiceSettingForCatalog(original, property, false)
+	if !supported || !fallback.Writable {
+		t.Fatal("fallback firmware profile blocked a cycle write")
 	}
 	property.Access = "ReadOnly"
-	readonly, supported = choiceSettingForCatalog(original, property, true)
+	readonly, supported := choiceSettingForCatalog(original, property, true)
 	if !supported || readonly.Writable {
 		t.Fatal("read-only catalog enabled a cycle write")
 	}

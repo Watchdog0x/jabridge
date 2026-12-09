@@ -29,6 +29,7 @@ type NodeProps struct {
 	ProfileName       string      `json:"device.profile.name"`
 	MediaClass        string      `json:"media.class"`
 	AppName           string      `json:"application.name"`
+	ProcessBinary     string      `json:"application.process.binary"`
 	MediaRole         string      `json:"media.role"`
 	NodeName          string      `json:"node.name"`
 	NodeDescription   string      `json:"node.description"`

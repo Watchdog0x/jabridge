@@ -152,8 +152,8 @@ func TestEngage75ImageSweepIsOp0OnlyAndPreservesApplications(t *testing.T) {
 			}
 		}
 		head := observations[1].Info
-		if head.Mode != 1 || head.SectorSize != 65536 || head.WriteSize != 1001 {
-			t.Fatal("observed geometry/mode not preserved", head)
+		if head.Mode != 1 || head.SectorSize != rawSector || head.WriteSize != 1001 {
+			t.Fatal("observed non-base geometry/mode not preserved", rawSector, head)
 		}
 		if !w.head.applicationMode || !w.mmi.applicationMode || !reflect.DeepEqual(originalVersions, []string{w.base.version, w.head.version, w.mmi.version}) || len(w.boots) != 0 || w.saved != nil {
 			t.Fatal("identity sweep changed original applications or recovery")

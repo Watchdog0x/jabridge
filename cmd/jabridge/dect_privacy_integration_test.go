@@ -73,7 +73,7 @@ func TestDECTRealResultPrivacyThroughRPCDebugAndHistory(t *testing.T) {
 	}
 	var reporterDebug bytes.Buffer
 	writeNativeDiagnostic(&reporterDebug, backend.client)
-	for _, want := range []string{"answered its version (4.4.1)", "DECT headset presence", "docked per its version reply", "DECT later identity blockers", "display 3 serial (0x01)"} {
+	for _, want := range []string{"DECT headset presence", "docked per its version reply", "deferred to bootloader verification before flashing", "one installer identity attempt would pass"} {
 		if !strings.Contains(reporterDebug.String(), want) {
 			t.Errorf("reporter evidence missing after service/RPC/debug: %s", want)
 		}

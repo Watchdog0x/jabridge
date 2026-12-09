@@ -1,6 +1,7 @@
 package firmware
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/hex"
@@ -213,22 +214,56 @@ func identifyCSRConnectionForLanguage(ctx context.Context, transport csrStageIO,
 			fail("firmware version", err)
 			continue
 		}
-		language, languageErr := session.query(ctx, 0x13, languageOpcode)
-		var languageID uint16
-		if languageErr == nil && len(language) == 2 {
-			languageID = binary.LittleEndian.Uint16(language)
-		}
-		if !protocol7 && languageID == 0 {
-			continue
-		}
 		protocols, err := session.query(ctx, 2, 0x14)
 		if err != nil || len(protocols) == 0 || len(protocols) > 16 {
 			fail("firmware update protocol", err)
 			continue
 		}
+		var languageID uint16
+		var tunesVersion string
+		if protocol7 {
+			language, languageErr := session.query(ctx, 0x13, languageOpcode)
+			if languageErr == nil && len(language) == 2 {
+				languageID = binary.LittleEndian.Uint16(language)
+			}
+		} else if languageOpcode == 0x74 {
+			language, languageErr := session.query(ctx, 0x13, 0x74)
+			if languageErr == nil && len(language) == 2 {
+				languageID = binary.LittleEndian.Uint16(language)
+			}
+			if languageID == 0 {
+				continue
+			}
+		} else {
+			opOrder := []byte{languageOpcode, 0x74}
+			if bytes.Contains(protocols, []byte{17}) {
+				opOrder = []byte{0x74, languageOpcode}
+			}
+			for _, op := range opOrder {
+				language, languageErr := session.query(ctx, 0x13, op)
+				if languageErr == nil && len(language) == 2 {
+					languageID = binary.LittleEndian.Uint16(language)
+					if languageID != 0 {
+						break
+					}
+				}
+			}
+			if languageID == 0 {
+				continue
+			}
+			if bytes.Contains(protocols, []byte{17}) {
+				if rawTunes, tuneErr := session.query(ctx, 2, 0x21); tuneErr == nil {
+					if text, decErr := decodeExtendedIdentityString(rawTunes); decErr == nil {
+						if _, verErr := parseVersionTriplet(text); verErr == nil {
+							tunesVersion = text
+						}
+					}
+				}
+			}
+		}
 		matches = append(matches, csrExtendedConnection{IO: transport, Address: address, ReportSize: reportSize, Close: closeConnection, Identity: csrExtendedIdentity{
 			PID: device.ProductID, Port: device.SysPath, Attachment: device.attachment.fingerprint, Serial: serialText,
-			Variant: hex.EncodeToString(variant[1:]), Version: versionText, Language: languageID, FirmwareProtocols: protocols,
+			Variant: hex.EncodeToString(variant[1:]), Version: versionText, Language: languageID, TunesVersion: tunesVersion, FirmwareProtocols: protocols,
 		}})
 	}
 	if len(matches) != 1 {

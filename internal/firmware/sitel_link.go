@@ -14,11 +14,20 @@ type sitelLink struct {
 	io                               csrStageIO
 	in, out                          sitelHIDLayout
 	txFragment, txMessage, rxMessage byte
+	fwuSequence                      byte
 	rx                               sitelHIDAssembler
 	queued                           [][]byte
 	ready                            bool
 	timeout                          time.Duration
 	lastWriteComplete                bool
+}
+
+func (l *sitelLink) nextFWUSequence() byte {
+	l.fwuSequence++
+	if l.fwuSequence == 0 {
+		l.fwuSequence++
+	}
+	return l.fwuSequence
 }
 
 func (l *sitelLink) control(ctx context.Context, kind, value byte) error {
@@ -48,6 +57,7 @@ func (l *sitelLink) start(ctx context.Context) error {
 	l.txMessage = 0
 	l.rxMessage = 0
 	l.txFragment = 0
+	l.fwuSequence = 0
 	l.rx = sitelHIDAssembler{layout: l.in}
 	for attempt := 0; attempt < 5; attempt++ {
 		if err := l.control(ctx, 1, 0); err != nil {
@@ -125,23 +135,34 @@ func (l *sitelLink) pump(ctx context.Context) (ack byte, isAck bool, idleTimeout
 	if err != nil {
 		return 0, false, false, err
 	}
-	if !message.Complete {
-		return 0, false, false, nil
-	}
-	if message.Sequence != l.rxMessage && message.Sequence != l.rxMessage-1 {
-		return 0, false, false, errors.New("sitel message sequence mismatch")
-	}
-	if err := l.control(ctx, 5, message.Sequence); err != nil {
-		return 0, false, false, err
-	}
-	if message.Sequence == l.rxMessage {
-		l.rxMessage++
-		if len(message.Payload) > 0 {
-			if len(l.queued) >= 32 {
-				return 0, false, false, errors.New("sitel reply queue overflow")
-			}
-			l.queued = append(l.queued, message.Payload)
+	deliver := func(msg sitelHIDMessage) error {
+		if !msg.Complete {
+			return nil
 		}
+		if msg.Sequence != l.rxMessage && msg.Sequence != l.rxMessage-1 {
+			return errors.New("sitel message sequence mismatch")
+		}
+		if err := l.control(ctx, 5, msg.Sequence); err != nil {
+			return err
+		}
+		if msg.Sequence == l.rxMessage {
+			l.rxMessage++
+			if len(msg.Payload) > 0 {
+				if len(l.queued) >= 32 {
+					return errors.New("sitel reply queue overflow")
+				}
+				l.queued = append(l.queued, msg.Payload)
+			}
+		}
+		return nil
+	}
+	if message.Truncated != nil {
+		if err := deliver(*message.Truncated); err != nil {
+			return 0, false, false, err
+		}
+	}
+	if err := deliver(message); err != nil {
+		return 0, false, false, err
 	}
 	return 0, false, false, nil
 }
@@ -217,13 +238,10 @@ type sitelRequester struct {
 }
 
 func (s *sitelRequester) request(ctx context.Context, opcode byte, payload []byte) ([]byte, error) {
-	if s.address == 0 || s.timeout <= 0 || len(payload) > 1024 {
+	if s.link == nil || s.address == 0 || s.timeout <= 0 || len(payload) > 1024 {
 		return nil, errors.New("invalid Sitel request")
 	}
-	s.sequence++
-	if s.sequence == 0 {
-		s.sequence++
-	}
+	s.sequence = s.link.nextFWUSequence()
 	// Variable block requests have a fixed minimum GNP length; the HP envelope
 	// carries their complete size, which can exceed GNP's six-bit length field.
 	length := 6 + len(payload)

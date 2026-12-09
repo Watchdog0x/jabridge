@@ -166,15 +166,11 @@ func TestModelBoundControlsEditableThroughIPCWithoutFlags(t *testing.T) {
 }
 
 func TestSnapshotRefusalsExplainWhyWithoutAdjustmentAdvice(t *testing.T) {
-	for _, cause := range []string{"fallback", "unread firmware", "vendor read-only", "wrong boolean choices", "unsupported equalizer"} {
+	for _, cause := range []string{"vendor read-only", "wrong boolean choices", "unsupported equalizer"} {
 		t.Run(cause, func(t *testing.T) {
 			profile := editableProfileForTest(t)
-			reason := "exact firmware"
+			reason := ""
 			switch cause {
-			case "fallback":
-				profile.ExactFirmwareProfile = false
-			case "unread firmware":
-				profile.DeviceFirmware = ""
 			case "vendor read-only":
 				for key, property := range profile.Properties {
 					property.Access = "ReadOnly"
@@ -208,6 +204,25 @@ func TestSnapshotRefusalsExplainWhyWithoutAdjustmentAdvice(t *testing.T) {
 			}
 		})
 	}
+	for _, cause := range []string{"fallback", "unread firmware"} {
+		t.Run(cause+" allows edits", func(t *testing.T) {
+			profile := editableProfileForTest(t)
+			if cause == "fallback" {
+				profile.ExactFirmwareProfile = false
+			} else {
+				profile.DeviceFirmware = ""
+			}
+			values := editableSnapshotForTest(t, profile, []byte{3, 2, 1, 0}, "3.2.0")
+			if len(values) == 0 {
+				t.Fatal("no settings returned")
+			}
+			for _, setting := range values {
+				if !setting.editable() {
+					t.Fatalf("%s blocked writable setting %s: %s", cause, setting.key(), setting.help())
+				}
+			}
+		})
+	}
 }
 
 func TestNoiseCycleSnapshotOffersOnlyMeaningfulChanges(t *testing.T) {
@@ -218,11 +233,8 @@ func TestNoiseCycleSnapshotOffersOnlyMeaningfulChanges(t *testing.T) {
 		if !ok {
 			t.Fatal("cycle missing")
 		}
-		if value.editable() != (len(current) == 3) {
-			t.Fatal("no-op cycle was offered as an edit, or full cycle was lost", value.help())
-		}
-		if len(current) == 4 && !strings.Contains(value.help(), "Other combinations") {
-			t.Fatal("single-choice cycle had no explanation")
+		if !value.editable() || len(value.Choice.Definition.Choices) != 4 {
+			t.Fatal("multi-mode cycle choices missing", value.editable(), value.Choice.Definition.Choices)
 		}
 	}
 	definition := equalizerDefinitionForTest(t, 0)
