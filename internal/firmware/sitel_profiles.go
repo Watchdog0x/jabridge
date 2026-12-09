@@ -15,6 +15,11 @@ type sitelProfile struct {
 	BootPID           uint16
 	ImageTargets      []byte
 	LegacySingleImage bool
+	// AreaOnlyImage marks a package whose HEX covers the whole flash while
+	// the loader advertises only the application area. The Evolve2 Deskstand
+	// 1.10.0 HEX also carries its bootloader (0x8000000..0x80069b0) and two
+	// end-of-flash words; only the advertised area is written.
+	AreaOnlyImage bool
 }
 
 var sitelProfiles = []sitelProfile{
@@ -41,7 +46,7 @@ var sitelProfiles = []sitelProfile{
 	{Name: "Jabra Biz 1100", RuntimePIDs: []uint16{0x2329, 0x232a}, BootPID: 0x2328, ImageTargets: []byte{3}, LegacySingleImage: true},
 	{Name: "Jabra Biz 1500 MS", RuntimePIDs: []uint16{0x232c, 0x232d}, BootPID: 0x232b, ImageTargets: []byte{3}, LegacySingleImage: true},
 	{Name: "Jabra Link 950", RuntimePIDs: []uint16{0x4040}, BootPID: 0x4041, ImageTargets: []byte{3}, LegacySingleImage: true},
-	{Name: "Jabra Evolve2 Deskstand", RuntimePIDs: []uint16{0xc0dd, 0xc0df, 0xc0e0}, BootPID: 0xc0de, ImageTargets: []byte{3}, LegacySingleImage: true},
+	{Name: "Jabra Evolve2 Deskstand", RuntimePIDs: []uint16{0xc0dd, 0xc0df, 0xc0e0}, BootPID: 0xc0de, ImageTargets: []byte{3}, LegacySingleImage: true, AreaOnlyImage: true},
 }
 
 func (p sitelProfile) runtime(pid uint16) bool { return containsPID(p.RuntimePIDs, pid) }
