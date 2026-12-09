@@ -103,6 +103,10 @@ type SettingInfo struct {
 	RequiresRestart *bool           `json:"requiresRestart,omitempty"`
 	Kind            string          `json:"kind,omitempty"`
 	MaxBytes        int             `json:"maxBytes,omitempty"`
+	Numeric         bool            `json:"numeric,omitempty"`
+	HasBounds       bool            `json:"hasBounds,omitempty"`
+	Min             int             `json:"min,omitempty"`
+	Max             int             `json:"max,omitempty"`
 	Target          *SettingTarget  `json:"target,omitempty"`
 	MayRestart      bool            `json:"mayRestart,omitempty"`
 	Component       string          `json:"component,omitempty"`
