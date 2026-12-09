@@ -63,6 +63,11 @@ type sitelHIDMessage struct {
 	// HpRxMessage 0x400-length truncation quirk when a new 0x30 start frame
 	// arrives. Callers must acknowledge and deliver Truncated before this message.
 	Truncated *sitelHIDMessage
+	// Dropped records an unfinished non-truncated message discarded under
+	// vendorDECT when a new 0x30 start frame arrived.
+	Dropped         bool
+	DroppedSequence byte
+	NextSequence    byte
 }
 
 type sitelHIDAssembler struct {
@@ -73,6 +78,9 @@ type sitelHIDAssembler struct {
 	total           int
 	messageSequence byte
 	active          bool
+	// vendorDECT follows Jabra's updater for Engage 75 sessions: a new message
+	// start drops any other unfinished message instead of failing the link.
+	vendorDECT bool
 }
 
 func (a *sitelHIDAssembler) resetMessage() { a.pending = nil; a.total = 0; a.active = false }
@@ -110,27 +118,37 @@ func (a *sitelHIDAssembler) Push(raw []byte) (result sitelHIDMessage, err error)
 		return result, errors.New("sitel HID fragment sequence mismatch")
 	}
 	var (
-		data      []byte
-		truncated *sitelHIDMessage
+		data            []byte
+		truncated       *sitelHIDMessage
+		dropped         bool
+		droppedSequence byte
+		nextSequence    byte
 	)
 	switch raw[1] >> 4 {
 	case 3:
 		if a.active {
-			if !a.isTruncatedHeadsetReply() {
+			switch {
+			case a.isTruncatedHeadsetReply():
+				payload := append([]byte(nil), a.pending...)
+				if payload[4] == 15 && payload[5] == 1 {
+					if len(payload) >= 23 {
+						if exact := 6 + 17 + int(payload[21]) + int(payload[22]); exact <= len(payload) {
+							payload = payload[:exact]
+						}
+					}
+				} else if n := int(payload[3] & 0x3f); n >= 6 && n <= len(payload) {
+					payload = payload[:n]
+				}
+				truncated = &sitelHIDMessage{Payload: payload, Sequence: a.messageSequence, Complete: true}
+				a.resetMessage()
+			case a.vendorDECT:
+				dropped = true
+				droppedSequence = a.messageSequence
+				nextSequence = raw[4]
+				a.resetMessage()
+			default:
 				return result, errors.New("new Sitel message interrupted an incomplete message")
 			}
-			payload := append([]byte(nil), a.pending...)
-			if payload[4] == 15 && payload[5] == 1 {
-				if len(payload) >= 23 {
-					if exact := 6 + 17 + int(payload[21]) + int(payload[22]); exact <= len(payload) {
-						payload = payload[:exact]
-					}
-				}
-			} else if n := int(payload[3] & 0x3f); n >= 6 && n <= len(payload) {
-				payload = payload[:n]
-			}
-			truncated = &sitelHIDMessage{Payload: payload, Sequence: a.messageSequence, Complete: true}
-			a.resetMessage()
 		}
 		total := int(binary.LittleEndian.Uint16(raw[2:4]))
 		if total > a.layout.MaxMessage {
@@ -158,5 +176,8 @@ func (a *sitelHIDAssembler) Push(raw []byte) (result sitelHIDMessage, err error)
 		a.resetMessage()
 	}
 	result.Truncated = truncated
+	result.Dropped = dropped
+	result.DroppedSequence = droppedSequence
+	result.NextSequence = nextSequence
 	return result, nil
 }

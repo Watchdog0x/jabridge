@@ -181,6 +181,9 @@ func bindSitelDECTRecovery(state *firmwareRecoveryState, identity sitelDECTIdent
 		if err := validSitelDECTRecovery(*state); err != nil {
 			return err
 		}
+		if state.USBSerialSHA256 != "" && state.USBSerialSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(device.Serial))) {
+			return errors.New("DECT USB serial changed during recovery")
+		}
 		headMatch := sitelIdentityMatchesDeferred(state.SitelDECT.HeadsetIdentitySHA256, state.SitelDECT.HeadsetDeferredFields, identity.Headset)
 		if headMatch && state.SitelDECT.HeadsetDeferredFields&sitelIdentityFieldPID != 0 && identity.Headset.PID != 0 {
 			headMatch = identity.Headset.PID == archive.Profile.HeadsetImagePID || SupportsWirelessFirmware(identity.Base.PID, identity.Headset.PID)
@@ -341,18 +344,29 @@ func prepareSitelDECTTransferPolicy(ctx context.Context, backend sitelDECTBacken
 		}
 	}
 	byTarget := map[byte]sitelDECTPrepared{}
-	for _, address := range archive.Profile.endpoints() {
+	vendor := archive.Engage75 != nil && !preview
+	addresses := archive.Profile.endpoints()
+	vendorInfo := map[byte]sitelDeviceInfo{}
+	if vendor {
+		// Jabra's updater discovers the base, then the display, then the
+		// headset. Read all three before any area request, so a changed image
+		// stops preparation before anything else is sent.
+		addresses = []byte{1, engage75DisplayAddress, dectHeadsetAddress}
+		for _, address := range addresses {
+			peer := connection.peer(address)
+			if observation, ok := verified[address]; ok {
+				peer = observation.peer
+			}
+			info, err := engage75VendorEndpointInfo(ctx, backend, peer, address, uint32(JabraVendorID)<<16|uint32(dectImagePID(archive.Profile, address)))
+			if err != nil {
+				return nil, err
+			}
+			vendorInfo[address] = info
+		}
+	}
+	for _, address := range addresses {
 		peer := connection.peer(address)
-		expectedPID := archive.Profile.BootPID
-		if address == 10 {
-			expectedPID = archive.Profile.HeadsetImagePID
-		}
-		if address == 3 {
-			expectedPID = archive.Profile.MMIImagePID
-		}
-		if address == 2 {
-			expectedPID = archive.Profile.USBImagePID
-		}
+		expectedPID := dectImagePID(archive.Profile, address)
 		var info sitelDeviceInfo
 		observation, haveInfo := verified[address]
 		if haveInfo {
@@ -364,68 +378,72 @@ func prepareSitelDECTTransferPolicy(ctx context.Context, backend sitelDECTBacken
 		if preview {
 			peer = engage75PreviewPeer{next: peer, address: address, transitionFrom: 1}
 		}
-		ready, cancel := context.WithTimeout(ctx, sitelDECTModeSwitchTimeout)
-		switched := false
-		for {
-			reqCtx := ready
-			var stopPoll context.CancelFunc
-			if switched {
-				reqCtx, stopPoll = context.WithTimeout(ready, sitelDECTModeSwitchPollTimeout)
-			}
-			data, err := peer.request(reqCtx, 0, nil)
-			if stopPoll != nil {
-				stopPoll()
-			}
-			if err != nil {
-				if switched && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errSitelRejected)) && ready.Err() == nil && ctx.Err() == nil {
-					if sleepErr := backend.sleep(ready, sitelDECTModeSwitchPollGap); sleepErr != nil {
-						cancel()
-						return nil, fmt.Errorf("prepare DECT endpoint (address %d, wait after mode-switch poll retry, op 0x00): %w", address, sleepErr)
-					}
-					continue
-				}
-				cancel()
-				stage := "bootloader GetInfo"
+		if vendor {
+			info = vendorInfo[address]
+		} else {
+			ready, cancel := context.WithTimeout(ctx, sitelDECTModeSwitchTimeout)
+			switched := false
+			for {
+				reqCtx := ready
+				var stopPoll context.CancelFunc
 				if switched {
-					stage = "bootloader mode-switch poll"
+					reqCtx, stopPoll = context.WithTimeout(ready, sitelDECTModeSwitchPollTimeout)
 				}
-				return nil, fmt.Errorf("prepare DECT endpoint (address %d, %s, op 0x00): %w", address, stage, err)
-			}
-			info, err = decodeSitelInfoForEndpoint(data, address == 1)
-			if err != nil {
-				cancel()
-				return nil, fmt.Errorf("prepare DECT endpoint (address %d, decode op 0x00): %w", address, err)
-			}
-			if info.ID != uint32(JabraVendorID)<<16|uint32(expectedPID) {
-				cancel()
-				return nil, fmt.Errorf("prepare DECT endpoint (address %d, op 0x00): DECT bootloader component image ID mismatch", address)
-			}
-			if preview && info.Mode > 1 {
-				cancel()
-				return nil, fmt.Errorf("prepare DECT endpoint (address %d, op 0x00): unsupported Engage 75 preview program mode", address)
-			}
-			if info.Mode != 1 {
-				break
-			}
-			if address == archive.Profile.carrier() {
-				cancel()
-				return nil, fmt.Errorf("prepare DECT endpoint (address %d, op 0x00): DECT base is still in application mode", address)
-			}
-			delay := sitelDECTModeSwitchPollGap
-			if !switched {
-				if _, err := peer.request(ready, 5, []byte{3}); err != nil {
+				data, err := peer.request(reqCtx, 0, nil)
+				if stopPoll != nil {
+					stopPoll()
+				}
+				if err != nil {
+					if switched && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errSitelRejected)) && ready.Err() == nil && ctx.Err() == nil {
+						if sleepErr := backend.sleep(ready, sitelDECTModeSwitchPollGap); sleepErr != nil {
+							cancel()
+							return nil, fmt.Errorf("prepare DECT endpoint (address %d, wait after mode-switch poll retry, op 0x00): %w", address, sleepErr)
+						}
+						continue
+					}
 					cancel()
-					return nil, fmt.Errorf("prepare DECT endpoint (address %d, mode switch, op 0x05): %w", address, err)
+					stage := "bootloader GetInfo"
+					if switched {
+						stage = "bootloader mode-switch poll"
+					}
+					return nil, fmt.Errorf("prepare DECT endpoint (address %d, %s, op 0x00): %w", address, stage, err)
 				}
-				switched = true
-				delay = sitelDECTModeSwitchSettle
+				info, err = decodeSitelInfoForEndpoint(data, address == 1)
+				if err != nil {
+					cancel()
+					return nil, fmt.Errorf("prepare DECT endpoint (address %d, decode op 0x00): %w", address, err)
+				}
+				if info.ID != uint32(JabraVendorID)<<16|uint32(expectedPID) {
+					cancel()
+					return nil, fmt.Errorf("prepare DECT endpoint (address %d, op 0x00): DECT bootloader component image ID mismatch", address)
+				}
+				if preview && info.Mode > 1 {
+					cancel()
+					return nil, fmt.Errorf("prepare DECT endpoint (address %d, op 0x00): unsupported Engage 75 preview program mode", address)
+				}
+				if info.Mode != 1 {
+					break
+				}
+				if address == archive.Profile.carrier() {
+					cancel()
+					return nil, fmt.Errorf("prepare DECT endpoint (address %d, op 0x00): DECT base is still in application mode", address)
+				}
+				delay := sitelDECTModeSwitchPollGap
+				if !switched {
+					if _, err := peer.request(ready, 5, []byte{3}); err != nil {
+						cancel()
+						return nil, fmt.Errorf("prepare DECT endpoint (address %d, mode switch, op 0x05): %w", address, err)
+					}
+					switched = true
+					delay = sitelDECTModeSwitchSettle
+				}
+				if err := backend.sleep(ready, delay); err != nil {
+					cancel()
+					return nil, fmt.Errorf("prepare DECT endpoint (address %d, wait for bootloader mode): %w", address, err)
+				}
 			}
-			if err := backend.sleep(ready, delay); err != nil {
-				cancel()
-				return nil, fmt.Errorf("prepare DECT endpoint (address %d, wait for bootloader mode): %w", address, err)
-			}
+			cancel()
 		}
-		cancel()
 		if preview {
 			peer = engage75PreviewPeer{next: rawPeer, address: address, loaderInfo: &info}
 		}
@@ -466,7 +484,12 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 	}
 	checkpoint := func(phase string) error { state.Phase = phase; return save() }
 	profile := archive.Profile
-	if state.USBSerialSHA256 != "" && state.USBSerialSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(device.Serial))) {
+	// A base in update mode has no USB serial (the Engage 75 enumerates as
+	// "Jabra Engage 75 Firmware Upgrade" without one). There recovery is
+	// bound by USB port and loader identity, and the post-restart identity
+	// check compares the serial again.
+	updateMode := device.ProductID == profile.BootPID && device.Serial == ""
+	if state.USBSerialSHA256 != "" && !updateMode && state.USBSerialSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(device.Serial))) {
 		return errors.New("DECT USB serial changed during recovery")
 	}
 	if profile.runtime(device.ProductID) {
@@ -477,10 +500,17 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 		if archive.Engage75 != nil && identity.RadioVersion == "" && (state.Protocol != 4 || state.SitelDECT == nil || state.SitelDECT.RadioRevision == 0 || state.Phase == "entering-bootloader") {
 			return errors.New("engage 75 radio version is unavailable without a bound recovery record")
 		}
-		if err := bindSitelDECTRecovery(state, identity, device, archive); err != nil {
+		fresh := state.Protocol == 0
+		candidate := *state
+		if state.SitelDECT != nil {
+			copyDECT := *state.SitelDECT
+			candidate.SitelDECT = &copyDECT
+		}
+		if err := bindSitelDECTRecovery(&candidate, identity, device, archive); err != nil {
 			return fmt.Errorf("bind DECT recovery state (phase %s): %w", dectInstallPhase(state.Phase), err)
 		}
-		if state.Phase == "booting-runtime" && dectVersionsMatch(identity, archive) && (archive.Engage75 == nil || state.SitelDECT.SettingsVerified) {
+		if candidate.Phase == "booting-runtime" && dectVersionsMatch(identity, archive) && (archive.Engage75 == nil || candidate.SitelDECT.SettingsVerified) {
+			*state = candidate
 			return nil
 		}
 		for _, image := range archive.Images {
@@ -491,15 +521,27 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 		if archive.Engage75 != nil && compareVersions(identity.RadioVersion, archive.Manifest.Version) > 0 {
 			return errors.New("engage 75 radio is newer than this archive; refusing a downgrade")
 		}
+		if archive.Engage75 != nil && fresh && dectVersionsMatch(identity, archive) {
+			// Jabra's updater stops as soon as the base runs the archive
+			// version. Checking every component keeps that stop without
+			// leaving a headset that is behind its base stuck there.
+			return fmt.Errorf("engage 75 already runs %s on every component; nothing to update", archive.Manifest.Version)
+		}
+		*state = candidate
 		if err := checkpoint("entering-bootloader"); err != nil {
 			return fmt.Errorf("save DECT checkpoint (phase %s): %w", dectInstallPhase(state.Phase), err)
 		}
 		if err := backend.enter(ctx, device, identity.Base.Address); err != nil {
 			return fmt.Errorf("enter DECT bootloader (phase %s, address %d, class 0x07, op 0x80): %w", dectInstallPhase(state.Phase), identity.Base.Address, err)
 		}
-		wait, cancel := context.WithTimeout(ctx, 45*time.Second)
-		next, err := backend.wait(wait, device, profile.BootPID)
-		cancel()
+		var next USBDevice
+		if archive.Engage75 != nil {
+			next, err = enterEngage75Bootloader(ctx, backend, device, identity.Base.Address, profile.BootPID)
+		} else {
+			wait, cancel := context.WithTimeout(ctx, 45*time.Second)
+			next, err = backend.wait(wait, device, profile.BootPID)
+			cancel()
+		}
 		if err != nil {
 			return fmt.Errorf("wait for DECT bootloader USB 0x%04x (phase %s): %w", profile.BootPID, dectInstallPhase(state.Phase), err)
 		}
@@ -615,7 +657,23 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 		}
 		return fmt.Errorf("wait for DECT runtime USB 0x%04x (phase %s): %w", state.RuntimePID, dectInstallPhase(state.Phase), err)
 	}
-	identity, err := backend.runtime(ctx, device, archive)
+	post := afterRestart(backend)
+	identity, err := post.runtime(ctx, device, archive)
+	// The headset and radio re-register with the base after both restart; give
+	// them a few identity windows before calling the restart a failure.
+	for attempt := 1; archive.Engage75 != nil && attempt < engage75PostRestartAttempts && ctx.Err() == nil; attempt++ {
+		if err != nil {
+			if errors.Is(err, ErrDECTInspectionChanged) {
+				break
+			}
+		} else if identity.RadioVersion != "" {
+			break
+		} else if sleepErr := backend.sleep(ctx, engage75PostRestartRadioDelay); sleepErr != nil {
+			err = sleepErr
+			break
+		}
+		identity, err = post.runtime(ctx, device, archive)
+	}
 	if err != nil {
 		return fmt.Errorf("post-restart DECT runtime identity (phase %s): %w", dectInstallPhase(state.Phase), err)
 	}
@@ -725,7 +783,7 @@ func installSitelDECTChecked(snapshot *firmwareSnapshot, accepted bool, validate
 		return err
 	}
 	lastTarget, lastPercent := byte(0), -1
-	err = runSitelDECTInstall(ctx, nativeSitelDECTBackend{}, device, archive, &state, func() error { return saveFirmwareRecoveryState(state) }, func(target byte, done, total int) {
+	err = runSitelDECTInstall(ctx, nativeSitelDECTBackend{vendor: true}, device, archive, &state, func() error { return saveFirmwareRecoveryState(state) }, func(target byte, done, total int) {
 		percent := done * 100 / total
 		if target != lastTarget || percent != lastPercent {
 			fmt.Fprintf(os.Stderr, "\r%s: %3d%%", dectComponentLabel(target), percent)

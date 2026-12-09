@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // Bind every SPI operation to the same open base connection as the HEX peers.
@@ -117,8 +118,31 @@ func transferEngage75ComponentsWithCheck(ctx context.Context, backend sitelDECTB
 			if mailbox.chip != chip || mailbox.revision != revision {
 				return errors.New("engage 75 settings mailbox belongs to a different chip")
 			}
-			mailbox.sleep = backend.sleep
-			if err := applySitelPSR(ctx, mailbox, chip, archive.Engage75.Settings[chip], func(int) error { return save() }, stageProgress); err != nil {
+			// Jabra's updater restarts the radio once more after finding the
+			// settings mailbox and waits 2 s before the first settings write;
+			// confirm the symbol table is ready again before writing settings.
+			xap, err := newSitelXAP(mailbox, nil)
+			if err != nil {
+				return fmt.Errorf("open Engage 75 radio processor before settings (target 24, chip %s): %w", chip, err)
+			}
+			if err := xap.reset(ctx); err != nil {
+				return fmt.Errorf("restart Engage 75 radio before settings (target 24, chip %s): %w", chip, err)
+			}
+			if err := xap.resume(ctx); err != nil {
+				return fmt.Errorf("resume Engage 75 radio before settings (target 24, chip %s): %w", chip, err)
+			}
+			if err := backend.sleep(ctx, 2*time.Second); err != nil {
+				return fmt.Errorf("wait for Engage 75 radio before settings (target 24, chip %s): %w", chip, err)
+			}
+			reopened, err := discoverSitelBCCMD(ctx, slow, 24)
+			if err != nil {
+				return fmt.Errorf("reopen Engage 75 radio settings mailbox (target 24, chip %s): %w", chip, err)
+			}
+			if reopened.chip != chip || reopened.revision != revision || reopened.icb != mailbox.icb || reopened.kick != mailbox.kick {
+				return errors.New("engage 75 settings mailbox changed after radio restart")
+			}
+			reopened.sleep = backend.sleep
+			if err := applySitelPSR(ctx, reopened, chip, archive.Engage75.Settings[chip], func(int) error { return save() }, stageProgress); err != nil {
 				return fmt.Errorf("apply Engage 75 radio settings (target 24, chip %s): %w", chip, err)
 			}
 			*settingsVerified = true

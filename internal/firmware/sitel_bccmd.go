@@ -204,13 +204,26 @@ func (b *sitelBCCMD) request(ctx context.Context, kind, variable uint16, payload
 		return nil, err
 	}
 	b.poisoned = false
-	if len(reply) != int(count) || reply[0] != kind+1 || reply[1] != count || reply[2] != 0 || reply[3] != variable {
+	// BCCMD answers a SETREQ, like a GETREQ, with GETRESP (1); the Engage 75
+	// radio does. kind+1 is still accepted as before.
+	if len(reply) != int(count) || reply[0] != 1 && reply[0] != kind+1 || reply[1] != count || reply[2] != 0 || reply[3] != variable {
 		return nil, errors.New("bluetooth command response does not match its request")
 	}
 	if reply[4] != 0 {
-		return nil, fmt.Errorf("bluetooth command %04x returned status %04x", variable, reply[4])
+		return nil, &bccmdStatusError{variable: variable, status: reply[4], data: reply[5:]}
 	}
 	return reply[5:], nil
+}
+
+// bccmdStatusError is a complete BCCMD exchange whose reply carries a
+// non-zero status.
+type bccmdStatusError struct {
+	variable, status uint16
+	data             []uint16
+}
+
+func (e *bccmdStatusError) Error() string {
+	return fmt.Sprintf("bluetooth command %04x returned status %04x", e.variable, e.status)
 }
 
 func nonNilBCCMDError(err error) error {
@@ -257,10 +270,17 @@ func (b *sitelBCCMD) writePSKey(ctx context.Context, key uint16, words []uint16)
 
 func (b *sitelBCCMD) deletePSKey(ctx context.Context, key uint16) error {
 	data, err := b.request(ctx, 2, 0x500c, []uint16{key, 0, 0, 0})
+	// Jabra's updater (UpdateBluecorePsrViaSpiThread) never reads a delete's
+	// status; it only retries a failed mailbox exchange. The Engage 75 radio
+	// answers status 8 for key 028b. The reply must still name the key.
+	var status *bccmdStatusError
+	if errors.As(err, &status) && status.variable == 0x500c && status.status == 8 {
+		data, err = status.data, nil
+	}
 	if err != nil {
 		return err
 	}
-	if data[0] != key {
+	if len(data) < 1 || data[0] != key {
 		return errors.New("bluetooth settings delete response has the wrong key")
 	}
 	return nil

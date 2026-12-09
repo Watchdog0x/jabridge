@@ -60,6 +60,7 @@ func prepareSitelTransfer(ctx context.Context, peer sitelRequest, images []sitel
 func prepareSitelTargets(ctx context.Context, peer sitelRequest, images []sitelPlannedImage, info sitelDeviceInfo, mode byte, address string) ([]sitelPreparedImage, error) {
 	var prepared []sitelPreparedImage
 	seen := map[byte]bool{}
+	owners := map[uint32]byte{}
 	for _, image := range images {
 		// Manifest target IDs are decimal; 29 is secondary-controller target
 		// 0x1d, not a GNP address and not hexadecimal target 0x29.
@@ -85,14 +86,63 @@ func prepareSitelTargets(ctx context.Context, peer sitelRequest, images []sitelP
 		if err != nil {
 			return nil, fmt.Errorf("target %d (address %s): %w", target, address, err)
 		}
-		for _, prior := range prepared {
-			if uint64(area.Address) < uint64(prior.Area.Address)+uint64(prior.Area.Size) && uint64(prior.Area.Address) < uint64(area.Address)+uint64(area.Size) {
-				return nil, errors.New("overlapping Sitel target areas")
-			}
+		// Areas may nest: the Engage 75 base reports its whole application
+		// region as area 0, containing the language, graphics and sound areas.
+		// Erases are per sector (transferSitelImage), so the images themselves
+		// must not share a sector.
+		if err := claimSitelSectors(owners, value, info.SectorSize); err != nil {
+			return nil, fmt.Errorf("target %d (address %s): %w", target, address, err)
 		}
 		prepared = append(prepared, value)
 	}
 	return prepared, nil
+}
+
+// claimSitelSectors records the erase sectors an image writes and refuses a
+// sector another target already owns.
+func claimSitelSectors(owners map[uint32]byte, image sitelPreparedImage, sectorSize uint32) error {
+	if owners == nil {
+		return errors.New("missing Sitel sector ownership table")
+	}
+	if sectorSize == 0 || sectorSize&(sectorSize-1) != 0 {
+		return errors.New("invalid Sitel sector size")
+	}
+	areaStart := uint64(image.Area.Address)
+	areaEnd := areaStart + uint64(image.Area.Size)
+	if image.Area.Size == 0 || areaEnd > 1<<32 {
+		return errors.New("invalid Sitel area range")
+	}
+	claimed := map[uint32]bool{}
+	for _, segment := range image.Segments {
+		if len(segment.Data) == 0 {
+			continue
+		}
+		segStart := uint64(segment.Address)
+		segEnd := segStart + uint64(len(segment.Data))
+		if segEnd > 1<<32 {
+			return errors.New("sitel image extends past the 32-bit address space")
+		}
+		first := segStart / uint64(sectorSize)
+		last := (segEnd - 1) / uint64(sectorSize)
+		for index := first; index <= last; index++ {
+			sectorAddr := index * uint64(sectorSize)
+			if sectorAddr < areaStart || sectorAddr+uint64(sectorSize) > areaEnd {
+				return errors.New("sitel erase would extend outside the target area")
+			}
+			sector := uint32(sectorAddr)
+			if claimed[sector] {
+				continue
+			}
+			if owner, ok := owners[sector]; ok {
+				return fmt.Errorf("shares flash sector 0x%x with target %d", sector, owner)
+			}
+			claimed[sector] = true
+		}
+	}
+	for sector := range claimed {
+		owners[sector] = image.Target
+	}
+	return nil
 }
 
 func sitelCRCMatches(ctx context.Context, peer sitelRequest, segment hexImageSegment) (bool, error) {

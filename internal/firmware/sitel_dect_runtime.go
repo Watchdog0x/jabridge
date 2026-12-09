@@ -255,9 +255,12 @@ type sitelDECTBackend interface {
 	wait(context.Context, USBDevice, uint16) (USBDevice, error)
 	sleep(context.Context, time.Duration) error
 }
-type nativeSitelDECTBackend struct{}
 
-func (nativeSitelDECTBackend) runtime(ctx context.Context, device USBDevice, archive *sitelDECTArchive) (sitelDECTIdentity, error) {
+// vendor selects Jabra's own Engage 75 sequence (engage75_vendor.go). Only
+// the ordinary installer sets it; the compatibility preview keeps its own.
+type nativeSitelDECTBackend struct{ vendor bool }
+
+func (b nativeSitelDECTBackend) runtime(ctx context.Context, device USBDevice, archive *sitelDECTArchive) (sitelDECTIdentity, error) {
 	ready, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	return retryDECTIdentity(ready, func(ctx context.Context) (sitelDECTIdentity, error) {
@@ -269,6 +272,11 @@ func (nativeSitelDECTBackend) runtime(ctx context.Context, device USBDevice, arc
 			return sitelDECTIdentity{}, err
 		}
 		defer func() { _ = closeConnection() }()
+		if b.vendor && archive.Engage75 != nil {
+			if err := r.engage75VendorPreflight(ctx); err != nil {
+				return sitelDECTIdentity{}, err
+			}
+		}
 		identity, err := r.identifyDECT(ctx, device, archive)
 		if err != nil {
 			return identity, err
@@ -319,7 +327,14 @@ func retryDECTIdentity(ctx context.Context, probe func(context.Context) (sitelDE
 		}
 	}
 }
-func (nativeSitelDECTBackend) enter(ctx context.Context, device USBDevice, address byte) error {
+func dectEnterBody(vendor bool, pid uint16) []byte {
+	if vendor && engage75Profile.runtime(pid) {
+		// Jabra's updater sends op 0 explicitly (class 7, length 6).
+		return []byte{0}
+	}
+	return nil
+}
+func (b nativeSitelDECTBackend) enter(ctx context.Context, device USBDevice, address byte) error {
 	if err := requireHardwareWrites(); err != nil {
 		return err
 	}
@@ -328,7 +343,7 @@ func (nativeSitelDECTBackend) enter(ctx context.Context, device USBDevice, addre
 		return err
 	}
 	defer func() { _ = closeConnection() }()
-	_, err = r.exchange(ctx, address, 7, 0x80, nil)
+	_, err = r.exchange(ctx, address, 7, 0x80, dectEnterBody(b.vendor, device.ProductID))
 	if sitelDisconnect(err) {
 		return nil
 	}
@@ -366,6 +381,9 @@ func (nativeSitelDECTBackend) wait(ctx context.Context, device USBDevice, pid ui
 		}
 	}
 }
+func (nativeSitelDECTBackend) stillAttached(device USBDevice) bool {
+	return validateUSBDevice(device) == nil
+}
 func (nativeSitelDECTBackend) sleep(ctx context.Context, d time.Duration) error {
 	return waitDFU(ctx, d)
 }
@@ -400,7 +418,7 @@ func (c *sitelDECTConnection) peer(address byte) sitelRequest {
 	}
 	return sitelDECTRequest{peer: peer, validate: c.Validate}
 }
-func (nativeSitelDECTBackend) boot(ctx context.Context, device USBDevice) (*sitelDECTConnection, error) {
+func (b nativeSitelDECTBackend) boot(ctx context.Context, device USBDevice) (*sitelDECTConnection, error) {
 	profile, ok := sitelDECTProfileForPID(device.ProductID)
 	if !ok || profile.BootPID != device.ProductID || device.VendorID != JabraVendorID || device.ViaDongle {
 		return nil, errors.New("not a supported DECT bootloader")
@@ -410,7 +428,7 @@ func (nativeSitelDECTBackend) boot(ctx context.Context, device USBDevice) (*site
 	for {
 		raw, err := openSitelFirmwareHID(device)
 		if err == nil {
-			link := &sitelLink{io: raw, in: raw.in, out: raw.out, timeout: 2 * time.Second}
+			link := &sitelLink{io: raw, in: raw.in, out: raw.out, timeout: 2 * time.Second, vendorDECT: b.vendor && profile.BootPID == engage75Profile.BootPID}
 			if err := link.start(ready); err != nil {
 				_ = raw.file.Close()
 				return nil, err
