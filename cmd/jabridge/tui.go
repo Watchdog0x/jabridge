@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strconv"
@@ -14,9 +15,13 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Watchdog0x/jabridge/daemon/buttons"
 	"github.com/Watchdog0x/jabridge/daemon/ipc"
+	"github.com/Watchdog0x/jabridge/internal/buildinfo"
 	"github.com/Watchdog0x/jabridge/internal/firmware"
 	"github.com/Watchdog0x/jabridge/internal/history"
+	"github.com/Watchdog0x/jabridge/internal/modelcatalog"
+	"github.com/Watchdog0x/jabridge/internal/selfupdate"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
@@ -39,6 +44,11 @@ const (
 	keyFineUp
 	keyFineDown
 	keyLanguage
+	keyPageUp
+	keyPageDown
+	keyHome
+	keyEnd
+	keyFilter
 )
 
 const keyRuneBase keyEvent = 0x110000
@@ -59,10 +69,55 @@ type actionResult struct {
 	refreshDongleSettings   bool
 	refreshHeadsetSettings  bool
 	settingsLoad            *settingsLoadResult
+	settingUpdate           *settingRowUpdate
+	clockUpdate             *clockSettingUpdate
+	buttonsLoad             *buttonsLoadResult
+	diagnosticsLoad         *diagnosticsLoadResult
+	appUpdateCheck          *appUpdateCheckResult
+	appUpdateInstalled      string
 	searchLoad              *searchLoadResult
 	searchCommandGeneration uint64
 	selectedDevice          *deviceSelectionResult
 	firmwareRequest         uint64
+}
+
+type settingRowUpdate struct {
+	scope         settingScope
+	key           string
+	component     string
+	updated       ipc.SettingInfo
+	fallbackValue string
+}
+
+type clockSettingUpdate struct {
+	scope  settingScope
+	info   ipc.ClockInfo
+	remote bool
+}
+
+type buttonsLoadResult struct {
+	generation uint64
+	status     buttons.Status
+}
+
+type diagnosticsLoadResult struct {
+	generation   uint64
+	deviceID     uint16
+	deviceName   string
+	productID    uint16
+	kind         string
+	connection   string
+	firmware     string
+	checks       []ipc.DiagnosticCheck
+	checksErr    string
+	capabilities *modelcatalog.Capabilities
+	catalogErr   string
+}
+
+type appUpdateCheckResult struct {
+	generation uint64
+	plan       selfupdate.Plan
+	client     *selfupdate.Client
 }
 
 type settingsLoadResult struct {
@@ -122,9 +177,30 @@ var (
 	firmwareViewMu            sync.RWMutex
 	firmwareView              firmwareViewState
 	dongleSettingsLoading     bool
+	dongleSettingsGeneration  uint64
 	headsetSettingsLoading    bool
 	headsetSettingsScope      = settingScopeHeadset
 	headsetSettingsGeneration uint64
+	settingsFilterQuery       string
+	settingsFilterActive      bool
+	appUpdateView             appUpdateViewState
+	appUpdateGeneration       uint64
+)
+
+type appUpdateViewState struct {
+	loading          bool
+	checked          bool
+	installed        string
+	plan             selfupdate.Plan
+	client           *selfupdate.Client
+	err              string
+	installedVersion string
+}
+
+const (
+	startMenuIDButtons     = 9
+	startMenuIDDiagnostics = 10
+	startMenuIDAppUpdate   = 11
 )
 
 type firmwareViewState struct {
@@ -158,6 +234,9 @@ const (
 	screenSound
 	screenSoundDetail
 	screenSoundVolume
+	screenButtons
+	screenDiagnostics
+	screenAppUpdate
 )
 
 func enableRawMode() (*unix.Termios, error) {
@@ -260,6 +339,23 @@ func (d *keyDecoder) feed(input []byte) []keyEvent {
 				break
 			}
 			d.escapeSince = time.Time{}
+			if d.pending[1] == 'O' {
+				if len(d.pending) < 3 {
+					break
+				}
+				switch d.pending[2] {
+				case 'A':
+					events = append(events, keyUp)
+				case 'B':
+					events = append(events, keyDown)
+				case 'H':
+					events = append(events, keyHome)
+				case 'F':
+					events = append(events, keyEnd)
+				}
+				d.pending = d.pending[3:]
+				continue
+			}
 			if d.pending[1] != '[' {
 				d.pending = d.pending[2:]
 				continue
@@ -288,11 +384,23 @@ func (d *keyDecoder) feed(input []byte) []keyEvent {
 				} else {
 					events = append(events, keyDown)
 				}
+			case 'H':
+				events = append(events, keyHome)
+			case 'F':
+				events = append(events, keyEnd)
 			case '~':
-				if parameters == "200" {
+				switch parameters {
+				case "1", "7":
+					events = append(events, keyHome)
+				case "4", "8":
+					events = append(events, keyEnd)
+				case "5":
+					events = append(events, keyPageUp)
+				case "6":
+					events = append(events, keyPageDown)
+				case "200":
 					d.pasting = true
-				}
-				if parameters == "201" {
+				case "201":
 					d.pasting = false
 				}
 			case 'u':
@@ -387,9 +495,9 @@ func parseKeyEvents(input []byte) []keyEvent {
 
 func basicKeyEvent(b byte) keyEvent {
 	switch b {
-	case 'w', 'W':
+	case 'w', 'W', 'k', 'K':
 		return keyUp
-	case 's', 'S':
+	case 's', 'S', 'j', 'J':
 		return keyDown
 	case '\r', '\n':
 		return keyEnter
@@ -405,6 +513,8 @@ func basicKeyEvent(b byte) keyEvent {
 		return keyAction4
 	case 'l', 'L':
 		return keyLanguage
+	case '/':
+		return keyFilter
 	}
 	return keyNone
 }
@@ -434,8 +544,28 @@ func handleKeyEvent(event keyEvent, results chan<- actionResult) bool {
 		handleFirmwareLanguageKey(event, results)
 		return false
 	}
+	if settingsFilterActive && (menuState == screenDongleSettings || menuState == screenHeadsetSettings) {
+		handleSettingsFilterKey(event)
+		return false
+	}
+	if (menuState == screenDongleSettings || menuState == screenHeadsetSettings) && !boundResetOverlayActive() {
+		if event == keyEscape && settingsFilterQuery != "" {
+			clearSettingsFilter()
+			currentSelection = clampSelection(currentSelection, currentMenuLength())
+			requestUIRedraw()
+			return false
+		}
+		if (event == keyRuneBase+'/' || event == keyFilter) && !uiBusy() {
+			settingsFilterActive = true
+			requestUIRedraw()
+			return false
+		}
+	}
 
 	if handleFirmwareKey(event, results) {
+		return false
+	}
+	if handleDiagnosticsKey(event, results) {
 		return false
 	}
 	if uiBusy() && (navigationKey(event) == keyEnter || navigationKey(event) >= keyAction1 && navigationKey(event) <= keyAction4) {
@@ -447,10 +577,17 @@ func handleKeyEvent(event keyEvent, results chan<- actionResult) bool {
 	}
 	before := menuState
 	entry := tuiHistoryEvent("key")
-	entry.Input = map[keyEvent]string{keyUp: "up", keyDown: "down", keyEnter: "enter", keyBack: "back", keyAction1: "action-1", keyAction2: "action-2", keyAction3: "action-3", keyAction4: "action-4"}[event]
+	entry.Input = map[keyEvent]string{
+		keyUp: "up", keyDown: "down",
+		keyPageUp: "page-up", keyPageDown: "page-down",
+		keyHome: "home", keyEnd: "end",
+		keyEnter: "enter", keyBack: "back",
+		keyAction1: "action-1", keyAction2: "action-2", keyAction3: "action-3", keyAction4: "action-4",
+	}[event]
 	entry.Phase = "observed"
 	// Navigation is sampled; action keys are always retained.
-	if event != keyUp && event != keyDown || time.Since(lastHistoryNavigation) > 250*time.Millisecond {
+	isNav := event == keyUp || event == keyDown || event == keyPageUp || event == keyPageDown || event == keyHome || event == keyEnd
+	if !isNav || time.Since(lastHistoryNavigation) > 250*time.Millisecond {
 		history.Record(entry)
 		lastHistoryNavigation = time.Now()
 	}
@@ -469,6 +606,14 @@ func handleKeyEvent(event keyEvent, results chan<- actionResult) bool {
 		handleUpKey()
 	case keyDown:
 		handleDownKey()
+	case keyPageUp:
+		handlePageUpKey()
+	case keyPageDown:
+		handlePageDownKey()
+	case keyHome:
+		handleHomeKey()
+	case keyEnd:
+		handleEndKey()
 	case keyBack:
 		return handleBackKey(results)
 	case keyEnter:
@@ -494,11 +639,12 @@ func handleBackKey(results chan<- actionResult) bool {
 	case screenSearch:
 		returnToStartMenu()
 		queueSearchCommand(results, false)
-	case screenPairedDevices, screenDongleSettings, screenHeadsetSettings, screenSwitchDevice, screenFirmware:
+	case screenPairedDevices, screenDongleSettings, screenHeadsetSettings, screenSwitchDevice, screenFirmware, screenButtons, screenDiagnostics, screenAppUpdate:
 		resetConfirmUntil = time.Time{}
 		forgetConfirmUntil = time.Time{}
 		forgetConfirmKey = ""
 		switchDeviceSelectionID = -1
+		clearSettingsFilter()
 		returnToStartMenu()
 	}
 	return false
@@ -553,6 +699,12 @@ func handleEnterKey(results chan<- actionResult) bool {
 		returnToStartMenu()
 	case screenFirmware:
 		startFirmwareUpdate(results)
+	case screenButtons:
+		handleButtonsEnter(results)
+	case screenDiagnostics:
+		startDiagnosticsLoad(results)
+	case screenAppUpdate:
+		handleAppUpdateScreenEnter(results)
 	}
 	return false
 }
@@ -572,16 +724,21 @@ func activateStartMenuItem(item menuItem, results chan<- actionResult) bool {
 		menuState = screenPairedDevices
 	case 2:
 		menuState = screenDongleSettings
+		clearSettingsFilter()
+		dongleSettingsLoading = false
+		dongleSettingsLines, dongleSettingsValues = nil, nil
 		startSettingsLoad(results, settingScopeDongle)
 	case 6:
 		menuState = screenHeadsetSettings
 		headsetSettingsScope = settingScopeHeadset
+		clearSettingsFilter()
 		headsetSettingsLoading = false
 		headsetSettingsLines, headsetSettingsValues = nil, nil
 		startSettingsLoad(results, settingScopeHeadset)
 	case 7:
 		menuState = screenHeadsetSettings
 		headsetSettingsScope = settingScopeController
+		clearSettingsFilter()
 		headsetSettingsLoading = false
 		headsetSettingsLines, headsetSettingsValues = nil, nil
 		startSettingsLoad(results, settingScopeController)
@@ -590,6 +747,16 @@ func activateStartMenuItem(item menuItem, results chan<- actionResult) bool {
 		currentSelection = 0
 		soundSelectionToken = ""
 		syncSoundSelection()
+	case startMenuIDButtons:
+		openButtonsScreen(results)
+	case startMenuIDDiagnostics:
+		openDiagnosticsScreen(results)
+	case startMenuIDAppUpdate:
+		if !buildinfo.SelfUpdateEnabled() {
+			setStatus(errAppUpdateDisabled.Error(), true)
+			return false
+		}
+		openAppUpdateScreen(results)
 	case 4:
 		menuState = screenFirmware
 		refreshFirmwareTargets()
@@ -738,14 +905,99 @@ func handleDongleSettingsAction(event keyEvent, results chan<- actionResult) {
 }
 
 func selectedDeviceSetting(scope settingScope) (deviceSettingValue, bool) {
-	values := dongleSettingsValues
-	if scope != settingScopeDongle {
-		values = headsetSettingsValues
-	}
+	values := currentSettingsValues(scope)
 	if currentSelection < 0 || currentSelection >= len(values) {
 		return deviceSettingValue{}, false
 	}
 	return values[currentSelection], true
+}
+
+func rawSettingsValues(scope settingScope) []deviceSettingValue {
+	if scope == settingScopeDongle {
+		return dongleSettingsValues
+	}
+	return headsetSettingsValues
+}
+
+func currentSettingsValues(scope settingScope) []deviceSettingValue {
+	return filteredSettingsValues(rawSettingsValues(scope), settingsFilterQuery)
+}
+
+func filteredSettingsValues(values []deviceSettingValue, query string) []deviceSettingValue {
+	terms := strings.Fields(strings.ToLower(strings.TrimSpace(query)))
+	if len(terms) == 0 {
+		return values
+	}
+	out := make([]deviceSettingValue, 0, len(values))
+	for _, setting := range values {
+		haystack := strings.ToLower(strings.Join([]string{
+			setting.label(),
+			setting.group(),
+			setting.key(),
+			setting.valueName(),
+		}, " "))
+		matched := true
+		for _, term := range terms {
+			if !strings.Contains(haystack, term) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			out = append(out, setting)
+		}
+	}
+	return out
+}
+
+func clearSettingsFilter() {
+	settingsFilterQuery = ""
+	settingsFilterActive = false
+}
+
+func boundResetOverlayActive() bool {
+	return menuState == screenDongleSettings && (boundResetConfirmationCurrent(time.Now()) || boundResetReceipt != nil)
+}
+
+func handleSettingsFilterKey(event keyEvent) {
+	if r, ok := editorRune(event); ok {
+		if utf8.RuneCountInString(settingsFilterQuery) < 64 {
+			settingsFilterQuery += string(r)
+			currentSelection = 0
+		}
+		requestUIRedraw()
+		return
+	}
+	switch event {
+	case keyEscape:
+		clearSettingsFilter()
+		currentSelection = 0
+	case keyEnter:
+		settingsFilterActive = false
+		currentSelection = clampSelection(currentSelection, currentMenuLength())
+	case keyBackspace:
+		if len(settingsFilterQuery) > 0 {
+			_, size := utf8.DecodeLastRuneInString(settingsFilterQuery)
+			settingsFilterQuery = settingsFilterQuery[:len(settingsFilterQuery)-size]
+			currentSelection = 0
+		}
+	case keyClearText:
+		settingsFilterQuery = ""
+		currentSelection = 0
+	case keyUp:
+		handleUpKey()
+	case keyDown:
+		handleDownKey()
+	case keyPageUp:
+		handlePageUpKey()
+	case keyPageDown:
+		handlePageDownKey()
+	case keyHome:
+		handleHomeKey()
+	case keyEnd:
+		handleEndKey()
+	}
+	requestUIRedraw()
 }
 
 func selectedSettingsDevice(scope settingScope) (*jabra_DeviceInfo, bool) {
@@ -781,7 +1033,7 @@ func toggleSelectedSetting(scope settingScope, results chan<- actionResult) {
 	if setting.Clock != nil {
 		clockRow := *setting.Clock
 		setStatus("Syncing base clock...", false)
-		runUIActionMessage(results, func() (string, error) {
+		runUIActionResult(results, func(result *actionResult) error {
 			var (
 				synced ipc.ClockSyncResult
 				err    error
@@ -793,9 +1045,17 @@ func toggleSelectedSetting(scope settingScope, results chan<- actionResult) {
 				synced, err = (&jabraAPIBridge{}).SyncDeviceClock(&id)
 			}
 			if err != nil {
-				return "", err
+				return err
 			}
-			return fmt.Sprintf("Clock synced: %s", synced.After.Time), nil
+			result.message = fmt.Sprintf("Clock synced: %s", synced.After.Time)
+			if strings.TrimSpace(synced.After.Time) != "" {
+				result.clockUpdate = &clockSettingUpdate{
+					scope:  scope,
+					info:   synced.After,
+					remote: clockRow.Remote,
+				}
+			}
+			return nil
 		}, withSettingsRefresh(scope))
 		return
 	}
@@ -811,10 +1071,29 @@ func toggleSelectedSetting(scope settingScope, results chan<- actionResult) {
 		return
 	}
 	setStatus(fmt.Sprintf("Changing %s to %s...", setting.label(), wanted), false)
+	if setting.Remote != nil {
+		runUIActionResult(results, func(result *actionResult) error {
+			updated, err := setIPCSettingReadback(setting, wanted)
+			if err != nil {
+				return err
+			}
+			actual := updated.Value
+			if actual == "" && updated.Key == "" {
+				actual = wanted
+			}
+			result.message = fmt.Sprintf("%s is now %s", setting.label(), actual)
+			result.settingUpdate = &settingRowUpdate{
+				scope:         scope,
+				key:           setting.Remote.Key,
+				component:     setting.Remote.Component,
+				updated:       updated,
+				fallbackValue: wanted,
+			}
+			return nil
+		}, withSettingsRefresh(scope))
+		return
+	}
 	runUIAction(results, fmt.Sprintf("%s is now %s", setting.label(), wanted), func() error {
-		if setting.Remote != nil {
-			return setIPCSetting(setting, wanted)
-		}
 		return writeNextDeviceSetting(device, setting)
 	}, withSettingsRefresh(scope))
 }
@@ -862,6 +1141,8 @@ func startSettingsLoad(results chan<- actionResult, scope settingScope) {
 			return
 		}
 		dongleSettingsLoading = true
+		dongleSettingsGeneration++
+		generation = dongleSettingsGeneration
 	} else {
 		if headsetSettingsLoading {
 			return
@@ -905,6 +1186,14 @@ func runUIAction(results chan<- actionResult, successMessage string, action func
 }
 
 func runUIActionMessage(results chan<- actionResult, action func() (string, error), options ...actionOption) {
+	runUIActionResult(results, func(result *actionResult) error {
+		msg, err := action()
+		result.message = msg
+		return err
+	}, options...)
+}
+
+func runUIActionResult(results chan<- actionResult, action func(*actionResult) error, options ...actionOption) {
 	result := actionResult{}
 	for _, option := range options {
 		option(&result)
@@ -930,7 +1219,7 @@ func runUIActionMessage(results chan<- actionResult, action func() (string, erro
 	go func() {
 		defer history.CapturePanic(entry)
 
-		result.message, result.err = action()
+		result.err = action(&result)
 
 		finish(result.err)
 
@@ -1065,8 +1354,50 @@ func applyActionResult(result actionResult, results chan<- actionResult) {
 		pendingFirmwareInstall = result.installPlan
 		return
 	}
+	if result.buttonsLoad != nil {
+		applyButtonsLoad(result.buttonsLoad, result.err)
+		if result.err != nil {
+			setResultStatus(result.err.Error(), true, "Could not finish")
+			return
+		}
+		if result.message != "" {
+			setResultStatus(result.message, false, "Saved")
+		}
+		return
+	}
+	if result.diagnosticsLoad != nil {
+		applyDiagnosticsLoad(result.diagnosticsLoad, result.err)
+		if result.err != nil {
+			setResultStatus(result.err.Error(), true, "Could not read")
+			return
+		}
+		if result.message != "" {
+			setResultStatus(result.message, false, "Done")
+		}
+		return
+	}
+	if result.appUpdateCheck != nil {
+		applyAppUpdateCheck(result.appUpdateCheck, result.err)
+		if result.err != nil {
+			setResultStatus(result.err.Error(), true, "Could not finish")
+			return
+		}
+		if result.message != "" {
+			setResultStatus(result.message, false, "Done")
+		}
+		return
+	}
+	if result.appUpdateInstalled != "" && result.err == nil {
+		appUpdateView.installedVersion = result.appUpdateInstalled
+		appUpdateView.loading = false
+		currentSelection = 0
+		requestUIRedraw()
+	}
 	if result.settingsLoad != nil {
 		load := result.settingsLoad
+		if load.scope == settingScopeDongle && load.generation != dongleSettingsGeneration {
+			return
+		}
 		if load.scope != settingScopeDongle && (load.scope != headsetSettingsScope || load.generation != headsetSettingsGeneration) {
 			return
 		}
@@ -1087,6 +1418,12 @@ func applyActionResult(result actionResult, results chan<- actionResult) {
 		requestUIRedraw()
 	}
 	if result.err != nil {
+		if result.refreshDongleSettings {
+			clearPendingSettingReadback(settingScopeDongle)
+		}
+		if result.refreshHeadsetSettings {
+			clearPendingSettingReadback(headsetSettingsScope)
+		}
 		kind := "Could not finish"
 		if result.refreshHeadsetSettings || result.refreshDongleSettings {
 			kind = "Could not save"
@@ -1109,12 +1446,166 @@ func applyActionResult(result actionResult, results chan<- actionResult) {
 	if result.clearSearchResults {
 		clearSearchResults()
 	}
-	if result.refreshDongleSettings && menuState == screenDongleSettings {
+	updatedDongleInPlace := false
+	updatedHeadsetInPlace := false
+	if result.clockUpdate != nil {
+		if applyClockRowUpdate(result.clockUpdate) {
+			updatedHeadsetInPlace = true
+		}
+	}
+	if result.settingUpdate != nil {
+		if applySettingRowUpdate(result.settingUpdate) {
+			if result.settingUpdate.scope == settingScopeDongle {
+				updatedDongleInPlace = true
+			} else {
+				updatedHeadsetInPlace = true
+			}
+		}
+	}
+	if result.refreshDongleSettings && !updatedDongleInPlace {
+		if pending, ok := consumePendingSettingReadback(settingScopeDongle); ok {
+			updatedDongleInPlace = applySettingRowUpdate(&settingRowUpdate{
+				scope:         pending.scope,
+				key:           pending.key,
+				component:     pending.component,
+				updated:       pending.updated,
+				fallbackValue: pending.fallback,
+			})
+		}
+	}
+	if result.refreshHeadsetSettings && !updatedHeadsetInPlace {
+		if pending, ok := consumePendingSettingReadback(headsetSettingsScope); ok {
+			updatedHeadsetInPlace = applySettingRowUpdate(&settingRowUpdate{
+				scope:         pending.scope,
+				key:           pending.key,
+				component:     pending.component,
+				updated:       pending.updated,
+				fallbackValue: pending.fallback,
+			})
+		}
+	}
+	if updatedDongleInPlace || updatedHeadsetInPlace {
+		currentSelection = clampSelection(currentSelection, currentMenuLength())
+		requestUIRedraw()
+	}
+	if result.refreshDongleSettings && !updatedDongleInPlace && menuState == screenDongleSettings {
 		startSettingsLoad(results, settingScopeDongle)
 	}
-	if result.refreshHeadsetSettings && menuState == screenHeadsetSettings {
+	if result.refreshHeadsetSettings && !updatedHeadsetInPlace && menuState == screenHeadsetSettings {
 		startSettingsLoad(results, headsetSettingsScope)
 	}
+}
+
+func applySettingRowUpdate(update *settingRowUpdate) bool {
+	if update == nil {
+		return false
+	}
+	var values []deviceSettingValue
+	if update.scope == settingScopeDongle {
+		values = dongleSettingsValues
+	} else if update.scope == headsetSettingsScope {
+		values = headsetSettingsValues
+	} else {
+		return false
+	}
+	for i := range values {
+		remote := values[i].Remote
+		if remote == nil || remote.Key != update.key || remote.Component != update.component {
+			continue
+		}
+		newValue := update.updated.Value
+		if newValue == "" && update.updated.Key == "" {
+			newValue = update.fallbackValue
+		}
+		remote.Value = newValue
+		if update.updated.Target != nil {
+			remote.Target = update.updated.Target
+		}
+		if len(update.updated.Choices) > 0 {
+			remote.Choices = append([]string(nil), update.updated.Choices...)
+		}
+		if update.updated.Label != "" {
+			remote.Label = update.updated.Label
+		}
+		if update.updated.Help != "" {
+			remote.Help = update.updated.Help
+		}
+		if update.updated.Group != "" {
+			remote.Group = update.updated.Group
+		}
+		if update.updated.Support != nil {
+			remote.Support = update.updated.Support
+		}
+		return true
+	}
+	return false
+}
+
+func applyClockRowUpdate(update *clockSettingUpdate) bool {
+	if update == nil || update.scope != headsetSettingsScope {
+		return false
+	}
+	for i := range headsetSettingsValues {
+		clockRow := headsetSettingsValues[i].Clock
+		if clockRow == nil {
+			continue
+		}
+		if strings.TrimSpace(update.info.Time) != "" {
+			clockRow.Time = update.info.Time
+		}
+		if update.info.Weekday != "" {
+			clockRow.Weekday = update.info.Weekday
+		}
+		if update.info.Address != 0 {
+			clockRow.Address = update.info.Address
+		}
+		if update.info.DeviceID != 0 || clockRow.DeviceID == 0 {
+			clockRow.DeviceID = update.info.DeviceID
+		}
+		return true
+	}
+	return false
+}
+
+func currentListPageStep() int {
+	_, _, bottom := panelBounds()
+	rows := bottom - 10
+	if menuState == screenDongleSettings || menuState == screenHeadsetSettings {
+		rows = bottom - 13
+	}
+	if rows < 4 {
+		return 4
+	}
+	return rows
+}
+
+func handlePageUpKey() {
+	currentSelection = clampSelection(currentSelection-currentListPageStep(), currentMenuLength())
+	rememberStartMenuSelection()
+	rememberSwitchDeviceSelection()
+	rememberSoundSelection()
+}
+
+func handlePageDownKey() {
+	currentSelection = clampSelection(currentSelection+currentListPageStep(), currentMenuLength())
+	rememberStartMenuSelection()
+	rememberSwitchDeviceSelection()
+	rememberSoundSelection()
+}
+
+func handleHomeKey() {
+	currentSelection = clampSelection(0, currentMenuLength())
+	rememberStartMenuSelection()
+	rememberSwitchDeviceSelection()
+	rememberSoundSelection()
+}
+
+func handleEndKey() {
+	count := currentMenuLength()
+	currentSelection = clampSelection(count-1, count)
+	rememberStartMenuSelection()
+	rememberSwitchDeviceSelection()
+	rememberSoundSelection()
 }
 
 func handleUpKey() {
@@ -1208,6 +1699,7 @@ func indexOfStartMenuID(id int) int {
 func returnToStartMenu() {
 	clearBoundResetConfirmation()
 	boundResetReceipt = nil
+	clearSettingsFilter()
 	if menuState == screenSwitchDevice {
 		deviceSelectionGeneration++
 	}
@@ -1238,11 +1730,17 @@ func currentMenuLength() int {
 			return len(dongle.pairingList.pairedDevices)
 		}
 	case screenDongleSettings:
-		return len(dongleSettingsValues)
+		return len(currentSettingsValues(settingScopeDongle))
 	case screenHeadsetSettings:
-		return len(headsetSettingsValues)
+		return len(currentSettingsValues(headsetSettingsScope))
 	case screenSwitchDevice:
 		return len(switchDeviceItems)
+	case screenButtons:
+		return buttonsRowCount()
+	case screenDiagnostics:
+		return diagnosticsRowCount()
+	case screenAppUpdate:
+		return len(appUpdateScreenChoices())
 	case screenFirmware:
 		return 0
 	}
@@ -1507,14 +2005,18 @@ func renderHomeSummary() {
 		drawHomeDetail(row+1, "Headset not detected yet.", false)
 		drawHomeDetail(row+2, "Connect the headset for its settings.", false)
 	case hasDongle && hasHeadset:
-		drawCenteredStyled(row, "Headset connected", styleTitle)
+		drawCenteredStyled(row, tuiDeviceShortKind(headset)+" connected", styleTitle)
 		drawHomeDetail(row+1, trimToWidth(headset.deviceName, max(12, width-16)), false)
 	case hasDongle:
 		drawCenteredStyled(row, "Dongle ready", styleTitle)
 		drawHomeDetail(row+1, fmt.Sprintf("%s  •  USB 0b0e:%04x", dongle.deviceName, dongle.productID), false)
 		drawHomeDetail(row+2, "No headset connected. Turn it on or connect it by USB.", false)
 	case hasHeadset:
-		drawCenteredStyled(row, "USB headset connected", styleTitle)
+		title := "USB " + strings.ToLower(tuiDeviceShortKind(headset)) + " connected"
+		if headset.deviceConnection == deviceConnectionType_BT && tuiWirelessParentIsBase(headset) {
+			title = tuiDeviceShortKind(headset) + " connected (through base)"
+		}
+		drawCenteredStyled(row, title, styleTitle)
 		drawHomeDetail(row+1, trimToWidth(headset.deviceName, max(12, width-16)), false)
 	default:
 		drawCenteredStyled(row, "No supported device found", styleWarn)
@@ -1615,27 +2117,30 @@ func renderDongleSettings() {
 		return
 	}
 	drawingBox()
-	drawListHeading("Dongle settings", currentSelection, len(dongleSettingsValues))
+	values := currentSettingsValues(settingScopeDongle)
+	drawListHeading("Dongle settings", currentSelection, len(values))
 	if dongleSettingsLoading && len(dongleSettingsLines) == 0 {
 		drawCentered(9, "Loading settings...", false)
 		drawSplitActionBar([]string{"Q Back"}, nil)
 		return
 	}
-	lastRow := renderDeviceSettings(dongleSettingsLines, dongleSettingsValues)
-
-	left, _, panelBottom := panelBounds()
-	if lastRow < panelBottom {
-		factoryLabel := "Factory reset: not supported on this dongle"
-		if dongle, exists := selectedDongleSnapshot(); exists && supportsValidatedFactoryReset(dongle.productID) {
-			factoryLabel = "Factory reset: press 2 twice (erases remembered headsets)"
-		}
-		if dongle, exists := selectedDongleSnapshot(); exists && boundResetUIAllowed(dongle) {
-			factoryLabel = "Reset Link 390: press 2"
-		}
-		drawListItem(lastRow, left+4, factoryLabel, false)
+	if settingsFilterActive || settingsFilterQuery != "" {
+		drawSettingsFilterPill(7, len(values), len(dongleSettingsValues))
 	}
+	factoryLabel := "Factory reset: not supported on this dongle"
+	if dongle, exists := selectedDongleSnapshot(); exists && supportsValidatedFactoryReset(dongle.productID) {
+		factoryLabel = "Factory reset: press 2 twice (erases remembered headsets)"
+	}
+	if dongle, exists := selectedDongleSnapshot(); exists && boundResetUIAllowed(dongle) {
+		factoryLabel = "Reset Link 390: press 2"
+	}
+	renderDeviceSettingsWithFooter(dongleSettingsLines, values, factoryLabel)
 
-	actions := settingsActionBar(dongleSettingsValues)
+	if settingsFilterActive {
+		drawSplitActionBar([]string{"Esc Clear"}, []string{"Type to filter", "Enter Done"})
+		return
+	}
+	actions := settingsActionBar(values)
 	if dongle, exists := selectedDongleSnapshot(); exists && supportsValidatedFactoryReset(dongle.productID) {
 		actions = append(actions, "2 Factory reset")
 		if !resetConfirmUntil.IsZero() && time.Now().Before(resetConfirmUntil) {
@@ -1650,27 +2155,76 @@ func renderDongleSettings() {
 
 func renderHeadsetSettings() {
 	drawingBox()
-	title := "Headset settings"
-	if headsetSettingsScope == settingScopeController {
-		title = "Link Call Control settings"
-	}
-	drawListHeading(title, currentSelection, len(headsetSettingsValues))
+	device, _ := selectedHeadsetSnapshot()
+	title := tuiSettingsScreenTitle(device, headsetSettingsScope)
+	values := currentSettingsValues(headsetSettingsScope)
+	drawListHeading(title, currentSelection, len(values))
 	if headsetSettingsLoading && len(headsetSettingsLines) == 0 {
 		drawCentered(9, "Loading settings...", false)
 		drawSplitActionBar([]string{"Q Back"}, nil)
 		return
 	}
-	renderDeviceSettings(headsetSettingsLines, headsetSettingsValues)
-	actions := settingsActionBar(headsetSettingsValues)
+	if settingsFilterActive || settingsFilterQuery != "" {
+		drawSettingsFilterPill(7, len(values), len(headsetSettingsValues))
+	}
+	renderDeviceSettings(headsetSettingsLines, values)
+	if settingsFilterActive {
+		drawSplitActionBar([]string{"Esc Clear"}, []string{"Type to filter", "Enter Done"})
+		return
+	}
+	actions := settingsActionBar(values)
 	drawSplitActionBar(actions[:1], actions[1:])
 }
 
+func drawSettingsFilterPill(row, shown, total int) {
+	left, right, _ := panelBounds()
+	maxWidth := max(8, right-left-6)
+	var text, style string
+	if settingsFilterActive {
+		text = fmt.Sprintf(" / %s_  ·  %d/%d ", settingsFilterQuery, shown, total)
+		style = styleSelected
+	} else {
+		text = fmt.Sprintf(" Filter: %s  ·  %d/%d  (Esc clear) ", settingsFilterQuery, shown, total)
+		if displayWidth(text) > maxWidth {
+			text = fmt.Sprintf(" /%s (%d/%d Esc) ", settingsFilterQuery, shown, total)
+		}
+		style = styleAction
+	}
+	text = trimToWidth(text, maxWidth)
+	screen.setText(row, labelColumnFor(text), text, style)
+}
+
+func settingDetailLine(setting deviceSettingValue) string {
+	detail := setting.detailLine()
+	if setting.Clock == nil {
+		return detail
+	}
+	device, exists := selectedHeadsetSnapshot()
+	if !exists || device.deviceConnection != deviceConnectionType_BT || setting.Clock.DeviceID == device.deviceID {
+		return detail
+	}
+	parent := deviceForID(setting.Clock.DeviceID)
+	if parent == nil {
+		parent = deviceForID(device.parentDeviceID)
+	}
+	if parent != nil && strings.TrimSpace(parent.deviceName) != "" {
+		return fmt.Sprintf("Parent base (%s): %s", parent.deviceName, detail)
+	}
+	return "Parent base: " + detail
+}
+
 func renderDeviceSettings(lines []menuItem, values []deviceSettingValue) int {
+	return renderDeviceSettingsWithFooter(lines, values, "")
+}
+
+func renderDeviceSettingsWithFooter(lines []menuItem, values []deviceSettingValue, footer string) int {
 	left, _, panelBottom := panelBounds()
 	row := 8
 	if height < 22 && len(lines) > 0 {
 		lines = lines[:1]
-		row = 7
+		if !settingsFilterActive && settingsFilterQuery == "" {
+			row = 7
+		}
 	}
 	if len(lines) == 0 {
 		drawCentered(row, "No device connected", false)
@@ -1684,20 +2238,38 @@ func renderDeviceSettings(lines []menuItem, values []deviceSettingValue) int {
 		row++
 	}
 	if len(values) == 0 {
-		if row < panelBottom {
-			drawListItem(row+1, left+4, "No supported settings found", false)
+		msg := "No supported settings found"
+		if settingsFilterQuery != "" {
+			msg = fmt.Sprintf("No settings match %q (Esc to clear)", settingsFilterQuery)
+		}
+		if row+1 < panelBottom {
+			drawListItem(row+1, left+4, msg, false)
+		} else if row < panelBottom {
+			drawListItem(row, left+4, msg, false)
+		}
+		if footer != "" && panelBottom-1 > row+1 {
+			drawListItemStyled(panelBottom-1, left+4, footer, false, styleHomeMuted)
+		} else if footer != "" && row+2 < panelBottom {
+			drawListItemStyled(row+2, left+4, footer, false, styleHomeMuted)
 		}
 		return row + 2
 	}
 	row++
 	listBottom := panelBottom
+	footerRow := -1
+	if footer != "" && listBottom-row >= 2 {
+		listBottom--
+		footerRow = listBottom
+	}
+	detailRow := -1
 	for _, setting := range values {
-		if setting.detailLine() != "" && panelBottom-row >= 3 {
+		if settingDetailLine(setting) != "" && listBottom-row >= 3 {
 			listBottom--
+			detailRow = listBottom
 			break
 		}
 	}
-	visibleRows := listBottom - row
+	visibleRows := max(1, listBottom-row)
 	start, end := listWindow(currentSelection, len(values), visibleRows)
 	drawListWindowHint(row-1, start, end, len(values))
 	for i := start; i < end; i++ {
@@ -1708,10 +2280,15 @@ func renderDeviceSettings(lines []menuItem, values []deviceSettingValue) int {
 		drawSettingRow(row, setting, i == currentSelection)
 		row++
 	}
-	if listBottom < panelBottom {
-		if selected, ok := selectedDeviceSettingForValues(values); ok && selected.detailLine() != "" {
-			drawListItem(listBottom, left+4, selected.detailLine(), false)
+	if detailRow >= 0 {
+		if selected, ok := selectedDeviceSettingForValues(values); ok {
+			if detail := settingDetailLine(selected); detail != "" {
+				drawListItem(detailRow, left+4, detail, false)
+			}
 		}
+	}
+	if footerRow >= 0 {
+		drawListItemStyled(footerRow, left+4, footer, false, styleHomeMuted)
 	}
 	return row
 }
@@ -1719,9 +2296,17 @@ func renderDeviceSettings(lines []menuItem, values []deviceSettingValue) int {
 func settingsActionBar(values []deviceSettingValue) []string {
 	actions := []string{hintBack}
 	if len(values) == 0 {
+		if settingsFilterQuery != "" {
+			return append(actions, "Esc Clear filter")
+		}
 		return append(actions, "No settings")
 	}
 	actions = append(actions, hintMove)
+	if settingsFilterQuery != "" {
+		actions = append(actions, "Esc Clear filter")
+	} else {
+		actions = append(actions, "/ Filter")
+	}
 	if setting, exists := selectedDeviceSettingForValues(values); exists && setting.editable() {
 		if setting.Clock != nil {
 			return append(actions, "Enter Sync clock")
@@ -1879,6 +2464,10 @@ func labelColumnFor(label string) int {
 // into the padding columns on either side, so a row keeps exactly the same
 // text column whether or not it is selected.
 func drawListItem(row, col int, label string, selected bool) {
+	drawListItemStyled(row, col, label, selected, styleText)
+}
+
+func drawListItemStyled(row, col int, label string, selected bool, unselectedStyle string) {
 	if row < 1 || row > height {
 		return
 	}
@@ -1889,7 +2478,10 @@ func drawListItem(row, col int, label string, selected bool) {
 	}
 	label = trimToWidth(label, max(1, right-selectionPadding-col))
 	if !selected {
-		screen.setText(row, col, label, styleText)
+		if unselectedStyle == "" {
+			unselectedStyle = styleText
+		}
+		screen.setText(row, col, label, unselectedStyle)
 		return
 	}
 	pad := strings.Repeat(" ", selectionPadding)
@@ -2072,11 +2664,12 @@ func stripANSI(s string) string {
 // render pass means composing a frame never moves the highlight.
 func updateSelectionState() {
 	switch menuState {
-	case screenSearch, screenPairedDevices, screenDongleSettings, screenHeadsetSettings, screenSwitchDevice, screenFirmware, screenSound, screenSoundDetail, screenSoundVolume:
+	case screenSearch, screenPairedDevices, screenDongleSettings, screenHeadsetSettings, screenSwitchDevice, screenFirmware, screenSound, screenSoundDetail, screenSoundVolume, screenButtons, screenDiagnostics, screenAppUpdate:
 	default:
 		menuState = screenStartMenu
 	}
 	updateStartMenu()
+	augmentTUIStartMenu()
 	syncSoundSelection()
 	if menuState == screenSwitchDevice {
 		refreshSwitchDeviceItems()
@@ -2086,6 +2679,274 @@ func updateSelectionState() {
 	}
 	syncStartMenuSelection()
 	currentSelection = clampSelection(currentSelection, currentMenuLength())
+}
+
+func tuiWirelessParentIsBase(device *jabra_DeviceInfo) bool {
+	if device == nil || device.deviceConnection != deviceConnectionType_BT {
+		return false
+	}
+	parent := deviceForID(device.parentDeviceID)
+	if parent == nil {
+		return false
+	}
+	return !parent.isDongle && parent.deviceConnection == deviceConnectionType_USB
+}
+
+func tuiDeviceConnectionLabel(device *jabra_DeviceInfo) string {
+	if device == nil {
+		return "Unknown"
+	}
+	if device.deviceConnection != deviceConnectionType_BT {
+		return "Direct USB"
+	}
+	if tuiWirelessParentIsBase(device) {
+		return "Through base"
+	}
+	return "Through dongle"
+}
+
+func tuiDeviceShortKind(device *jabra_DeviceInfo) string {
+	if device == nil {
+		return "Device"
+	}
+	if !device.isDongle && device.deviceConnection == deviceConnectionType_USB && firmware.IsEngageDECTBase(device.productID) {
+		return "Base"
+	}
+	kind := deviceKindLabel(device)
+	switch kind {
+	case "Camera/room device":
+		return "Camera"
+	case "Controller/adapter":
+		return "Controller"
+	default:
+		return kind
+	}
+}
+
+func tuiSettingsScreenTitle(device *jabra_DeviceInfo, scope settingScope) string {
+	switch scope {
+	case settingScopeDongle:
+		return "Dongle settings"
+	case settingScopeController:
+		return "Link Call Control settings"
+	default:
+		return tuiDeviceShortKind(device) + " settings"
+	}
+}
+
+func augmentTUIStartMenu() {
+	headset, hasHeadset := selectedHeadsetSnapshot()
+	_, hasDongle := selectedDongleSnapshot()
+	if hasHeadset && !controllerWithoutHeadset(headset) {
+		label := tuiSettingsScreenTitle(headset, settingScopeHeadset)
+		for i := range startMenu {
+			if startMenu[i].id == 6 {
+				startMenu[i].label = label
+				break
+			}
+		}
+	}
+	var extras []menuItem
+	if currentTUIBackend() != nil {
+		extras = append(extras, menuItem{id: startMenuIDButtons, label: "Buttons"})
+	}
+	if hasDongle || hasHeadset {
+		extras = append(extras, menuItem{id: startMenuIDDiagnostics, label: "Diagnostics"})
+	}
+	if buildinfo.SelfUpdateEnabled() {
+		extras = append(extras, menuItem{id: startMenuIDAppUpdate, label: "Check for app update"})
+	}
+	if len(extras) == 0 {
+		return
+	}
+	quitIdx := -1
+	for i, item := range startMenu {
+		if item.id == 5 {
+			quitIdx = i
+			break
+		}
+	}
+	if quitIdx < 0 {
+		startMenu = append(startMenu, extras...)
+		return
+	}
+	rebuilt := make([]menuItem, 0, len(startMenu)+len(extras))
+	rebuilt = append(rebuilt, startMenu[:quitIdx]...)
+	rebuilt = append(rebuilt, extras...)
+	rebuilt = append(rebuilt, startMenu[quitIdx:]...)
+	startMenu = rebuilt
+}
+
+var (
+	checkAppUpdateFunc = func(ctx context.Context) (*selfupdate.Client, selfupdate.Plan, error) {
+		client := selfupdate.NewClient()
+		plan, err := client.Check(ctx, buildinfo.Version, false)
+		return client, plan, err
+	}
+	installTUIAppUpdateFunc = func(ctx context.Context, client *selfupdate.Client, plan selfupdate.Plan) error {
+		return installAppUpdate(ctx, client, plan, io.Discard)
+	}
+)
+
+func openAppUpdateScreen(results chan<- actionResult) {
+	menuState = screenAppUpdate
+	currentSelection = 0
+	appUpdateView = appUpdateViewState{installed: buildinfo.Version}
+	startAppUpdateCheck(results)
+}
+
+func startAppUpdateCheck(results chan<- actionResult) {
+	if !buildinfo.SelfUpdateEnabled() {
+		appUpdateView = appUpdateViewState{installed: buildinfo.Version, checked: true, err: errAppUpdateDisabled.Error()}
+		requestUIRedraw()
+		return
+	}
+	appUpdateGeneration++
+	gen := appUpdateGeneration
+	appUpdateView.loading = true
+	appUpdateView.err = ""
+	appUpdateView.installed = buildinfo.Version
+	requestUIRedraw()
+	setStatus("Checking for Jabridge updates...", false)
+	runUIActionResult(results, func(result *actionResult) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		client, plan, err := checkAppUpdateFunc(ctx)
+		result.appUpdateCheck = &appUpdateCheckResult{generation: gen, plan: plan, client: client}
+		if err != nil {
+			return err
+		}
+		if plan.NewerThanCurrent {
+			result.message = fmt.Sprintf("Jabridge %s is available", plan.Version)
+		} else {
+			result.message = fmt.Sprintf("Jabridge %s is up to date", buildinfo.Version)
+		}
+		return nil
+	})
+}
+
+func applyAppUpdateCheck(check *appUpdateCheckResult, err error) {
+	if check == nil || check.generation != appUpdateGeneration {
+		return
+	}
+	appUpdateView.loading = false
+	appUpdateView.checked = true
+	appUpdateView.installed = buildinfo.Version
+	if err != nil {
+		appUpdateView.err = err.Error()
+		appUpdateView.plan = selfupdate.Plan{}
+		appUpdateView.client = nil
+	} else {
+		appUpdateView.err = ""
+		appUpdateView.plan = check.plan
+		appUpdateView.client = check.client
+	}
+	currentSelection = 0
+	requestUIRedraw()
+}
+
+func appUpdateScreenChoices() []string {
+	if appUpdateView.loading {
+		return nil
+	}
+	if appUpdateView.installedVersion != "" {
+		return []string{"Back to home"}
+	}
+	if appUpdateView.checked && appUpdateView.err == "" && appUpdateView.plan.NewerThanCurrent {
+		return []string{"Not now (back)", fmt.Sprintf("Install Jabridge %s now", appUpdateView.plan.Version), "Check again"}
+	}
+	return []string{"Check again", "Back to home"}
+}
+
+func handleAppUpdateScreenEnter(results chan<- actionResult) {
+	choices := appUpdateScreenChoices()
+	if currentSelection < 0 || currentSelection >= len(choices) {
+		return
+	}
+	choice := choices[currentSelection]
+	switch {
+	case choice == "Check again":
+		startAppUpdateCheck(results)
+	case strings.HasPrefix(choice, "Install Jabridge "):
+		plan := appUpdateView.plan
+		client := appUpdateView.client
+		setStatus("Downloading and verifying Jabridge "+plan.Version+"...", false)
+		runUIActionResult(results, func(result *actionResult) error {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			if err := installTUIAppUpdateFunc(ctx, client, plan); err != nil {
+				return err
+			}
+			result.appUpdateInstalled = plan.Version
+			result.message = fmt.Sprintf("Updated to %s. Quit and reopen jabridge to use it.", plan.Version)
+			return nil
+		})
+	default:
+		returnToStartMenu()
+	}
+}
+
+func renderAppUpdate() {
+	drawingBox()
+	drawCenteredStyled(6, "App update", styleTitle)
+	left, _, bottom := panelBounds()
+	row := 8
+	installed := appUpdateView.installed
+	if installed == "" {
+		installed = buildinfo.Version
+	}
+	drawInfoRow(row, infoLine("Installed", installed))
+	row++
+	if appUpdateView.loading {
+		drawCentered(min(row+2, bottom-1), loadingGlyph()+" Checking for Jabridge updates...", false)
+		drawSplitActionBar([]string{hintBack}, nil)
+		return
+	}
+	if appUpdateView.installedVersion != "" {
+		drawInfoRow(row, infoLine("Updated to", appUpdateView.installedVersion))
+		row++
+		if row < bottom {
+			drawListItemStyled(row, left+4, "Quit (Q) and reopen jabridge to run the new version.", false, styleTitle)
+			row += 2
+		}
+	} else if appUpdateView.err != "" {
+		drawInfoRow(row, infoLine("Status", "Check failed"))
+		row++
+		if row < bottom {
+			drawListItemStyled(row, left+4, appUpdateView.err, false, styleWarn)
+			row += 2
+		}
+	} else if appUpdateView.checked && appUpdateView.plan.NewerThanCurrent {
+		drawInfoRow(row, infoLine("Available", appUpdateView.plan.Version))
+		row++
+		if appUpdateView.plan.ReleaseURL != "" && row < bottom-3 {
+			drawInfoRow(row, infoLine("Release", appUpdateView.plan.ReleaseURL))
+			row++
+		}
+		if row < bottom-2 {
+			drawListItemStyled(row, left+4, "Update downloads, verifies checksum & signature, and updates service.", false, styleHomeMuted)
+			row++
+		}
+		row++
+	} else if appUpdateView.checked {
+		latest := appUpdateView.plan.Version
+		if latest == "" {
+			latest = installed
+		}
+		drawInfoRow(row, infoLine("Latest", latest))
+		row++
+		drawInfoRow(row, infoLine("Status", "Up to date"))
+		row += 2
+	}
+	choices := appUpdateScreenChoices()
+	for i, choice := range choices {
+		if row >= bottom {
+			break
+		}
+		drawListItem(row, left+4, choice, i == currentSelection)
+		row++
+	}
+	drawSplitActionBar([]string{hintBack}, []string{hintMove, hintOpen})
 }
 
 // composeFrame paints the entire UI into the off-screen buffer and returns it.
@@ -2128,6 +2989,12 @@ func composeFrame() *frame {
 		renderSwitchDevice()
 	case screenFirmware:
 		renderFirmware()
+	case screenButtons:
+		renderButtons()
+	case screenDiagnostics:
+		renderDiagnostics()
+	case screenAppUpdate:
+		renderAppUpdate()
 	default:
 		menu()
 	}
@@ -2224,7 +3091,7 @@ func startUi(parent context.Context) error {
 		firmwareLoading := firmwareView.loading
 		firmwareViewMu.RUnlock()
 		searching := menuState == screenSearch && (searchViewState.State == "starting" || searchViewState.State == "searching")
-		if uiBusy() || menuState == screenFirmware && firmwareLoading || searching {
+		if uiBusy() || menuState == screenFirmware && firmwareLoading || searching || menuState == screenButtons && buttonsView.loading || menuState == screenDiagnostics && diagnosticsView.loading || menuState == screenAppUpdate && appUpdateView.loading {
 			dirty = true
 		}
 		getScreenSize()
