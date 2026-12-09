@@ -51,13 +51,21 @@ func prepareSitelTransfer(ctx context.Context, peer sitelRequest, images []sitel
 	if err := profile.validateImages(images, wanted); err != nil {
 		return info, nil, err
 	}
-	prepared, err := prepareSitelTargets(ctx, peer, images, info, 3, "1")
+	prepared, err := prepareSitelTargetsInArea(ctx, peer, images, info, 3, "1", profile.AreaOnlyImage)
 	return info, prepared, err
 }
 
 // Callers validate their model, image set and mode before sharing the area,
 // bounds and metadata checks. Each image has its own manifest version.
 func prepareSitelTargets(ctx context.Context, peer sitelRequest, images []sitelPlannedImage, info sitelDeviceInfo, mode byte, address string) ([]sitelPreparedImage, error) {
+	return prepareSitelTargetsInArea(ctx, peer, images, info, mode, address, false)
+}
+
+// prepareSitelTargetsInArea is prepareSitelTargets for a profile whose package
+// carries a full-flash image. With areaOnly, HEX segments wholly outside the
+// advertised area are left out; one that crosses the boundary is refused, and
+// the identity and version checks read the data that is written.
+func prepareSitelTargetsInArea(ctx context.Context, peer sitelRequest, images []sitelPlannedImage, info sitelDeviceInfo, mode byte, address string, areaOnly bool) ([]sitelPreparedImage, error) {
 	var prepared []sitelPreparedImage
 	seen := map[byte]bool{}
 	owners := map[uint32]byte{}
@@ -82,7 +90,13 @@ func prepareSitelTargets(ctx context.Context, peer sitelRequest, images []sitelP
 		if err != nil {
 			return nil, fmt.Errorf("sitel target %d (address %s, decode area %d, op 0x01): %w", target, address, kind, err)
 		}
-		value, err := prepareSitelImage(target, image.Segments, area, info, image.File.Version)
+		segments := image.Segments
+		if areaOnly {
+			if segments, err = sitelSegmentsInArea(segments, area); err != nil {
+				return nil, fmt.Errorf("target %d (address %s): %w", target, address, err)
+			}
+		}
+		value, err := prepareSitelImage(target, segments, area, info, image.File.Version)
 		if err != nil {
 			return nil, fmt.Errorf("target %d (address %s): %w", target, address, err)
 		}
@@ -143,6 +157,36 @@ func claimSitelSectors(owners map[uint32]byte, image sitelPreparedImage, sectorS
 		owners[sector] = image.Target
 	}
 	return nil
+}
+
+// sitelSegmentsInArea keeps the segments inside the area, leaves out those
+// wholly outside it and refuses one that crosses its boundary.
+func sitelSegmentsInArea(segments []hexImageSegment, area sitelArea) ([]hexImageSegment, error) {
+	if area.Size == 0 || uint64(area.Address)+uint64(area.Size) > 1<<32 {
+		return nil, errors.New("invalid Sitel area range")
+	}
+	start, end := uint64(area.Address), uint64(area.Address)+uint64(area.Size)
+	var kept []hexImageSegment
+	for _, segment := range segments {
+		if len(segment.Data) == 0 {
+			continue
+		}
+		low, high := uint64(segment.Address), uint64(segment.Address)+uint64(len(segment.Data))
+		if high > 1<<32 {
+			return nil, errors.New("invalid Sitel segment range")
+		}
+		switch {
+		case low >= start && high <= end:
+			kept = append(kept, segment)
+		case high <= start || low >= end:
+		default:
+			return nil, errors.New("image segment crosses the advertised Sitel area boundary")
+		}
+	}
+	if len(kept) == 0 {
+		return nil, errors.New("image has no data inside the advertised Sitel area")
+	}
+	return kept, nil
 }
 
 func sitelCRCMatches(ctx context.Context, peer sitelRequest, segment hexImageSegment) (bool, error) {
