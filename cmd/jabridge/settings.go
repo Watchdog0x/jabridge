@@ -35,6 +35,7 @@ type boolSettingDefinition struct {
 	Writable              bool
 	NeedsConfigMode       bool
 	Link390Config         bool
+	ValidatedLink370      bool
 	ValidatedLink380      bool
 	ValidatedLink390      bool
 	CatalogProperties     []string
@@ -299,7 +300,7 @@ func writeNextDeviceSetting(device *jabra_DeviceInfo, setting deviceSettingValue
 var dongleBoolSettingDefinitions = []boolSettingDefinition{
 	{
 		Key: "auto-pairing", Label: "Auto pairing", Scope: settingScopeDongle,
-		Class: gnpClassConfig, Op: 0x40, Writable: true, ValidatedLink380: true, ValidatedLink390: true,
+		Class: gnpClassConfig, Op: 0x40, Writable: true, ValidatedLink370: true, ValidatedLink380: true, ValidatedLink390: true,
 		CatalogProperties: []string{"autoPairingEnabled"},
 	},
 	{
@@ -642,6 +643,8 @@ func canEditBoolSetting(device *jabra_DeviceInfo, definition boolSettingDefiniti
 // checked on the given dongle USB ID.
 func (definition boolSettingDefinition) validatedForDongle(pid uint16) bool {
 	switch pid {
+	case 0x245d, 0x245e, 0x24ae: // Link 370
+		return definition.ValidatedLink370
 	case 0x24c7, 0x24c8: // Link 380
 		return definition.ValidatedLink380
 	case 0x2e57: // Link 390

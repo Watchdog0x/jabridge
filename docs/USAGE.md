@@ -35,7 +35,7 @@ with inline range validation before saving. The Home menu also provides
 profile status), and **Check for app update** when self updates are enabled.
 Choose Quit from the main menu to close the app.
 
-**Find headset** is available on Link 380 USB IDs `24c7`, `24c8` and `24c9` and Link 390 USB IDs `2e56` and `2e57`. Link 380c `24c9` ([pairing guide](TEST_LINK380C.md)) and Link 390 `2e56` ([Link 390 2e56 pairing guide](TEST_LINK390_2E56.md)) both enable fresh pairing by default without a test option while keeping remembered device changes, dongle settings writes and reset off. Other USB IDs do not show it. Where it is shown, choose it and put your headset in pairing mode. Q stops the search. `jabridge debug` reports whether pairing is enabled for your dongle.
+**Find headset** is available on Link 370 USB IDs `245d`, `245e` and `24ae`, Link 380 USB IDs `24c7`, `24c8` and `24c9` and Link 390 USB IDs `2e56` and `2e57`. Link 380c `24c9` ([pairing guide](TEST_LINK380C.md)) and Link 390 `2e56` ([Link 390 2e56 pairing guide](TEST_LINK390_2E56.md)) enable fresh pairing by default while keeping remembered device changes, dongle settings writes and reset off; the Link 370 IDs also allow remembered-device connect and disconnect. Other USB IDs do not show it. Where it is shown, choose it and put your headset in pairing mode. Q stops the search. `jabridge debug` reports whether pairing is enabled for your dongle.
 
 ## App updates
 

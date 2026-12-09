@@ -17,6 +17,8 @@ func pairingPolicyFor(device *jabra_DeviceInfo) pairingPolicy {
 		return pairingPolicy{}
 	}
 	switch device.productID {
+	case 0x245d, 0x245e, 0x24ae: // Link 370
+		return pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true}
 	case 0x24c7, 0x24c8:
 		return pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true}
 	case 0x24c9:

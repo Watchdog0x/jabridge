@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+Enable Link 370 pairing and remembered-device control for USB IDs `0b0e:245d`,
+`0b0e:245e` and `0b0e:24ae`: pairing-list reads, Find headset search with
+fresh pairing, remembered-device connect and disconnect, and the auto-pairing
+setting write with read-back. A Link 370 (`245e`, firmware `1.87.0`) was tested
+locally with an Evolve2 65 Flex and an Evolve 75, and pairing-list reads,
+search and fresh pairing were re-verified on a Link 380c (`24c9`) with both
+headsets. Forget, factory reset and config-mode dongle settings remain
+disabled.
+
 ## 1.9.1 (2026-12-09)
 
 Upgrade the terminal menu with a guided numeric setting editor, faster list

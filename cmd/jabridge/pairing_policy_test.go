@@ -16,6 +16,9 @@ func TestPairingPolicyKeepsPermissionsSeparate(t *testing.T) {
 		pid  uint16
 		want pairingPolicy
 	}{
+		{0x245d, pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true}},
+		{0x245e, pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true}},
+		{0x24ae, pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true}},
 		{0x24c7, pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true}},
 		{0x24c8, pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true}},
 		{0x24c9, pairingPolicy{Reads: true, SearchConnect: true, BoundSearch: true}},
