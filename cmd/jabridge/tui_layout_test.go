@@ -186,3 +186,96 @@ func TestCompactHomeMenuScrollsToSelectedAction(t *testing.T) {
 		t.Fatal("selected action hidden")
 	}
 }
+
+func TestHeaderUsesDeviceKindAndDECTBaseLabels(t *testing.T) {
+	oldScan := firstScanComplete.Load()
+	firstScanComplete.Store(true)
+	t.Cleanup(func() { firstScanComplete.Store(oldScan) })
+
+	cases := []struct {
+		name     string
+		devs     devices
+		headset  int
+		dongle   int
+		wantRow2 string
+		wantRow3 string
+	}{
+		{
+			name:     "speakerphone over usb",
+			devs:     devices{1: {deviceID: 1, deviceName: "Jabra Speak2 75", productID: 0x0510, deviceConnection: deviceConnectionType_USB}},
+			headset:  1,
+			dongle:   -1,
+			wantRow2: "Connection: USB",
+			wantRow3: "Speakerphone: Jabra Speak2 75",
+		},
+		{
+			name:     "panacast camera over usb",
+			devs:     devices{1: {deviceID: 1, deviceName: "Jabra PanaCast 50", productID: 0x0822, deviceConnection: deviceConnectionType_USB}},
+			headset:  1,
+			dongle:   -1,
+			wantRow2: "Connection: USB",
+			wantRow3: "Camera/room device: Jabra PanaCast 50",
+		},
+		{
+			name:     "engage 75 se base selected",
+			devs:     devices{0: {deviceID: 0, deviceName: "Jabra Engage 75 SE", productID: 0x1142, deviceConnection: deviceConnectionType_USB}},
+			headset:  0,
+			dongle:   -1,
+			wantRow2: "Connection: USB",
+			wantRow3: "Base: Jabra Engage 75 SE",
+		},
+		{
+			name: "engage 75 se wireless headset through base",
+			devs: devices{
+				0: {deviceID: 0, deviceName: "Jabra Engage 75 SE", productID: 0x1142, deviceConnection: deviceConnectionType_USB},
+				1: {deviceID: 1, deviceName: "Jabra Engage 75 SE Headset", productID: 0x1149, deviceConnection: deviceConnectionType_BT, parentDeviceID: 0},
+			},
+			headset:  1,
+			dongle:   -1,
+			wantRow2: "Base: Jabra Engage 75 SE",
+			wantRow3: "Headset: Jabra Engage 75 SE Headset",
+		},
+		{
+			name: "wireless headset through dongle",
+			devs: devices{
+				0: {deviceID: 0, deviceName: "Jabra Link 380", productID: 0x24c7, isDongle: true, deviceConnection: deviceConnectionType_USB},
+				1: {deviceID: 1, deviceName: "Jabra Evolve2 65", productID: 0x24b7, deviceConnection: deviceConnectionType_BT, parentDeviceID: 0},
+			},
+			headset:  1,
+			dongle:   0,
+			wantRow2: "Dongle: Jabra Link 380",
+			wantRow3: "Headset: Jabra Evolve2 65",
+		},
+		{
+			name:     "dongle without headset",
+			devs:     devices{0: {deviceID: 0, deviceName: "Jabra Link 380", productID: 0x24c7, isDongle: true}},
+			headset:  -1,
+			dongle:   0,
+			wantRow2: "Dongle: Jabra Link 380",
+			wantRow3: "Headset: not detected",
+		},
+		{
+			name:     "no devices connected",
+			devs:     devices{},
+			headset:  -1,
+			dongle:   -1,
+			wantRow2: "USB: not connected",
+			wantRow3: "Device: not detected",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			withMenuState(t)
+			withDeviceState(t, tc.devs, tc.headset, tc.dongle)
+			f := newRenderTarget(t, 100, 24)
+			header()
+			if row2 := rowText(f, 2); !strings.Contains(row2, tc.wantRow2) {
+				t.Fatalf("row 2 = %q, want %q", row2, tc.wantRow2)
+			}
+			if row3 := rowText(f, 3); !strings.Contains(row3, tc.wantRow3) {
+				t.Fatalf("row 3 = %q, want %q", row3, tc.wantRow3)
+			}
+		})
+	}
+}

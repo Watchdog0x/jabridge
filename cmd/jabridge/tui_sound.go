@@ -1,36 +1,190 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Watchdog0x/jabridge/daemon/pipewire"
 )
 
+type tuiSoundRecoverer interface {
+	RecoverSound(ctx context.Context, target pipewire.SoundTarget) (pipewire.RecoveryResult, error)
+}
+
 var soundViewMu sync.RWMutex
 var soundView = pipewire.SoundState{Error: "Checking PipeWire"}
 
-// Selection and editor fields are owned only by the UI event loop.
+// Selection, editor, and test-override fields are owned only by the UI event loop.
 var soundSelectionToken string
 var soundDetailTarget pipewire.SoundTarget
 var soundEditVolume int
 var soundMusicConfirm bool
+var soundRecovererOverride tuiSoundRecoverer
 
-func soundDetailItems(node pipewire.SoundNode) []string {
+type soundDetailActionKind int
+
+const (
+	soundDetailVolume soundDetailActionKind = iota
+	soundDetailMute
+	soundDetailDefault
+	soundDetailModeMusic
+	soundDetailModeCalls
+	soundDetailRecover
+	soundDetailBack
+)
+
+type soundDetailItem struct {
+	label  string
+	action soundDetailActionKind
+}
+
+func currentSoundRecoverer() (tuiSoundRecoverer, bool) {
+	if soundRecovererOverride != nil {
+		return soundRecovererOverride, true
+	}
+	backend := currentTUIBackend()
+	if backend == nil {
+		return nil, false
+	}
+	recoverer, ok := any(backend).(tuiSoundRecoverer)
+	return recoverer, ok
+}
+
+func soundNodeCanRecover(node pipewire.SoundNode) bool {
+	if _, ok := currentSoundRecoverer(); !ok {
+		return false
+	}
+	return node.Kind == "output" && node.Connection == "usb" && node.Editable && node.Target.ID > 0 && node.Target.Token != ""
+}
+
+func soundNodeRowValue(node pipewire.SoundNode) string {
+	value := "unavailable"
+	if node.AboveLimit {
+		value = ">100%"
+	} else if node.Volume != nil {
+		value = fmt.Sprintf("%d%%", *node.Volume)
+	}
+	if node.Muted != nil && *node.Muted {
+		value += " muted"
+	}
+	if node.Default {
+		value += " default"
+	}
+	if node.Channels > 0 {
+		value += fmt.Sprintf(" %dch", node.Channels)
+	}
+	if node.AudioMode != "" && node.AudioMode != "unknown" {
+		value += " " + node.AudioMode
+	}
+	if !node.Editable {
+		value += " [read only]"
+	}
+	return value
+}
+
+func soundDetailEntries(node pipewire.SoundNode) []soundDetailItem {
 	volume, mute := "unavailable", "unavailable"
-	if node.Volume != nil {
+	if node.AboveLimit {
+		volume = ">100%"
+	} else if node.Volume != nil {
 		volume = fmt.Sprintf("%d%%", *node.Volume)
 	}
 	if node.Muted != nil {
 		mute = onOff(*node.Muted)
 	}
-	items := []string{"Volume: " + volume, "Mute: " + mute, "Use as default " + node.Kind}
-	if len(node.Modes) > 0 {
-		items = append(items, "Music (headset mic off)", "Calls (headset mic available)")
+	items := []soundDetailItem{
+		{label: "Volume: " + volume, action: soundDetailVolume},
+		{label: "Mute: " + mute, action: soundDetailMute},
+		{label: "Use as default " + node.Kind, action: soundDetailDefault},
 	}
-	return append(items, "Back")
+	if len(node.Modes) > 0 {
+		items = append(items,
+			soundDetailItem{label: "Music (headset mic off)", action: soundDetailModeMusic},
+			soundDetailItem{label: "Calls (headset mic available)", action: soundDetailModeCalls},
+		)
+	}
+	if soundNodeCanRecover(node) {
+		items = append(items, soundDetailItem{label: "Recover audio", action: soundDetailRecover})
+	}
+	return append(items, soundDetailItem{label: "Back", action: soundDetailBack})
+}
+
+func soundDetailItems(node pipewire.SoundNode) []string {
+	entries := soundDetailEntries(node)
+	items := make([]string, len(entries))
+	for i, entry := range entries {
+		items[i] = entry.label
+	}
+	return items
+}
+
+func soundRecoverAction(results chan<- actionResult) {
+	if uiBusy() {
+		return
+	}
+	recoverer, ok := currentSoundRecoverer()
+	if !ok {
+		setStatus("Audio recovery unavailable; update and restart the service", true)
+		return
+	}
+	target := soundDetailTarget
+	node, ok := soundTargetNode(target)
+	if !ok {
+		setStatus("Audio device changed. Reopen Sound.", true)
+		return
+	}
+	if node.Kind != "output" || node.Connection != "usb" || !node.Editable || node.Target.ID <= 0 || node.Target.Token == "" {
+		setStatus("Audio recovery is only available for verified USB outputs", true)
+		return
+	}
+	setStatus("Recovering audio (briefly opens mic, audio discarded)...", false)
+	runUIActionMessage(results, func() (string, error) {
+		ctx, cancel := context.WithTimeout(currentUIResultContext(), 25*time.Second)
+		defer cancel()
+		result, err := recoverer.RecoverSound(ctx, target)
+		if err != nil {
+			return "", err
+		}
+		if !result.SequenceCompleted || !result.CaptureStopped {
+			return "", errors.New("audio recovery did not finish")
+		}
+		if currentTUIBackend() != nil {
+			var state pipewire.SoundState
+			if err := tuiIPCCall("sound.list", nil, &state); err == nil {
+				updateSoundView(state)
+			}
+		}
+		return "Recovery sequence finished. Temporary capture stopped. Check whether you can hear playback now.", nil
+	})
+}
+
+func soundVolumeStep(event keyEvent) (int, bool) {
+	switch event {
+	case keyFineUp:
+		return 5, true
+	case keyFineDown:
+		return -5, true
+	}
+	if event >= keyRuneBase && event < keyPasteBase {
+		switch rune(event - keyRuneBase) {
+		case '+', '=':
+			return 5, true
+		case '-', '_':
+			return -5, true
+		}
+	}
+	switch navigationKey(event) {
+	case keyUp:
+		return 1, true
+	case keyDown:
+		return -1, true
+	}
+	return 0, false
 }
 
 func soundModeAction(results chan<- actionResult, mode string) {
@@ -157,40 +311,41 @@ func handleSoundEnter(results chan<- actionResult) {
 		setStatus("Audio device changed. Go back and select it again.", true)
 		return
 	}
-	switch currentSelection {
-	case 0:
+	entries := soundDetailEntries(node)
+	if currentSelection < 0 || currentSelection >= len(entries) {
+		return
+	}
+	switch entries[currentSelection].action {
+	case soundDetailVolume:
 		if !node.Editable || node.Volume == nil {
 			setStatus("Volume is unavailable or read only", true)
 			return
 		}
 		soundEditVolume = *node.Volume
 		menuState = screenSoundVolume
-	case 1:
+	case soundDetailMute:
 		soundAction(results, "mute", 0, "toggle")
-	case 2:
+	case soundDetailDefault:
 		soundAction(results, "default", 0, "")
-	case 3:
-		if len(node.Modes) > 0 {
-			soundModeAction(results, "music")
-			return
-		}
-		menuState = screenSound
-		currentSelection = 0
-		syncSoundSelection()
-	case 4:
+	case soundDetailModeMusic:
+		soundModeAction(results, "music")
+	case soundDetailModeCalls:
 		soundModeAction(results, "calls")
-	case 5:
+	case soundDetailRecover:
+		soundRecoverAction(results)
+	case soundDetailBack:
 		menuState = screenSound
 		currentSelection = 0
 		syncSoundSelection()
 	}
 }
 func handleSoundVolumeKey(event keyEvent, results chan<- actionResult) {
+	if delta, ok := soundVolumeStep(event); ok {
+		soundEditVolume = min(100, max(0, soundEditVolume+delta))
+		requestUIRedraw()
+		return
+	}
 	switch navigationKey(event) {
-	case keyUp:
-		soundEditVolume = min(100, soundEditVolume+1)
-	case keyDown:
-		soundEditVolume = max(0, soundEditVolume-1)
 	case keyEnter:
 		menuState = screenSoundDetail
 		currentSelection = 0
@@ -222,24 +377,33 @@ func renderSound() {
 	drawListWindowHint(8, offset, end, len(state.Nodes))
 	for i := offset; i < end; i++ {
 		node := state.Nodes[i]
-		value := "unavailable"
-		if node.Volume != nil {
-			value = fmt.Sprintf("%d%%", *node.Volume)
-		}
-		if node.Muted != nil && *node.Muted {
-			value += " muted"
-		}
-		if node.Default {
-			value += " default"
-		}
-		if node.Channels > 0 {
-			value += fmt.Sprintf(" %dch", node.Channels)
-		}
 		label := fmt.Sprintf("%s %d: %s (%s)", node.Kind, node.Target.ID, node.Name, node.Connection)
-		drawLabelValue(9+i-offset, label, value, i == currentSelection)
+		drawLabelValue(9+i-offset, label, soundNodeRowValue(node), i == currentSelection)
 	}
 	drawSplitActionBar([]string{hintBack}, []string{hintMove, hintOpen})
 }
+
+func soundDetailInfoLine(node pipewire.SoundNode) string {
+	info := fmt.Sprintf("%s: %s (%s)", node.Kind, node.Name, node.Connection)
+	if node.AudioMode != "" && node.AudioMode != "unknown" {
+		info = fmt.Sprintf("%s: %s (%s; mode %s)", node.Kind, node.Name, node.Connection, node.AudioMode)
+	}
+	if !node.Editable {
+		info += " [read only]"
+	}
+	return info
+}
+
+func soundDetailNote(node pipewire.SoundNode, entries []soundDetailItem) string {
+	if node.Note != "" {
+		return node.Note
+	}
+	if currentSelection >= 0 && currentSelection < len(entries) && entries[currentSelection].action == soundDetailRecover {
+		return "Briefly opens headset mic and restarts playback; captured audio is discarded."
+	}
+	return ""
+}
+
 func renderSoundDetail() {
 	drawingBox()
 	node, ok := soundTargetNode(soundDetailTarget)
@@ -248,14 +412,14 @@ func renderSoundDetail() {
 		drawSplitActionBar([]string{"Q Back"}, nil)
 		return
 	}
-	left, _, bottom := panelBounds()
+	left, right, bottom := panelBounds()
 	infoRow, startRow := 8, 10
 	if height < 22 {
 		infoRow, startRow = 7, 8
 	}
-	items := soundDetailItems(node)
-	drawListHeading("Sound controls", currentSelection, len(items))
-	drawCentered(infoRow, fmt.Sprintf("%s: %s (%s; mode %s)", node.Kind, node.Name, node.Connection, node.AudioMode), false)
+	entries := soundDetailEntries(node)
+	drawListHeading("Sound controls", currentSelection, len(entries))
+	drawCentered(infoRow, soundDetailInfoLine(node), false)
 	if soundMusicConfirm {
 		drawCentered(min(startRow, bottom-2), "Music will disable this headset microphone.", false)
 		drawCentered(min(startRow+2, bottom-1), "This can interrupt a call or recording.", false)
@@ -264,16 +428,41 @@ func renderSoundDetail() {
 	}
 	if menuState == screenSoundVolume {
 		drawCenteredStyled(min(11, bottom-2), fmt.Sprintf("%d%%", soundEditVolume), styleTitle)
-		drawCentered(min(14, bottom-1), "Nothing changes until you press Enter.", false)
-		drawSplitActionBar([]string{"Q/Esc Cancel"}, []string{"Up/Down Change", "Enter Save"})
+		if bottom-1 > 12 {
+			drawCentered(min(13, bottom-2), "↑/↓ ±1%  ·  Shift+↑/↓ or +/- ±5%", false)
+		}
+		drawCentered(min(15, bottom-1), "Nothing changes until you press Enter.", false)
+		drawSplitActionBar([]string{"Q/Esc Cancel"}, []string{"↑/↓ 1%", "+/- 5%", "Enter Save"})
 		return
 	}
-	start, end := listWindow(currentSelection, len(items), max(1, bottom-startRow))
+	note := soundDetailNote(node, entries)
+	listBottom := bottom
+	if note != "" && bottom-startRow >= 2 {
+		listBottom = bottom - 1
+	}
+	start, end := listWindow(currentSelection, len(entries), max(1, listBottom-startRow))
+	if startRow-1 > infoRow {
+		drawListWindowHint(startRow-1, start, end, len(entries))
+	}
 	for i := start; i < end; i++ {
-		drawListItem(startRow+i-start, left+4, items[i], i == currentSelection)
+		drawListItem(startRow+i-start, left+4, entries[i].label, i == currentSelection)
 	}
-	if node.Note != "" && 18 < bottom {
-		drawListItem(18, left+3, trimToWidth(node.Note, max(12, width-17)), false)
+	if note != "" {
+		noteRow := startRow + (end - start)
+		if noteRow+1 < bottom {
+			noteRow++
+		}
+		if noteRow < bottom {
+			drawListItem(noteRow, left+4, trimToWidth(note, max(12, right-left-8)), false)
+		}
 	}
-	drawSplitActionBar([]string{"Q Back"}, []string{"Up/Down Select", "Enter Change"})
+	if uiBusy() {
+		drawSplitActionBar([]string{"Q Back"}, []string{"Working..."})
+		return
+	}
+	enterHint := "Enter Change"
+	if currentSelection >= 0 && currentSelection < len(entries) && entries[currentSelection].action == soundDetailRecover {
+		enterHint = "Enter Recover"
+	}
+	drawSplitActionBar([]string{"Q Back"}, []string{"Up/Down Select", enterHint})
 }
