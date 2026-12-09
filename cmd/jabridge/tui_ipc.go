@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Watchdog0x/jabridge/daemon/buttons"
 	"github.com/Watchdog0x/jabridge/daemon/ipc"
 	"github.com/Watchdog0x/jabridge/daemon/pipewire"
 	"github.com/Watchdog0x/jabridge/internal/buildinfo"
@@ -22,13 +23,15 @@ import (
 var errPackagedServiceNotRunning = errors.New("the Jabridge service is not running or does not match this app; restart it with your package manager's service, for example: systemctl --user restart jabridge.service")
 
 type tuiIPCBackend struct {
-	mu         sync.RWMutex
-	client     *ipc.Client
-	socket     string
-	dial       func(context.Context) (*ipc.Client, error)
-	closed     bool
-	active     map[*ipc.Client]struct{}
-	actionGate chan struct{}
+	mu           sync.RWMutex
+	client       *ipc.Client
+	socket       string
+	dial         func(context.Context) (*ipc.Client, error)
+	closed       bool
+	active       map[*ipc.Client]struct{}
+	actionGate   chan struct{}
+	capsLoaded   bool
+	capabilities ipc.ServiceCapabilities
 }
 
 var (
@@ -66,6 +69,8 @@ func (backend *tuiIPCBackend) replaceClient(client *ipc.Client) {
 	}
 	old := backend.client
 	backend.client = client
+	backend.capsLoaded = false
+	backend.capabilities = ipc.ServiceCapabilities{}
 	backend.mu.Unlock()
 	if old != nil && old != client {
 		_ = old.Close()
@@ -258,11 +263,69 @@ func tuiIPCTimeout(method string) time.Duration {
 	// Commands and the final state reads add time to the nominal wait budgets.
 	case "bt.search.connect", "bt.connect", "bt.disconnect", "bt.forget":
 		return 45 * time.Second
-	case "sound.default", "sound.volume", "sound.mute", "sound.mode":
+	case "diagnostics.device":
+		return 30 * time.Second
+	case "sound.default", "sound.volume", "sound.mute", "sound.mode", "sound.recover":
 		return 25 * time.Second
 	default:
 		return 15 * time.Second
 	}
+}
+
+func (backend *tuiIPCBackend) RecoverSound(ctx context.Context, target pipewire.SoundTarget) (pipewire.RecoveryResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, tuiIPCTimeout("sound.recover"))
+		defer cancel()
+	}
+	release, err := backend.acquireAction(ctx)
+	if err != nil {
+		return pipewire.RecoveryResult{}, err
+	}
+	defer release()
+	var result pipewire.RecoveryResult
+	if err := backend.call(ctx, "sound.recover", map[string]any{"target": target}, &result); err != nil {
+		return pipewire.RecoveryResult{}, err
+	}
+	return result, nil
+}
+
+func (backend *tuiIPCBackend) serviceCapabilities() (ipc.ServiceCapabilities, error) {
+	if backend == nil {
+		return ipc.ServiceCapabilities{}, errTUIServiceNotConnected
+	}
+	backend.mu.RLock()
+	if backend.capsLoaded {
+		caps := backend.capabilities
+		backend.mu.RUnlock()
+		return caps, nil
+	}
+	poll := backend.client
+	backend.mu.RUnlock()
+	if !tuiClientAlive(poll) {
+		return ipc.ServiceCapabilities{}, errTUIServiceNotConnected
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), tuiIPCTimeout("service.capabilities"))
+	defer cancel()
+	release, err := backend.acquireAction(ctx)
+	if err != nil {
+		return ipc.ServiceCapabilities{}, err
+	}
+	defer release()
+	var caps ipc.ServiceCapabilities
+	if err := backend.call(ctx, "service.capabilities", nil, &caps); err != nil {
+		return ipc.ServiceCapabilities{}, err
+	}
+	backend.mu.Lock()
+	if !backend.closed && backend.client == poll {
+		backend.capabilities = caps
+		backend.capsLoaded = true
+	}
+	backend.mu.Unlock()
+	return caps, nil
 }
 
 func tuiIPCCall(method string, params, result any) error {
@@ -418,24 +481,6 @@ func replaceTUIDeviceState(infos []ipc.DeviceInfo, pairings []ipc.PairedDeviceIn
 			}
 		}
 	}
-	for id, device := range manager {
-		if !device.isDongle {
-			continue
-		}
-		list := &pairingList{count: uint16(len(pairings)), listType: pairedDevices}
-		for _, pairing := range pairings {
-			list.pairedDevices = append(list.pairedDevices, pairedDevice{
-				deviceName: pairing.Name, isConnected: pairing.Connected, databaseIndex: uint16(pairing.ID),
-			})
-		}
-		device.pairingList = list
-		if len(pairings) > 0 {
-			device.featureFlags.pairingList = true
-		}
-		manager[id] = device
-		break
-	}
-
 	deviceStateMu.Lock()
 	oldDongle, oldHeadset := selectedDongle, selectedHeadset
 	newDongle := selectedDongle
@@ -449,6 +494,20 @@ func replaceTUIDeviceState(infos []ipc.DeviceInfo, pairings []ipc.PairedDeviceIn
 		newHeadset = serviceHeadset
 	} else if current := manager[newHeadset]; current == nil || current.isDongle {
 		newHeadset = firstDeviceIndexIn(manager, false)
+	}
+	// Attach bt.list pairings deterministically to the active dongle instead of
+	// whichever dongle random map iteration visits first.
+	if target := manager[newDongle]; target != nil && target.isDongle {
+		list := &pairingList{count: uint16(len(pairings)), listType: pairedDevices}
+		for _, pairing := range pairings {
+			list.pairedDevices = append(list.pairedDevices, pairedDevice{
+				deviceName: pairing.Name, isConnected: pairing.Connected, databaseIndex: uint16(pairing.ID),
+			})
+		}
+		target.pairingList = list
+		if len(pairings) > 0 {
+			target.featureFlags.pairingList = true
+		}
 	}
 	changed := !reflect.DeepEqual(deviceManager, manager) || oldDongle != newDongle || oldHeadset != newHeadset
 	deviceManager = manager
@@ -500,9 +559,12 @@ func loadIPCSettings(scope settingScope) ([]menuItem, []deviceSettingValue, erro
 	if !exists {
 		return nil, nil, fmt.Errorf("no %s connected", deviceName)
 	}
-	connection := "Direct USB"
-	if device.deviceConnection == deviceConnectionType_BT {
-		connection = "Through dongle"
+	connection := tuiDeviceConnectionLabel(device)
+	firmwareVer := device.firmwareVersion
+	if scope == settingScopeController {
+		if part, ok := findControlPart(device, "controller"); ok && strings.TrimSpace(part.Firmware) != "" {
+			firmwareVer = part.Firmware
+		}
 	}
 	lines := []menuItem{{id: -1, label: infoLine("Device", device.deviceName)}}
 	if scope == settingScopeController {
@@ -511,10 +573,12 @@ func loadIPCSettings(scope settingScope) ([]menuItem, []deviceSettingValue, erro
 	if scope != settingScopeDongle {
 		lines = append(lines, menuItem{id: -1, label: infoLine("Connection", connection)})
 	}
-	lines = append(lines, menuItem{id: -1, label: infoLine("USB ID", fmt.Sprintf("0b0e:%04x", device.productID))})
+	lines = append(lines,
+		menuItem{id: -1, label: infoLine("USB ID", fmt.Sprintf("0b0e:%04x", device.productID))},
+		menuItem{id: -1, label: infoLine("Firmware", valueOrUnknown(firmwareVer))},
+	)
 	if scope == settingScopeDongle {
 		lines = append(lines,
-			menuItem{id: -1, label: infoLine("Firmware", valueOrUnknown(device.firmwareVersion))},
 			menuItem{id: -1, label: infoLine("Remembered devices", fmt.Sprint(len(responsePairingList(device))))},
 		)
 	}
@@ -536,7 +600,10 @@ func loadIPCSettings(scope settingScope) ([]menuItem, []deviceSettingValue, erro
 			Help:    setting.Help,
 			Group:   setting.Group, RequiresRestart: setting.RequiresRestart,
 			Support: setting.Support,
-			Kind:    setting.Kind, MaxBytes: setting.MaxBytes, Target: setting.Target,
+			Kind:    setting.Kind, MaxBytes: setting.MaxBytes,
+			Numeric: setting.Numeric, HasBounds: setting.HasBounds,
+			Min: setting.Min, Max: setting.Max,
+			Target:     setting.Target,
 			MayRestart: setting.MayRestart,
 			Component:  setting.Component,
 		}
@@ -550,32 +617,38 @@ func loadIPCSettings(scope settingScope) ([]menuItem, []deviceSettingValue, erro
 	return lines, values, nil
 }
 
+func hasClockSettingKey(remoteSettings []ipc.SettingInfo) bool {
+	for _, setting := range remoteSettings {
+		if setting.Key == "time-format" || setting.Key == "24-hour-format" {
+			return true
+		}
+	}
+	return false
+}
+
 func clockTargetIDForTUI(device *jabra_DeviceInfo, remoteSettings []ipc.SettingInfo) (uint16, bool) {
 	if device == nil || device.isDongle {
 		return 0, false
 	}
 	if device.deviceConnection == deviceConnectionType_USB {
-		if isEngage75ClockBasePID(device.productID) {
+		if isEngage75ClockBasePID(device.productID) || hasClockSettingKey(remoteSettings) {
 			return device.deviceID, true
-		}
-		for _, setting := range remoteSettings {
-			if setting.Key == "time-format" || setting.Key == "24-hour-format" {
-				return device.deviceID, true
-			}
 		}
 		return 0, false
 	}
 	if device.deviceConnection == deviceConnectionType_BT {
-		if parent := deviceForID(device.parentDeviceID); parent != nil && !parent.isDongle && parent.deviceConnection == deviceConnectionType_USB && isEngage75ClockBasePID(parent.productID) {
-			return parent.deviceID, true
+		if parent := deviceForID(device.parentDeviceID); parent != nil && !parent.isDongle && parent.deviceConnection == deviceConnectionType_USB {
+			if isEngage75ClockBasePID(parent.productID) || hasClockSettingKey(remoteSettings) {
+				return parent.deviceID, true
+			}
 		}
 	}
 	return 0, false
 }
 
 func serviceSupportsClock() bool {
-	var caps ipc.ServiceCapabilities
-	if err := tuiIPCCall("service.capabilities", nil, &caps); err != nil {
+	caps, err := currentTUIBackend().serviceCapabilities()
+	if err != nil {
 		return false
 	}
 	return slices.Contains(caps.Reads, "device.clock") && slices.Contains(caps.Changes, "device.sync_clock")
@@ -608,12 +681,70 @@ func responsePairingList(device *jabra_DeviceInfo) []pairedDevice {
 	return device.pairingList.pairedDevices
 }
 
-func setIPCSetting(setting deviceSettingValue, value string) error {
+type pendingSettingReadback struct {
+	scope     settingScope
+	key       string
+	component string
+	updated   ipc.SettingInfo
+	fallback  string
+}
+
+var (
+	pendingReadbackMu sync.Mutex
+	pendingReadbacks  = map[settingScope]pendingSettingReadback{}
+)
+
+func scopeForRemoteSetting(remote *remoteSettingValue) settingScope {
+	if remote == nil {
+		return settingScopeHeadset
+	}
+	if remote.Device == "dongle" {
+		return settingScopeDongle
+	}
+	if remote.Component == "controller" || remote.Device == "controller" {
+		return settingScopeController
+	}
+	return settingScopeHeadset
+}
+
+func recordPendingSettingReadback(setting deviceSettingValue, updated ipc.SettingInfo, fallback string) {
 	if setting.Remote == nil {
-		return errors.New("setting is not an IPC setting")
+		return
+	}
+	scope := scopeForRemoteSetting(setting.Remote)
+	pendingReadbackMu.Lock()
+	pendingReadbacks[scope] = pendingSettingReadback{
+		scope:     scope,
+		key:       setting.Remote.Key,
+		component: setting.Remote.Component,
+		updated:   updated,
+		fallback:  fallback,
+	}
+	pendingReadbackMu.Unlock()
+}
+
+func consumePendingSettingReadback(scope settingScope) (pendingSettingReadback, bool) {
+	pendingReadbackMu.Lock()
+	defer pendingReadbackMu.Unlock()
+	entry, ok := pendingReadbacks[scope]
+	if ok {
+		delete(pendingReadbacks, scope)
+	}
+	return entry, ok
+}
+
+func clearPendingSettingReadback(scope settingScope) {
+	pendingReadbackMu.Lock()
+	delete(pendingReadbacks, scope)
+	pendingReadbackMu.Unlock()
+}
+
+func setIPCSettingReadback(setting deviceSettingValue, value string) (ipc.SettingInfo, error) {
+	if setting.Remote == nil {
+		return ipc.SettingInfo{}, errors.New("setting is not an IPC setting")
 	}
 	if setting.Remote.Target == nil {
-		return errors.New("device binding is missing; reload settings before editing")
+		return ipc.SettingInfo{}, errors.New("device binding is missing; reload settings before editing")
 	}
 	params := map[string]any{
 		"device":   setting.Remote.Device,
@@ -623,7 +754,43 @@ func setIPCSetting(setting deviceSettingValue, value string) error {
 		"previous": setting.Remote.Value,
 	}
 	var updated ipc.SettingInfo
-	return tuiIPCCall("settings.set", params, &updated)
+	if err := tuiIPCCall("settings.set", params, &updated); err != nil {
+		return ipc.SettingInfo{}, err
+	}
+	return updated, nil
+}
+
+func setIPCSetting(setting deviceSettingValue, value string) error {
+	updated, err := setIPCSettingReadback(setting, value)
+	if err != nil {
+		return err
+	}
+	recordPendingSettingReadback(setting, updated, value)
+	return nil
+}
+
+func loadIPCButtonsStatus() (buttons.Status, error) {
+	var state buttons.Status
+	if err := tuiIPCCall("buttons.status", nil, &state); err != nil {
+		return buttons.Status{}, err
+	}
+	return state, nil
+}
+
+func configureIPCButtonsMode(mode string) (buttons.Status, error) {
+	var state buttons.Status
+	if err := tuiIPCCall("buttons.configure", map[string]string{"mode": mode}, &state); err != nil {
+		return buttons.Status{}, err
+	}
+	return state, nil
+}
+
+func loadIPCDiagnostics(deviceID uint16) ([]ipc.DiagnosticCheck, error) {
+	var checks []ipc.DiagnosticCheck
+	if err := tuiIPCCall("diagnostics.device", map[string]uint16{"id": deviceID}, &checks); err != nil {
+		return nil, err
+	}
+	return checks, nil
 }
 
 func runIPCAction(method string, params any) error {

@@ -11,9 +11,13 @@ For downloads and setup, see the [quick start](../README.md#start).
 
 | Key | Action |
 | --- | --- |
-| `w` or `↑` | Move up |
-| `s` or `↓` | Move down |
-| `Enter` | Select an option |
+| `w`, `k`, or `↑` | Move up |
+| `s`, `j`, or `↓` | Move down |
+| `PgUp` or `PgDn` | Jump a page in long lists |
+| `Home` or `End` | Jump to the first or last item |
+| `/` | Filter rows on Dongle or device settings screens (`Esc` clears) |
+| `Enter` | Select or edit an option |
+| `q` | Go back |
 
 ### Side Menu
 
@@ -23,7 +27,13 @@ For downloads and setup, see the [quick start](../README.md#start).
 | `Enter` | Open or confirm the selected option |
 | `q` | Go back |
 
-Long lists scroll as you move. Choose Quit from the main menu to close the app.
+Long lists scroll as you move. Numeric settings open a bounded integer editor
+where `↑`/`↓` step by `1` and `Shift+↑`/`Shift+↓` or `PgUp`/`PgDn` step by `5`,
+with inline range validation before saving. The Home menu also provides
+**Buttons** (view HID button sources and toggle `play-pause` music control),
+**Diagnostics** (view only device checks and exact versus fallback catalog
+profile status), and **Check for app update** when self updates are enabled.
+Choose Quit from the main menu to close the app.
 
 **Find headset** is available on Link 380 USB IDs `24c7`, `24c8` and `24c9` and Link 390 USB IDs `2e56` and `2e57`. Link 380c `24c9` ([pairing guide](TEST_LINK380C.md)) and Link 390 `2e56` ([Link 390 2e56 pairing guide](TEST_LINK390_2E56.md)) both enable fresh pairing by default without a test option while keeping remembered device changes, dongle settings writes and reset off. Other USB IDs do not show it. Where it is shown, choose it and put your headset in pairing mode. Q stops the search. `jabridge debug` reports whether pairing is enabled for your dongle.
 
@@ -160,7 +170,8 @@ If audio is playing but you hear nothing, this experimental command tries the
 recovery sequence reported in [issue #44](https://github.com/Watchdog0x/jabridge/issues/44).
 It currently supports Evolve2 30 SE connected directly by USB.
 
-Stop calls and recordings first, keep audio playback running, then run:
+Stop calls and recordings first, keep audio playback running, then choose
+**Recover audio** on the **Sound** screen for your USB output or run:
 
 ```sh
 jabridge sound recover

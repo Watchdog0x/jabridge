@@ -2,8 +2,10 @@ package main
 
 import (
 	"fmt"
-	"github.com/Watchdog0x/jabridge/internal/history"
 	"sort"
+	"strings"
+
+	"github.com/Watchdog0x/jabridge/internal/history"
 )
 
 type switchDeviceItem struct {
@@ -111,17 +113,106 @@ func firstHeadsetForDongleLocked(parentID uint16) int {
 	return direct
 }
 
-func switchDeviceLabel(item switchDeviceItem) string {
-	kind := "Headset"
-	connection := "USB"
-	if item.Device.isDongle {
-		kind = "Dongle"
-	} else if item.Device.deviceConnection == deviceConnectionType_BT {
-		connection = "through dongle"
+func isDECTBaseDevice(device *jabra_DeviceInfo) bool {
+	return device != nil && !device.isDongle && device.deviceConnection == deviceConnectionType_USB && isWirelessChildParent(device)
+}
+
+func wirelessBaseParent(device *jabra_DeviceInfo) *jabra_DeviceInfo {
+	if device == nil || device.deviceConnection != deviceConnectionType_BT {
+		return nil
 	}
+	parent := deviceForID(device.parentDeviceID)
+	if parent == nil || parent.deviceID == device.deviceID || !isDECTBaseDevice(parent) {
+		return nil
+	}
+	return parent
+}
+
+func displayDeviceKindLabel(device *jabra_DeviceInfo) string {
+	if isDECTBaseDevice(device) {
+		return "Base"
+	}
+	return deviceKindLabel(device)
+}
+
+func deviceConnectionLabelForSettings(device *jabra_DeviceInfo) string {
+	if device != nil && device.deviceConnection == deviceConnectionType_BT {
+		if wirelessBaseParent(device) != nil {
+			return "Through base"
+		}
+		return "Through dongle"
+	}
+	return "Direct USB"
+}
+
+func startMenuSettingsLabel(device *jabra_DeviceInfo) string {
+	if isDECTBaseDevice(device) {
+		return "Base settings"
+	}
+	switch kind := deviceKindLabel(device); kind {
+	case "Camera/room device":
+		return "Camera settings"
+	case "Controller/adapter":
+		return "Controller settings"
+	case "":
+		return "Device settings"
+	default:
+		return kind + " settings"
+	}
+}
+
+func switchDeviceBatteryLabel(battery *batteryStatus) string {
+	if battery == nil {
+		return ""
+	}
+	if len(battery.components) > 1 {
+		var parts []string
+		for _, component := range battery.components {
+			if component.levelInPercent <= 100 {
+				text := fmt.Sprintf("%s %d%%", component.label, component.levelInPercent)
+				if component.charging {
+					text += "+"
+				}
+				parts = append(parts, text)
+			}
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, " ")
+		}
+	}
+	if battery.levelInPercent > 100 {
+		return ""
+	}
+	if battery.charging {
+		return fmt.Sprintf("%d%% charging", battery.levelInPercent)
+	}
+	return fmt.Sprintf("%d%%", battery.levelInPercent)
+}
+
+func switchDeviceLabel(item switchDeviceItem) string {
+	if item.Device == nil {
+		return "  Device: unknown"
+	}
+	kind := displayDeviceKindLabel(item.Device)
+	connection := "USB"
+	if !item.Device.isDongle && item.Device.deviceConnection == deviceConnectionType_BT {
+		if wirelessBaseParent(item.Device) != nil {
+			connection = "through base"
+		} else {
+			connection = "through dongle"
+		}
+	}
+	details := []string{connection}
+	if fw := strings.TrimSpace(item.Device.firmwareVersion); fw != "" {
+		details = append(details, "fw "+fw)
+	}
+	if batt := switchDeviceBatteryLabel(item.Device.batteryStatus); batt != "" {
+		details = append(details, batt)
+	}
+	details = append(details, fmt.Sprintf("0b0e:%04x", item.Device.productID))
 	marker := " "
 	if item.Active {
 		marker = "*"
 	}
-	return fmt.Sprintf("%s %s: %s (%s, 0b0e:%04x)", marker, kind, item.Device.deviceName, connection, item.Device.productID)
+	return fmt.Sprintf("%s %s: %s (%s)", marker, kind, item.Device.deviceName, strings.Join(details, ", "))
 }

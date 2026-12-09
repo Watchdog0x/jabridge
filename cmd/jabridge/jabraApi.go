@@ -1500,10 +1500,7 @@ func loadHeadsetSettingsScope(scope settingScope) ([]menuItem, []deviceSettingVa
 	if !exists {
 		return nil, nil, fmt.Errorf("no headset connected")
 	}
-	connection := "Direct USB"
-	if headset.deviceConnection == deviceConnectionType_BT {
-		connection = "Through dongle"
-	}
+	connection := deviceConnectionLabelForSettings(headset)
 	lines := []menuItem{
 		{id: -1, label: infoLine("Device", headset.deviceName)},
 		{id: -1, label: infoLine("Connection", connection)},
@@ -1541,7 +1538,7 @@ func updateStartMenu() {
 	}
 	if headset, headsetExists := selectedHeadsetSnapshot(); headsetExists {
 		if !controllerWithoutHeadset(headset) {
-			startMenu = append(startMenu, menuItem{id: 6, label: "Headset settings"})
+			startMenu = append(startMenu, menuItem{id: 6, label: startMenuSettingsLabel(headset)})
 		}
 		if hasController(headset) {
 			startMenu = append(startMenu, menuItem{id: 7, label: "Link Call Control settings"})

@@ -399,3 +399,57 @@ func TestMultipleRequests(t *testing.T) {
 		t.Fatal("multiple requests should both succeed")
 	}
 }
+
+func TestSettingInfoNumericMetadataJSONCompatibility(t *testing.T) {
+	// Non-numeric settings must omit all numeric fields for backwards compatibility.
+	plain := SettingInfo{
+		Device:   "headset",
+		Key:      "headset-name",
+		Label:    "Headset name",
+		Value:    "Desk",
+		Editable: true,
+		Kind:     "text",
+		MaxBytes: 32,
+	}
+	plainRaw, err := json.Marshal(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plainMap map[string]any
+	if err := json.Unmarshal(plainRaw, &plainMap); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"numeric", "hasBounds", "min", "max"} {
+		if _, exists := plainMap[field]; exists {
+			t.Fatalf("plain setting unexpectedly encoded %q: %s", field, plainRaw)
+		}
+	}
+
+	// Bounded numeric settings round-trip cleanly, including zero bounds and negative bounds.
+	for _, want := range []SettingInfo{
+		{Device: "headset", Key: "ringer-volume", Label: "Ringer volume", Value: "2", Editable: true, Kind: "text", MaxBytes: 12, Numeric: true, HasBounds: true, Min: 0, Max: 3},
+		{Device: "headset", Key: "sidetone-gain", Label: "Sidetone gain", Value: "-2", Editable: true, Kind: "text", MaxBytes: 12, Numeric: true, HasBounds: true, Min: -6, Max: 6},
+		{Device: "headset", Key: "current-language", Label: "Current language", Value: "1033", Editable: false, Kind: "text", MaxBytes: 12, Numeric: true},
+	} {
+		data, err := json.Marshal(want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got SettingInfo
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Numeric != want.Numeric || got.HasBounds != want.HasBounds || got.Min != want.Min || got.Max != want.Max {
+			t.Fatalf("round-trip mismatch for %s: got %+v, want %+v (json: %s)", want.Key, got, want, data)
+		}
+	}
+
+	// Legacy payloads lacking numeric fields decode cleanly with zero defaults.
+	var legacy SettingInfo
+	if err := json.Unmarshal([]byte(`{"device":"headset","key":"name","label":"Name","value":"Old","editable":true,"kind":"text","maxBytes":16}`), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if legacy.Numeric || legacy.HasBounds || legacy.Min != 0 || legacy.Max != 0 {
+		t.Fatalf("legacy payload decoded unexpected numeric metadata: %+v", legacy)
+	}
+}

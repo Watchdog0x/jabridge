@@ -116,6 +116,10 @@ type remoteSettingValue struct {
 	RequiresRestart *bool
 	Kind            string
 	MaxBytes        int
+	Numeric         bool
+	HasBounds       bool
+	Min             int
+	Max             int
 	Target          *ipc.SettingTarget
 	MayRestart      bool
 	Component       string

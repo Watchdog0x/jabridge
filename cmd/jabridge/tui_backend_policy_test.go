@@ -106,7 +106,7 @@ func TestTUIActionMethodsNeverUsePollConnection(t *testing.T) {
 	old := currentTUIBackend()
 	setTUIBackend(backend)
 	t.Cleanup(func() { setTUIBackend(old) })
-	methods := []string{"settings.list", "settings.set", "sound.default", "sound.volume", "sound.mute", "sound.mode", "sound.list", "device.select", "device.reset", "device.reset.bound", "bt.connect", "bt.disconnect", "bt.forget", "bt.search.connect", "bt.search", "bt.search.stop", "bt.search.status"}
+	methods := []string{"settings.list", "settings.set", "sound.default", "sound.volume", "sound.mute", "sound.mode", "sound.list", "sound.recover", "buttons.status", "buttons.configure", "diagnostics.device", "device.select", "device.reset", "device.reset.bound", "bt.connect", "bt.disconnect", "bt.forget", "bt.search.connect", "bt.search", "bt.search.stop", "bt.search.status"}
 	for _, method := range methods {
 		var err error
 		if method == "bt.search" || method == "bt.search.stop" || method == "bt.search.status" {
@@ -267,10 +267,13 @@ func TestTUITimeoutCoversServerBudget(t *testing.T) {
 			t.Fatal(method, got)
 		}
 	}
-	for _, method := range []string{"sound.default", "sound.volume", "sound.mute", "sound.mode"} {
+	for _, method := range []string{"sound.default", "sound.volume", "sound.mute", "sound.mode", "sound.recover"} {
 		if got := tuiIPCTimeout(method); got != 25*time.Second {
 			t.Fatal(method, got)
 		}
+	}
+	if got := tuiIPCTimeout("diagnostics.device"); got != 30*time.Second {
+		t.Fatal(got)
 	}
 	if got := tuiIPCTimeout("service.ping"); got != 15*time.Second {
 		t.Fatal(got)

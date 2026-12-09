@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/Watchdog0x/jabridge/daemon/ipc"
 )
 
 // withMenuState saves and restores the globals the menu and render tests poke.
@@ -27,6 +29,23 @@ func withMenuState(t *testing.T) {
 	oldFirmwareTargetID := firmwareTargetID
 	oldFirmwareTargetIndex := firmwareTargetIndex
 	oldFirmwareTargetItems := firmwareTargetItems
+	oldFilterQuery := settingsFilterQuery
+	oldFilterActive := settingsFilterActive
+	oldDongleLoading := dongleSettingsLoading
+	oldDongleGen := dongleSettingsGeneration
+	oldDongleLines := dongleSettingsLines
+	oldDongleValues := dongleSettingsValues
+	oldHeadsetLoading := headsetSettingsLoading
+	oldHeadsetGen := headsetSettingsGeneration
+	oldHeadsetScope := headsetSettingsScope
+	oldHeadsetLines := headsetSettingsLines
+	oldHeadsetValues := headsetSettingsValues
+	oldButtonsView := buttonsView
+	oldDiagnosticsView := diagnosticsView
+	oldAppUpdateView := appUpdateView
+	oldAppUpdateGen := appUpdateGeneration
+	settingsFilterQuery = ""
+	settingsFilterActive = false
 	t.Cleanup(func() {
 		activityMu.Lock()
 		activities = oldActivities
@@ -43,6 +62,21 @@ func withMenuState(t *testing.T) {
 		firmwareTargetID = oldFirmwareTargetID
 		firmwareTargetIndex = oldFirmwareTargetIndex
 		firmwareTargetItems = oldFirmwareTargetItems
+		settingsFilterQuery = oldFilterQuery
+		settingsFilterActive = oldFilterActive
+		dongleSettingsLoading = oldDongleLoading
+		dongleSettingsGeneration = oldDongleGen
+		dongleSettingsLines = oldDongleLines
+		dongleSettingsValues = oldDongleValues
+		headsetSettingsLoading = oldHeadsetLoading
+		headsetSettingsGeneration = oldHeadsetGen
+		headsetSettingsScope = oldHeadsetScope
+		headsetSettingsLines = oldHeadsetLines
+		headsetSettingsValues = oldHeadsetValues
+		buttonsView = oldButtonsView
+		diagnosticsView = oldDiagnosticsView
+		appUpdateView = oldAppUpdateView
+		appUpdateGeneration = oldAppUpdateGen
 	})
 }
 
@@ -571,5 +605,320 @@ func TestUIActionResultIsNotDropped(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("UI action result was dropped")
+	}
+}
+
+func TestKeyDecoderPageHomeEndAndJKNavigation(t *testing.T) {
+	decoder := &keyDecoder{}
+	seq := []byte("\x1b[5~\x1b[6~\x1b[H\x1b[F\x1b[1~\x1b[4~\x1bOH\x1bOFjk/")
+	got := decoder.feed(seq)
+	want := []keyEvent{
+		keyPageUp, keyPageDown,
+		keyHome, keyEnd,
+		keyHome, keyEnd,
+		keyHome, keyEnd,
+		keyDown, keyUp, keyFilter,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d events (%v), want %d (%v)", len(got), got, len(want), want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("event %d = %v, want %v", i, got[i], want[i])
+		}
+	}
+}
+
+func TestLongSettingsListPageAndHomeEndNavigation(t *testing.T) {
+	withMenuState(t)
+	width, height = 80, 24
+	menuState = screenHeadsetSettings
+	headsetSettingsScope = settingScopeHeadset
+	headsetSettingsValues = make([]deviceSettingValue, 66)
+	for i := range headsetSettingsValues {
+		headsetSettingsValues[i] = deviceSettingValue{Remote: &remoteSettingValue{
+			Key: fmt.Sprintf("prop-%02d", i), Label: fmt.Sprintf("Property %02d", i), Value: "Off", Editable: true,
+		}}
+	}
+	currentSelection = 0
+	results := make(chan actionResult, 1)
+
+	handleKeyEvent(keyRuneBase+'j', results)
+	if currentSelection != 1 {
+		t.Fatalf("j moved selection to %d, want 1", currentSelection)
+	}
+	handleKeyEvent(keyRuneBase+'k', results)
+	if currentSelection != 0 {
+		t.Fatalf("k moved selection to %d, want 0", currentSelection)
+	}
+	handleKeyEvent(keyPageDown, results)
+	if currentSelection <= 1 {
+		t.Fatalf("PageDown did not advance selection: %d", currentSelection)
+	}
+	afterDown := currentSelection
+	handleKeyEvent(keyPageUp, results)
+	if currentSelection != 0 {
+		t.Fatalf("PageUp returned to %d from %d, want 0", currentSelection, afterDown)
+	}
+	handleKeyEvent(keyEnd, results)
+	if currentSelection != 65 {
+		t.Fatalf("End jumped to %d, want 65", currentSelection)
+	}
+	handleKeyEvent(keyHome, results)
+	if currentSelection != 0 {
+		t.Fatalf("Home jumped to %d, want 0", currentSelection)
+	}
+}
+
+func TestSettingsLiveSearchFilterFlow(t *testing.T) {
+	withMenuState(t)
+	f := newRenderTarget(t, 80, 24)
+	menuState = screenHeadsetSettings
+	headsetSettingsScope = settingScopeHeadset
+	headsetSettingsLines = []menuItem{{id: -1, label: infoLine("Device", "Jabra Engage 75 SE")}}
+	headsetSettingsValues = []deviceSettingValue{
+		{Remote: &remoteSettingValue{Key: "sidetone", Label: "Sidetone", Group: "Audio", Value: "On", Editable: true, Choices: []string{"Off", "On"}}},
+		{Remote: &remoteSettingValue{Key: "jack-mode", Label: "Jack mode", Group: "Calls", Value: "Auto", Editable: true, Choices: []string{"Auto", "Manual"}}},
+		{Remote: &remoteSettingValue{Key: "busy-light", Label: "Busylight", Group: "Indicators", Value: "Off", Editable: true, Choices: []string{"Off", "On"}}},
+	}
+	currentSelection = 0
+	results := make(chan actionResult, 2)
+
+	// Press '/' to enter live filter typing mode.
+	handleKeyEvent(keyRuneBase+'/', results)
+	if !settingsFilterActive {
+		t.Fatal("/ did not activate live settings filter")
+	}
+	// Letters like j, k, q type into the query instead of navigating or quitting.
+	for _, r := range "jack" {
+		if handleKeyEvent(keyRuneBase+keyEvent(r), results) {
+			t.Fatal("filter input quit TUI")
+		}
+	}
+	if settingsFilterQuery != "jack" || currentMenuLength() != 1 {
+		t.Fatalf("query=%q matches=%d, want jack / 1", settingsFilterQuery, currentMenuLength())
+	}
+	// Backspace trims last rune; Enter locks filter for navigation.
+	handleKeyEvent(keyBackspace, results)
+	if settingsFilterQuery != "jac" {
+		t.Fatalf("after backspace query=%q, want jac", settingsFilterQuery)
+	}
+	handleKeyEvent(keyEnter, results)
+	if settingsFilterActive || settingsFilterQuery != "jac" {
+		t.Fatalf("after Enter active=%t query=%q", settingsFilterActive, settingsFilterQuery)
+	}
+	if sel, ok := selectedDeviceSetting(settingScopeHeadset); !ok || sel.key() != "jack-mode" {
+		t.Fatalf("selected filtered setting = %+v, ok=%t", sel, ok)
+	}
+
+	// Render header pill while filter is active.
+	renderHeadsetSettings()
+	pillRow := rowText(f, 7)
+	if !strings.Contains(pillRow, "Filter: jac") {
+		t.Fatalf("header missing active filter pill: %q", pillRow)
+	}
+
+	// First Esc clears filter while staying on settings screen.
+	handleKeyEvent(keyEscape, results)
+	if menuState != screenHeadsetSettings || settingsFilterQuery != "" || currentMenuLength() != 3 {
+		t.Fatalf("Esc did not clear filter in place: state=%d query=%q len=%d", menuState, settingsFilterQuery, currentMenuLength())
+	}
+	// Second Esc returns to Home.
+	handleKeyEvent(keyEscape, results)
+	if menuState != screenStartMenu {
+		t.Fatalf("second Esc did not return home: state=%d", menuState)
+	}
+}
+
+func TestSettingsInPlaceUpdateSkipsFullReload(t *testing.T) {
+	withMenuState(t)
+	menuState = screenHeadsetSettings
+	headsetSettingsScope = settingScopeHeadset
+	headsetSettingsLoading = false
+	headsetSettingsValues = []deviceSettingValue{
+		{Clock: &clockSettingValue{DeviceID: 0, Time: "2026-12-08 10:00:00", Weekday: "Tuesday", Remote: true}},
+		{Remote: &remoteSettingValue{
+			Device: "headset", Key: "sidetone", Label: "Sidetone", Value: "Off",
+			Editable: true, Choices: []string{"Off", "On"},
+			Target: &ipc.SettingTarget{ID: 1, Instance: strings.Repeat("a", 32)},
+		}},
+		{Remote: &remoteSettingValue{
+			Device: "headset", Key: "device-name", Label: "Device name", Value: "Old",
+			Editable: true, Kind: "text", MaxBytes: 32,
+			Target: &ipc.SettingTarget{ID: 1, Instance: strings.Repeat("a", 32)},
+		}},
+	}
+	results := make(chan actionResult, 4)
+
+	// 1. Direct settings.set readback updates row in-place without triggering reload.
+	applyActionResult(actionResult{
+		message:                "Sidetone is now On",
+		refreshHeadsetSettings: true,
+		settingUpdate: &settingRowUpdate{
+			scope:   settingScopeHeadset,
+			key:     "sidetone",
+			updated: ipc.SettingInfo{Device: "headset", Key: "sidetone", Value: "On"},
+		},
+	}, results)
+	if headsetSettingsLoading {
+		t.Fatal("in-place setting update triggered a full settings reload")
+	}
+	if got := headsetSettingsValues[1].valueName(); got != "On" {
+		t.Fatalf("sidetone value = %q, want On", got)
+	}
+	if !headsetSettingsValues[1].editable() {
+		t.Fatal("minimal readback cleared Editable flag")
+	}
+
+	// 2. Clock sync readback updates clock row in-place without triggering reload.
+	applyActionResult(actionResult{
+		message:                "Clock synced: 2026-12-09 01:05:00",
+		refreshHeadsetSettings: true,
+		clockUpdate: &clockSettingUpdate{
+			scope:  settingScopeHeadset,
+			remote: true,
+			info:   ipc.ClockInfo{DeviceID: 0, Address: 3, Time: "2026-12-09 01:05:00", Weekday: "Wednesday"},
+		},
+	}, results)
+	if headsetSettingsLoading {
+		t.Fatal("in-place clock sync triggered a full settings reload")
+	}
+	if got := headsetSettingsValues[0].valueName(); got != "2026-12-09 01:05" {
+		t.Fatalf("clock value = %q, want 2026-12-09 01:05", got)
+	}
+
+	// 3. Editor save via pending readback hook also updates in-place without reload.
+	recordPendingSettingReadback(headsetSettingsValues[2], ipc.SettingInfo{Device: "headset", Key: "device-name", Value: "Studio"}, "Studio")
+	applyActionResult(actionResult{
+		message:                "Device name saved and read back from device",
+		refreshHeadsetSettings: true,
+	}, results)
+	if headsetSettingsLoading {
+		t.Fatal("pending readback from editor triggered a full settings reload")
+	}
+	if got := headsetSettingsValues[2].valueName(); got != "Studio" {
+		t.Fatalf("device-name value = %q, want Studio", got)
+	}
+}
+
+func TestOpeningDongleSettingsClearsStaleState(t *testing.T) {
+	withMenuState(t)
+	dongleSettingsLines = []menuItem{{id: -1, label: infoLine("Device", "Stale Link 380")}}
+	dongleSettingsValues = []deviceSettingValue{{Remote: &remoteSettingValue{Key: "stale", Label: "Stale", Value: "On"}}}
+	dongleSettingsLoading = true
+	oldGen := dongleSettingsGeneration
+	results := make(chan actionResult, 2)
+
+	activateStartMenuItem(menuItem{id: 2, label: "Dongle settings"}, results)
+	if menuState != screenDongleSettings {
+		t.Fatalf("menuState = %d, want screenDongleSettings", menuState)
+	}
+	if len(dongleSettingsLines) != 0 || len(dongleSettingsValues) != 0 {
+		t.Fatalf("stale dongle settings were not cleared: lines=%d values=%d", len(dongleSettingsLines), len(dongleSettingsValues))
+	}
+	// Stale result from previous generation must be ignored.
+	applyActionResult(actionResult{
+		settingsLoad: &settingsLoadResult{
+			scope:      settingScopeDongle,
+			generation: oldGen,
+			lines:      []menuItem{{id: -1, label: "Stale"}},
+			values:     []deviceSettingValue{{Remote: &remoteSettingValue{Key: "stale", Label: "Stale", Value: "Off"}}},
+		},
+	}, results)
+	if len(dongleSettingsValues) != 0 {
+		t.Fatal("stale dongle settings load overwrote fresh state")
+	}
+}
+
+func TestDongleSettingsFactoryResetVisibleWhenListFillsViewport(t *testing.T) {
+	withMenuState(t)
+	dongle := &jabra_DeviceInfo{deviceID: 0, productID: 0x24c7, deviceName: "Jabra Link 380", isDongle: true}
+	withDeviceState(t, devices{0: dongle}, -1, 0)
+	f := newRenderTarget(t, 80, 24)
+	menuState = screenDongleSettings
+	dongleSettingsLines = []menuItem{
+		{id: -1, label: infoLine("Device", dongle.deviceName)},
+		{id: -1, label: infoLine("USB ID", "0b0e:24c7")},
+		{id: -1, label: infoLine("Firmware", "1.16.0")},
+		{id: -1, label: infoLine("Remembered devices", "1")},
+	}
+	dongleSettingsValues = make([]deviceSettingValue, 25)
+	for i := range dongleSettingsValues {
+		dongleSettingsValues[i] = deviceSettingValue{Remote: &remoteSettingValue{
+			Key: fmt.Sprintf("d-%02d", i), Label: fmt.Sprintf("Dongle setting %02d", i),
+			Value: "On", Editable: true, Help: "Setting help text.",
+		}}
+	}
+	currentSelection = 0
+	renderDongleSettings()
+	var full strings.Builder
+	for row := 1; row <= f.height; row++ {
+		full.WriteString(rowText(f, row))
+		full.WriteByte('\n')
+	}
+	if !strings.Contains(full.String(), "Factory reset: press 2 twice") {
+		t.Fatalf("Factory reset hint disappeared when dongle list filled viewport:\n%s", full.String())
+	}
+	if !strings.Contains(full.String(), "Setting help text.") {
+		t.Fatalf("Detail help line was overwritten by Factory reset hint:\n%s", full.String())
+	}
+}
+
+func TestDECTChildBaseClockDetailNotesParentBase(t *testing.T) {
+	withMenuState(t)
+	base := &jabra_DeviceInfo{
+		deviceID: 0, productID: 0x1142, deviceName: "Jabra Engage 75 SE",
+		deviceConnection: deviceConnectionType_USB,
+	}
+	child := &jabra_DeviceInfo{
+		deviceID: 1, productID: 0x1149, deviceName: "Jabra Engage 75 SE Headset",
+		deviceConnection: deviceConnectionType_BT, parentDeviceID: 0,
+	}
+	withDeviceState(t, devices{0: base, 1: child}, 1, -1)
+
+	clock := deviceSettingValue{
+		Clock: &clockSettingValue{DeviceID: 0, Time: "2026-12-08 23:41:00", Weekday: "Tuesday", Remote: true},
+	}
+	detail := settingDetailLine(clock)
+	if !strings.Contains(detail, "Parent base (Jabra Engage 75 SE)") {
+		t.Fatalf("DECT child Base clock detail missing parent base note: %q", detail)
+	}
+}
+
+func TestDeviceKindTitlesOnHomeAndSettingsScreens(t *testing.T) {
+	cases := []struct {
+		name      string
+		device    *jabra_DeviceInfo
+		wantTitle string
+	}{
+		{"camera", &jabra_DeviceInfo{deviceID: 1, productID: 0x3020, deviceName: "Jabra PanaCast 50", deviceConnection: deviceConnectionType_USB}, "Camera settings"},
+		{"base", &jabra_DeviceInfo{deviceID: 1, productID: 0x1142, deviceName: "Jabra Engage 75 SE", deviceConnection: deviceConnectionType_USB}, "Base settings"},
+		{"speakerphone", &jabra_DeviceInfo{deviceID: 1, productID: 0x0428, deviceName: "Jabra Speak2 75", deviceConnection: deviceConnectionType_USB}, "Speakerphone settings"},
+		{"headset", &jabra_DeviceInfo{deviceID: 1, productID: 0x24b9, deviceName: "Jabra Evolve2 85", deviceConnection: deviceConnectionType_USB}, "Headset settings"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			withMenuState(t)
+			withDeviceState(t, devices{1: tc.device}, 1, -1)
+			updateSelectionState()
+			foundHome := false
+			for _, item := range startMenu {
+				if item.id == 6 && item.label == tc.wantTitle {
+					foundHome = true
+				}
+			}
+			if !foundHome {
+				t.Fatalf("Home menu missing %q: %#v", tc.wantTitle, startMenu)
+			}
+			f := newRenderTarget(t, 80, 24)
+			menuState = screenHeadsetSettings
+			headsetSettingsScope = settingScopeHeadset
+			headsetSettingsLines = []menuItem{{id: -1, label: infoLine("Device", tc.device.deviceName)}}
+			headsetSettingsValues = nil
+			renderHeadsetSettings()
+			if heading := rowText(f, 6); !strings.Contains(heading, tc.wantTitle) {
+				t.Fatalf("Settings heading = %q, want %q", heading, tc.wantTitle)
+			}
+		})
 	}
 }

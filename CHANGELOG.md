@@ -1,5 +1,43 @@
 # Changelog
 
+## 1.9.1 (2026-12-09)
+
+Upgrade the terminal menu with a guided numeric setting editor, faster list
+navigation and filtering, audio recovery, and new operational screens.
+
+Add an integer numeric editor in the terminal menu for bounded catalog
+properties and direct numeric settings. Numeric fields display their valid
+range, step by `1` with `↑`/`↓` and by `5` with `Shift+↑`/`Shift+↓` or
+`PgUp`/`PgDn`, clamp at bounds, and validate inline before sending any write.
+Expose `numeric`, `has_bounds`, `min`, and `max` on `ipc.SettingInfo`, in
+`jabridge settings --json`, and in `jabridge settings` plain output, and carry
+them through IPC into the TUI editor and in place setting readback.
+
+Add live settings search with `/` (and `Esc` to clear) on both Dongle and
+device settings screens, plus `j`/`k`, `PgUp`/`PgDn`, `Home`, and `End`
+navigation across lists and instant in place updates after `settings.set` and
+base clock sync without forcing a full reload. Also fix multi dongle pairing
+list attachment to select the active dongle deterministically, cache
+`service.capabilities` per IPC session, show the device firmware version in
+settings headers, and protect the Dongle settings factory reset footer from
+list overlap.
+
+Add **Buttons**, **Diagnostics**, and **Check for app update** screens to the
+Home menu. **Buttons** shows detected HID media button sources and toggles
+`play-pause` music control through the background service. **Diagnostics**
+runs view only device checks and reports exact versus fallback catalog profile
+status and editability without writing to hardware. **Check for app update**
+runs the same verified release check and installer as `jabridge update` when
+self updates are enabled.
+
+Add **Recover audio** to the Sound controls screen for verified USB outputs,
+wired directly to the `sound.recover` IPC handler with a clear warning that the
+headset microphone opens briefly and captured audio is discarded. Refine Sound
+volume editing with `1%` (`↑`/`↓`) and `5%` (`Shift+↑`/`Shift+↓`, `PgUp`/`PgDn`,
+`+`/`-`) steps, and show accurate device kind and DECT base labels
+(`Speakerphone`, `Camera`, `Base`, `Through base`) across the header, Home
+menu, settings screens, and Switch device screen.
+
 ## 1.9.0 (2026-12-09)
 
 Make catalog settings loaded from Jabra's published property definitions

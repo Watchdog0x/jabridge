@@ -20,11 +20,45 @@ type settingEditor struct {
 	text            string
 	limit           int
 	textMode        bool
+	numericMode     bool
+	hasBounds       bool
+	minValue        int64
+	maxValue        int64
+	validationErr   string
 	gainMode        bool
 	gainOffStep     bool
 	choiceMoved     bool
 	replaceText     bool
 	save            func(string) error
+}
+
+type settingNumericMeta struct {
+	numeric   bool
+	hasBounds bool
+	min       int64
+	max       int64
+}
+
+func settingNumericSpec(setting deviceSettingValue) settingNumericMeta {
+	if setting.Text != nil && setting.Text.Definition.Numeric {
+		def := setting.Text.Definition
+		return settingNumericMeta{
+			numeric:   true,
+			hasBounds: def.HasBounds && def.Min <= def.Max,
+			min:       def.Min,
+			max:       def.Max,
+		}
+	}
+	if setting.Remote != nil && setting.Remote.Numeric {
+		remote := setting.Remote
+		return settingNumericMeta{
+			numeric:   true,
+			hasBounds: remote.HasBounds && remote.Min <= remote.Max,
+			min:       int64(remote.Min),
+			max:       int64(remote.Max),
+		}
+	}
+	return settingNumericMeta{}
 }
 
 // Owned only by the UI event loop. Typed contents are never history events.
@@ -57,8 +91,21 @@ func openSettingEditor(scope settingScope, setting deviceSettingValue, device *j
 	if setting.Remote != nil && setting.Remote.Target == nil {
 		return errors.New("reload settings before editing")
 	}
-	editor := &settingEditor{scope: scope, setting: setting, device: cloneDeviceInfo(device), parentSelection: currentSelection,
-		choices: settingChoices(setting), text: setting.valueName(), textMode: settingIsText(setting), replaceText: true}
+	numericSpec := settingNumericSpec(setting)
+	editor := &settingEditor{
+		scope:           scope,
+		setting:         setting,
+		device:          cloneDeviceInfo(device),
+		parentSelection: currentSelection,
+		choices:         settingChoices(setting),
+		text:            setting.valueName(),
+		textMode:        settingIsText(setting),
+		numericMode:     numericSpec.numeric,
+		hasBounds:       numericSpec.hasBounds,
+		minValue:        numericSpec.min,
+		maxValue:        numericSpec.max,
+		replaceText:     true,
+	}
 	editor.save = func(value string) error {
 		if setting.Remote != nil {
 			return setIPCSetting(setting, value)
@@ -75,7 +122,19 @@ func openSettingEditor(scope settingScope, setting deviceSettingValue, device *j
 		} else {
 			editor.limit = setting.Remote.MaxBytes
 		}
-		if editor.limit < 1 || editor.limit > 4096 {
+		if editor.numericMode {
+			if editor.limit < 1 {
+				editor.limit = 20
+			} else if editor.limit > 4096 {
+				return errors.New("text length limit is unavailable; use the CLI")
+			}
+			if editor.hasBounds {
+				boundLen := max(len(strconv.FormatInt(editor.minValue, 10)), len(strconv.FormatInt(editor.maxValue, 10)))
+				if editor.limit < boundLen {
+					editor.limit = boundLen
+				}
+			}
+		} else if editor.limit < 1 || editor.limit > 4096 {
 			return errors.New("text length limit is unavailable; use the CLI")
 		}
 	} else {
@@ -117,6 +176,151 @@ func editorRune(event keyEvent) (rune, bool) {
 	return r, utf8.ValidRune(r) && !unicode.IsControl(r)
 }
 
+func (editor *settingEditor) allowsNegative() bool {
+	return !editor.hasBounds || editor.minValue < 0
+}
+
+func (editor *settingEditor) acceptsNumericRune(current string, r rune) bool {
+	if r >= '0' && r <= '9' {
+		return true
+	}
+	return r == '-' && len(current) == 0 && editor.allowsNegative()
+}
+
+func (editor *settingEditor) numericRuneError(current string, r rune) string {
+	if r == '-' {
+		if !editor.allowsNegative() {
+			return fmt.Sprintf("Min is %d (no negative)", editor.minValue)
+		}
+		return "- only allowed at start"
+	}
+	if editor.allowsNegative() {
+		return "Digits 0-9 or leading -"
+	}
+	return "Digits 0-9 only"
+}
+
+func (editor *settingEditor) numericStepBase() (int64, bool) {
+	trimmed := strings.TrimSpace(editor.text)
+	if trimmed != "" && trimmed != "-" {
+		if value, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+			return value, true
+		} else if errors.Is(err, strconv.ErrRange) {
+			return value, true
+		}
+	}
+	if orig, err := strconv.ParseInt(strings.TrimSpace(editor.setting.valueName()), 10, 64); err == nil {
+		return orig, true
+	}
+	return 0, false
+}
+
+func editorAddInt64Clamped(value, delta int64) int64 {
+	if delta > 0 && value > math.MaxInt64-delta {
+		return math.MaxInt64
+	}
+	if delta < 0 && value < math.MinInt64-delta {
+		return math.MinInt64
+	}
+	return value + delta
+}
+
+func (editor *settingEditor) stepNumeric(delta int64) {
+	current, ok := editor.numericStepBase()
+	var next int64
+	if ok {
+		next = editorAddInt64Clamped(current, delta)
+	} else if editor.hasBounds {
+		if delta >= 0 {
+			next = editor.minValue
+		} else {
+			next = editor.maxValue
+		}
+	} else {
+		next = delta
+	}
+	if editor.hasBounds {
+		if next < editor.minValue {
+			next = editor.minValue
+		}
+		if next > editor.maxValue {
+			next = editor.maxValue
+		}
+	}
+	formatted := strconv.FormatInt(next, 10)
+	if len(formatted) <= editor.limit {
+		editor.text = formatted
+		editor.replaceText = false
+		editor.validationErr = ""
+	}
+}
+
+func (editor *settingEditor) validateNumeric() (string, string) {
+	trimmed := strings.TrimSpace(editor.text)
+	if trimmed == "" || trimmed == "-" {
+		if editor.hasBounds {
+			return "", fmt.Sprintf("Enter integer (%d..%d)", editor.minValue, editor.maxValue)
+		}
+		return "", "Enter a whole number"
+	}
+	parsed, err := strconv.ParseInt(trimmed, 10, 64)
+	if err != nil {
+		if errors.Is(err, strconv.ErrRange) {
+			if editor.hasBounds {
+				return "", fmt.Sprintf("Out of range (%d..%d)", editor.minValue, editor.maxValue)
+			}
+			return "", "Number out of range"
+		}
+		if editor.hasBounds {
+			return "", fmt.Sprintf("Enter integer (%d..%d)", editor.minValue, editor.maxValue)
+		}
+		return "", "Enter a whole number"
+	}
+	if editor.hasBounds && (parsed < editor.minValue || parsed > editor.maxValue) {
+		return "", fmt.Sprintf("Out of range (%d..%d)", editor.minValue, editor.maxValue)
+	}
+	canonical := strconv.FormatInt(parsed, 10)
+	if len(canonical) > editor.limit {
+		return "", fmt.Sprintf("Maximum length is %d bytes", editor.limit)
+	}
+	return canonical, ""
+}
+
+func (editor *settingEditor) numericHintLine(avail int) string {
+	if editor.hasBounds {
+		wide := fmt.Sprintf("Range: %d..%d  (↑/↓ ±1, Shift+↑/↓ ±5)", editor.minValue, editor.maxValue)
+		if displayWidth(wide) <= avail {
+			return wide
+		}
+		compact := fmt.Sprintf("Range: %d..%d  ↑↓±1 S±5", editor.minValue, editor.maxValue)
+		if displayWidth(compact) <= avail {
+			return compact
+		}
+		return fmt.Sprintf("Range: %d..%d", editor.minValue, editor.maxValue)
+	}
+	wide := "Range: integer  (↑/↓ ±1, Shift+↑/↓ ±5)"
+	if displayWidth(wide) <= avail {
+		return wide
+	}
+	compact := "Integer  ↑↓±1 Shift±5"
+	if displayWidth(compact) <= avail {
+		return compact
+	}
+	return "Range: integer"
+}
+
+func drawEditorStyledLine(row, col int, label, style string) {
+	if row < 1 || row > height {
+		return
+	}
+	left, right, _ := panelBounds()
+	if col < left+1+selectionPadding {
+		col = left + 1 + selectionPadding
+	}
+	label = trimToWidth(label, max(1, right-selectionPadding-col))
+	screen.setText(row, col, label, style)
+}
+
 func handleSettingEditorKey(event keyEvent, results chan<- actionResult) {
 	editor := activeSettingEditor
 	if editor == nil {
@@ -136,6 +340,22 @@ func handleSettingEditorKey(event keyEvent, results chan<- actionResult) {
 			if editor.replaceText {
 				value = ""
 			}
+			if editor.numericMode {
+				if !editor.acceptsNumericRune(value, r) {
+					editor.validationErr = editor.numericRuneError(value, r)
+					requestUIRedraw()
+					return
+				}
+				value += string(r)
+				if len(value) > editor.limit {
+					editor.validationErr = fmt.Sprintf("Max %d characters", editor.limit)
+					requestUIRedraw()
+					return
+				}
+				editor.text, editor.replaceText, editor.validationErr = value, false, ""
+				requestUIRedraw()
+				return
+			}
 			value += string(r)
 			if len(value) > editor.limit {
 				setStatus(fmt.Sprintf("Maximum length is %d bytes", editor.limit), true)
@@ -146,6 +366,22 @@ func handleSettingEditorKey(event keyEvent, results chan<- actionResult) {
 			return
 		}
 		switch event {
+		case keyUp:
+			if editor.numericMode {
+				editor.stepNumeric(1)
+			}
+		case keyDown:
+			if editor.numericMode {
+				editor.stepNumeric(-1)
+			}
+		case keyFineUp, keyPageUp:
+			if editor.numericMode {
+				editor.stepNumeric(5)
+			}
+		case keyFineDown, keyPageDown:
+			if editor.numericMode {
+				editor.stepNumeric(-5)
+			}
 		case keyBackspace:
 			if editor.replaceText {
 				editor.text = ""
@@ -154,8 +390,9 @@ func handleSettingEditorKey(event keyEvent, results chan<- actionResult) {
 				editor.text = editor.text[:len(editor.text)-size]
 			}
 			editor.replaceText = false
+			editor.validationErr = ""
 		case keyClearText:
-			editor.text, editor.replaceText = "", false
+			editor.text, editor.replaceText, editor.validationErr = "", false, ""
 		case keyEnter:
 			saveSettingEditor(results)
 		}
@@ -200,7 +437,15 @@ func saveSettingEditor(results chan<- actionResult) {
 		return
 	}
 	wanted := editor.text
-	if !editor.textMode {
+	if editor.numericMode {
+		canonical, errMsg := editor.validateNumeric()
+		if errMsg != "" {
+			activeSettingEditor.validationErr = errMsg
+			requestUIRedraw()
+			return
+		}
+		wanted = canonical
+	} else if !editor.textMode {
 		wanted = editor.choices[editor.choice]
 	}
 	closeSettingEditor()
@@ -250,14 +495,39 @@ func renderSettingEditor() {
 		drawListItem(row, left+4, notice, false)
 	}
 	if editor.textMode {
-		drawListItem(10, left+4, "Type a new value. Backspace edits; Ctrl+U clears.", false)
+		avail := max(1, right-selectionPadding-(left+4))
+		if editor.numericMode {
+			drawListItem(10, left+4, editor.numericHintLine(avail), false)
+		} else {
+			drawListItem(10, left+4, "Type a new value. Backspace edits; Ctrl+U clears.", false)
+		}
 		value := editor.text
 		if value == "" {
 			value = " "
 		}
 		drawListItem(11, left+4, value, true)
-		drawListItem(bottom-1, left+4, fmt.Sprintf("%d/%d bytes", len(editor.text), editor.limit), false)
-		drawSplitActionBar([]string{"Esc Cancel"}, []string{"Enter Save"})
+		help := strings.TrimSpace(editor.setting.detailLine())
+		if editor.numericMode {
+			if editor.validationErr != "" {
+				drawEditorStyledLine(12, left+4, editor.validationErr, styleBattLow)
+			} else if bottom-1 > 12 {
+				hint := "Type digits. Backspace edits; Ctrl+U clears."
+				if displayWidth(hint) > avail {
+					hint = "Type digits; Ctrl+U clr"
+				}
+				drawListItem(12, left+4, hint, false)
+			}
+		} else {
+			bytesRow := bottom - 1
+			if help != "" {
+				bytesRow = 12
+			}
+			drawListItem(bytesRow, left+4, fmt.Sprintf("%d/%d bytes", len(editor.text), editor.limit), false)
+		}
+		if help != "" && bottom-1 >= 13 {
+			drawListItem(bottom-1, left+4, trimToWidth(help, max(1, right-left-6)), false)
+		}
+		drawSplitActionBar([]string{hintCancel}, []string{hintSave})
 		return
 	}
 	top := 10
