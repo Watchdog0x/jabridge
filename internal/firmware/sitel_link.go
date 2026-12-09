@@ -20,9 +20,12 @@ type sitelLink struct {
 	ready                            bool
 	timeout                          time.Duration
 	lastWriteComplete                bool
-	// vendorDECT follows Jabra's updater for Engage 75 sessions: any HP ACK
-	// received while a message is outstanding acknowledges it.
-	vendorDECT bool
+	// vendorDECT follows Jabra's updater for Engage 75 sessions: tolerate a
+	// peer that does not echo txMessage in HP ACKs while still rejecting stale
+	// retransmit ACKs once the peer proves it echoes distinct txMessage values.
+	vendorDECT     bool
+	matchedZeroAck bool
+	txSeqMatched   bool
 }
 
 func (l *sitelLink) nextFWUSequence() byte {
@@ -61,6 +64,8 @@ func (l *sitelLink) start(ctx context.Context) error {
 	l.rxMessage = 0
 	l.txFragment = 0
 	l.fwuSequence = 0
+	l.matchedZeroAck = false
+	l.txSeqMatched = false
 	l.rx = sitelHIDAssembler{layout: l.in, vendorDECT: l.vendorDECT}
 	for attempt := 0; attempt < 5; attempt++ {
 		if err := l.control(ctx, 1, 0); err != nil {
@@ -138,6 +143,9 @@ func (l *sitelLink) pump(ctx context.Context) (ack byte, isAck bool, idleTimeout
 	if err != nil {
 		return 0, false, false, err
 	}
+	if l.vendorDECT && message.Dropped && message.DroppedSequence == l.rxMessage && message.NextSequence == l.rxMessage+1 {
+		l.rxMessage++
+	}
 	deliver := func(msg sitelHIDMessage) error {
 		if !msg.Complete {
 			return nil
@@ -203,10 +211,22 @@ func (l *sitelLink) send(ctx context.Context, message []byte) error {
 				l.ready = false
 				return err
 			}
-			if ok && (ack == l.txMessage || l.vendorDECT) {
-				l.txMessage++
-				cancel()
-				return nil
+			if ok {
+				if ack == l.txMessage {
+					if l.txMessage == 0 {
+						l.matchedZeroAck = true
+					} else if l.matchedZeroAck {
+						l.txSeqMatched = true
+					}
+					l.txMessage++
+					cancel()
+					return nil
+				}
+				if l.vendorDECT && !l.txSeqMatched {
+					l.txMessage++
+					cancel()
+					return nil
+				}
 			}
 		}
 	}
@@ -266,15 +286,16 @@ func (s *sitelRequester) request(ctx context.Context, opcode byte, payload []byt
 		if err != nil {
 			return nil, err
 		}
-		// Some Sitel bootloaders return ID zero. Only one FWU request is in
-		// flight, and HP enforces ordered, deduplicated messages underneath it.
-		if len(reply) < 6 || reply[0] != 0 || reply[1] != s.address || (reply[2] != s.sequence && reply[2] != 0) || reply[3]&0xc0 != 0xc0 {
+		// Some Sitel bootloaders return ID zero or 5-byte NAKs ([00 addr seq c5 fe]).
+		// Only one FWU request is in flight, and HP enforces ordered, deduplicated
+		// messages underneath it.
+		if len(reply) < 5 || reply[0] != 0 || reply[1] != s.address || (reply[2] != s.sequence && reply[2] != 0) || reply[3]&0xc0 != 0xc0 {
 			continue
 		}
 		if reply[4] == 0xfe {
 			return nil, &sitelFWURejected{opcode: opcode}
 		}
-		if reply[4] != 15 || reply[5] != opcode {
+		if len(reply) < 6 || reply[4] != 15 || reply[5] != opcode {
 			continue
 		}
 		if n := int(reply[3] & 63); n < 6 || n > len(reply) || opcode != 1 && n != len(reply) {

@@ -35,11 +35,17 @@ const (
 // application, every FWU request has a 10 s timer, and the headset has the
 // 60 s device-present budget to reach its loader.
 var (
-	engage75EntryTick           = 30 * time.Second
-	engage75EntryProbe          = 500 * time.Millisecond
-	engage75FWURequestTimeout   = 10 * time.Second
-	engage75HeadsetSwitchBudget = 60 * time.Second
+	engage75EntryTick             = 30 * time.Second
+	engage75EntryProbe            = 500 * time.Millisecond
+	engage75FWURequestTimeout     = 10 * time.Second
+	engage75HeadsetSwitchBudget   = 60 * time.Second
+	engage75HeadsetSwitchSettle   = time.Second
+	engage75PostRestartRadioDelay = 2 * time.Second
 )
+
+type sitelDECTAttachmentChecker interface {
+	stillAttached(USBDevice) bool
+}
 
 // engage75VendorPreflight runs the checks Jabra's updater makes before an
 // Engage 75 update: the base must not report itself busy, and the headset must
@@ -47,27 +53,33 @@ var (
 func (r *sitelRuntime) engage75VendorPreflight(ctx context.Context) error {
 	const base byte = 1
 	busy, err := r.exchange(ctx, base, engage75StatusClass, 0x40, []byte{engage75StatusOp})
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if err == nil && len(busy) >= 2 && binary.LittleEndian.Uint16(busy)&engage75BusyBit != 0 {
-		return dectFailure("base", base, engage75StatusOp, dectValueError("the base is busy; end calls and stop audio first"))
+		return errors.New("engage 75 base is busy; end calls and stop audio first")
 	}
 	// Jabra's IsBusy then reads the camera status at addresses 1 and 2: a
 	// non-zero first byte means busy, and a failed read ends the check as not
 	// busy.
 	for _, address := range []byte{base, 2} {
 		camera, err := r.exchange(ctx, address, engage75CameraClass, 0x40, []byte{engage75CameraOp})
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
 			break
 		}
 		if len(camera) >= 1 && camera[0] != 0 {
-			return dectFailure("base", address, engage75CameraOp, dectValueError("the base is busy; end calls and stop audio first"))
+			return errors.New("engage 75 base is busy; end calls and stop audio first")
 		}
 	}
 	docked, err := r.exchange(ctx, base, engage75DockedClass, 0x40, []byte{engage75DockedOp})
 	if err != nil {
-		return dectFailure("base", base, engage75DockedOp, fmt.Errorf("headset dock state: %w", err))
+		return fmt.Errorf("engage 75 headset dock state (class 0x%02x, op 0x%02x): %w", engage75DockedClass, engage75DockedOp, err)
 	}
 	if len(docked) < 1 || docked[0] == 0 {
-		return dectFailure("base", base, engage75DockedOp, dectValueError("dock the headset in its base"))
+		return errors.New("engage 75 headset is not docked; dock the headset in its base")
 	}
 	return nil
 }
@@ -102,13 +114,31 @@ func enterEngage75Bootloader(ctx context.Context, backend sitelDECTBackend, devi
 		if attempt == engage75EntryAttempts {
 			break
 		}
-		probe, cancel := context.WithTimeout(ctx, engage75EntryProbe)
-		runtime, err := backend.wait(probe, device, device.ProductID)
-		cancel()
-		if err != nil {
-			continue
+		runtime := device
+		attached := false
+		if checker, ok := backend.(sitelDECTAttachmentChecker); ok {
+			attached = checker.stillAttached(device)
+		}
+		if !attached {
+			probe, cancel := context.WithTimeout(ctx, engage75EntryProbe)
+			var probeErr error
+			runtime, probeErr = backend.wait(probe, device, device.ProductID)
+			cancel()
+			if probeErr != nil {
+				if ctx.Err() != nil {
+					return USBDevice{}, ctx.Err()
+				}
+				continue
+			}
+			device = runtime
 		}
 		if err := backend.enter(ctx, runtime, address); err != nil {
+			if ctx.Err() != nil {
+				return USBDevice{}, ctx.Err()
+			}
+			if sitelDisconnect(err) {
+				continue
+			}
 			return USBDevice{}, fmt.Errorf("re-send DECT update-mode command (attempt %d): %w", attempt+1, err)
 		}
 	}
@@ -129,7 +159,7 @@ func switchEngage75Headset(ctx context.Context, backend sitelDECTBackend, peer s
 		stop()
 		switch {
 		case err == nil:
-			if err := backend.sleep(budget, time.Second); err != nil {
+			if err := backend.sleep(budget, engage75HeadsetSwitchSettle); err != nil {
 				return info, fmt.Errorf("prepare DECT endpoint (address %d, wait after mode switch): %w", dectHeadsetAddress, err)
 			}
 		case errors.Is(err, context.DeadlineExceeded) && budget.Err() == nil:
@@ -150,7 +180,7 @@ func switchEngage75Headset(ctx context.Context, backend sitelDECTBackend, peer s
 			if err != nil {
 				return info, fmt.Errorf("prepare DECT endpoint (address %d, bootloader mode-switch poll, op 0x00): %w", dectHeadsetAddress, err)
 			}
-			if info, err = decodeSitelInfo(data); err != nil {
+			if info, err = decodeSitelInfoForEndpoint(data, false); err != nil {
 				return info, fmt.Errorf("prepare DECT endpoint (address %d, decode op 0x00): %w", dectHeadsetAddress, err)
 			}
 			if info.ID != expected {
@@ -172,7 +202,7 @@ func engage75VendorEndpointInfo(ctx context.Context, backend sitelDECTBackend, p
 	if err != nil {
 		return sitelDeviceInfo{}, fmt.Errorf("prepare DECT endpoint (address %d, bootloader GetInfo, op 0x00): %w", address, err)
 	}
-	info, err := decodeSitelInfo(data)
+	info, err := decodeSitelInfoForEndpoint(data, address == 1)
 	if err != nil {
 		return info, fmt.Errorf("prepare DECT endpoint (address %d, decode op 0x00): %w", address, err)
 	}

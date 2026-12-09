@@ -144,6 +144,9 @@ func (s *sitelSPI) exchange(ctx context.Context, opcode byte, address uint16, co
 			if reply[4] != 0xff {
 				continue
 			}
+			if n := int(reply[3] & 0x3f); (n != 0 && n != len(reply)) || (n == 0 && len(reply) != 5 && len(reply) != 6) {
+				continue
+			}
 			// Native SPI write calls consume the ACK header. The request
 			// sequence, addresses and HP ordering bind that ACK.
 			return nil, nil

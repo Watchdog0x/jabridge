@@ -274,13 +274,13 @@ func (b *sitelBCCMD) deletePSKey(ctx context.Context, key uint16) error {
 	// status; it only retries a failed mailbox exchange. The Engage 75 radio
 	// answers status 8 for key 028b. The reply must still name the key.
 	var status *bccmdStatusError
-	if errors.As(err, &status) {
+	if errors.As(err, &status) && status.variable == 0x500c && status.status == 8 {
 		data, err = status.data, nil
 	}
 	if err != nil {
 		return err
 	}
-	if data[0] != key {
+	if len(data) < 1 || data[0] != key {
 		return errors.New("bluetooth settings delete response has the wrong key")
 	}
 	return nil

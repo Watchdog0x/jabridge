@@ -181,6 +181,9 @@ func bindSitelDECTRecovery(state *firmwareRecoveryState, identity sitelDECTIdent
 		if err := validSitelDECTRecovery(*state); err != nil {
 			return err
 		}
+		if state.USBSerialSHA256 != "" && state.USBSerialSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(device.Serial))) {
+			return errors.New("DECT USB serial changed during recovery")
+		}
 		headMatch := sitelIdentityMatchesDeferred(state.SitelDECT.HeadsetIdentitySHA256, state.SitelDECT.HeadsetDeferredFields, identity.Headset)
 		if headMatch && state.SitelDECT.HeadsetDeferredFields&sitelIdentityFieldPID != 0 && identity.Headset.PID != 0 {
 			headMatch = identity.Headset.PID == archive.Profile.HeadsetImagePID || SupportsWirelessFirmware(identity.Base.PID, identity.Headset.PID)
@@ -363,16 +366,7 @@ func prepareSitelDECTTransferPolicy(ctx context.Context, backend sitelDECTBacken
 	}
 	for _, address := range addresses {
 		peer := connection.peer(address)
-		expectedPID := archive.Profile.BootPID
-		if address == 10 {
-			expectedPID = archive.Profile.HeadsetImagePID
-		}
-		if address == 3 {
-			expectedPID = archive.Profile.MMIImagePID
-		}
-		if address == 2 {
-			expectedPID = archive.Profile.USBImagePID
-		}
+		expectedPID := dectImagePID(archive.Profile, address)
 		var info sitelDeviceInfo
 		observation, haveInfo := verified[address]
 		if haveInfo {
@@ -507,10 +501,16 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 			return errors.New("engage 75 radio version is unavailable without a bound recovery record")
 		}
 		fresh := state.Protocol == 0
-		if err := bindSitelDECTRecovery(state, identity, device, archive); err != nil {
+		candidate := *state
+		if state.SitelDECT != nil {
+			copyDECT := *state.SitelDECT
+			candidate.SitelDECT = &copyDECT
+		}
+		if err := bindSitelDECTRecovery(&candidate, identity, device, archive); err != nil {
 			return fmt.Errorf("bind DECT recovery state (phase %s): %w", dectInstallPhase(state.Phase), err)
 		}
-		if state.Phase == "booting-runtime" && dectVersionsMatch(identity, archive) && (archive.Engage75 == nil || state.SitelDECT.SettingsVerified) {
+		if candidate.Phase == "booting-runtime" && dectVersionsMatch(identity, archive) && (archive.Engage75 == nil || candidate.SitelDECT.SettingsVerified) {
+			*state = candidate
 			return nil
 		}
 		for _, image := range archive.Images {
@@ -527,6 +527,7 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 			// leaving a headset that is behind its base stuck there.
 			return fmt.Errorf("engage 75 already runs %s on every component; nothing to update", archive.Manifest.Version)
 		}
+		*state = candidate
 		if err := checkpoint("entering-bootloader"); err != nil {
 			return fmt.Errorf("save DECT checkpoint (phase %s): %w", dectInstallPhase(state.Phase), err)
 		}
@@ -658,9 +659,19 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 	}
 	post := afterRestart(backend)
 	identity, err := post.runtime(ctx, device, archive)
-	// The headset re-registers with the base after both restart; give it a
-	// few identity windows before calling the restart a failure.
-	for attempt := 1; err != nil && archive.Engage75 != nil && attempt < engage75PostRestartAttempts && ctx.Err() == nil; attempt++ {
+	// The headset and radio re-register with the base after both restart; give
+	// them a few identity windows before calling the restart a failure.
+	for attempt := 1; archive.Engage75 != nil && attempt < engage75PostRestartAttempts && ctx.Err() == nil; attempt++ {
+		if err != nil {
+			if errors.Is(err, ErrDECTInspectionChanged) {
+				break
+			}
+		} else if identity.RadioVersion != "" {
+			break
+		} else if sleepErr := backend.sleep(ctx, engage75PostRestartRadioDelay); sleepErr != nil {
+			err = sleepErr
+			break
+		}
 		identity, err = post.runtime(ctx, device, archive)
 	}
 	if err != nil {

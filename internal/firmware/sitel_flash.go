@@ -101,23 +101,46 @@ func prepareSitelTargets(ctx context.Context, peer sitelRequest, images []sitelP
 // claimSitelSectors records the erase sectors an image writes and refuses a
 // sector another target already owns.
 func claimSitelSectors(owners map[uint32]byte, image sitelPreparedImage, sectorSize uint32) error {
+	if owners == nil {
+		return errors.New("missing Sitel sector ownership table")
+	}
 	if sectorSize == 0 || sectorSize&(sectorSize-1) != 0 {
 		return errors.New("invalid Sitel sector size")
+	}
+	areaStart := uint64(image.Area.Address)
+	areaEnd := areaStart + uint64(image.Area.Size)
+	if image.Area.Size == 0 || areaEnd > 1<<32 {
+		return errors.New("invalid Sitel area range")
 	}
 	claimed := map[uint32]bool{}
 	for _, segment := range image.Segments {
 		if len(segment.Data) == 0 {
 			continue
 		}
-		first := uint64(segment.Address) / uint64(sectorSize)
-		last := (uint64(segment.Address) + uint64(len(segment.Data)) - 1) / uint64(sectorSize)
+		segStart := uint64(segment.Address)
+		segEnd := segStart + uint64(len(segment.Data))
+		if segEnd > 1<<32 {
+			return errors.New("sitel image extends past the 32-bit address space")
+		}
+		first := segStart / uint64(sectorSize)
+		last := (segEnd - 1) / uint64(sectorSize)
 		for index := first; index <= last; index++ {
-			sector := uint32(index * uint64(sectorSize))
-			if owner, ok := owners[sector]; ok && !claimed[sector] {
+			sectorAddr := index * uint64(sectorSize)
+			if sectorAddr < areaStart || sectorAddr+uint64(sectorSize) > areaEnd {
+				return errors.New("sitel erase would extend outside the target area")
+			}
+			sector := uint32(sectorAddr)
+			if claimed[sector] {
+				continue
+			}
+			if owner, ok := owners[sector]; ok {
 				return fmt.Errorf("shares flash sector 0x%x with target %d", sector, owner)
 			}
-			owners[sector], claimed[sector] = image.Target, true
+			claimed[sector] = true
 		}
+	}
+	for sector := range claimed {
+		owners[sector] = image.Target
 	}
 	return nil
 }

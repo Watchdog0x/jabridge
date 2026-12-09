@@ -327,6 +327,13 @@ func retryDECTIdentity(ctx context.Context, probe func(context.Context) (sitelDE
 		}
 	}
 }
+func dectEnterBody(vendor bool, pid uint16) []byte {
+	if vendor && engage75Profile.runtime(pid) {
+		// Jabra's updater sends op 0 explicitly (class 7, length 6).
+		return []byte{0}
+	}
+	return nil
+}
 func (b nativeSitelDECTBackend) enter(ctx context.Context, device USBDevice, address byte) error {
 	if err := requireHardwareWrites(); err != nil {
 		return err
@@ -336,12 +343,7 @@ func (b nativeSitelDECTBackend) enter(ctx context.Context, device USBDevice, add
 		return err
 	}
 	defer func() { _ = closeConnection() }()
-	var body []byte
-	if b.vendor && engage75Profile.runtime(device.ProductID) {
-		// Jabra's updater sends op 0 explicitly (class 7, length 6).
-		body = []byte{0}
-	}
-	_, err = r.exchange(ctx, address, 7, 0x80, body)
+	_, err = r.exchange(ctx, address, 7, 0x80, dectEnterBody(b.vendor, device.ProductID))
 	if sitelDisconnect(err) {
 		return nil
 	}
@@ -378,6 +380,9 @@ func (nativeSitelDECTBackend) wait(ctx context.Context, device USBDevice, pid ui
 			return USBDevice{}, err
 		}
 	}
+}
+func (nativeSitelDECTBackend) stillAttached(device USBDevice) bool {
+	return validateUSBDevice(device) == nil
 }
 func (nativeSitelDECTBackend) sleep(ctx context.Context, d time.Duration) error {
 	return waitDFU(ctx, d)
