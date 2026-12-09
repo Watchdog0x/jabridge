@@ -78,8 +78,9 @@ type sitelHIDAssembler struct {
 	total           int
 	messageSequence byte
 	active          bool
-	// vendorDECT follows Jabra's updater for Engage 75 sessions: a new message
-	// start drops any other unfinished message instead of failing the link.
+	// vendorDECT follows Jabra's updater for Engage 75 and 65 sessions: a new
+	// message start drops any other unfinished message instead of failing the
+	// link.
 	vendorDECT bool
 }
 

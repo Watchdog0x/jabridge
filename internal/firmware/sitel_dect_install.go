@@ -546,7 +546,7 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 			return fmt.Errorf("enter DECT bootloader (phase %s, address %d, class 0x07, op 0x80): %w", dectInstallPhase(state.Phase), identity.Base.Address, err)
 		}
 		var next USBDevice
-		if archive.Engage75 != nil {
+		if profile.vendorSequence() {
 			next, err = enterEngage75Bootloader(ctx, backend, device, identity.Base.Address, profile.BootPID)
 		} else {
 			wait, cancel := context.WithTimeout(ctx, 45*time.Second)
@@ -672,13 +672,14 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 	post := afterRestart(backend)
 	identity, err := post.runtime(ctx, device, archive)
 	// The headset and radio re-register with the base after both restart; give
-	// them a few identity windows before calling the restart a failure.
-	for attempt := 1; archive.Engage75 != nil && attempt < engage75PostRestartAttempts && ctx.Err() == nil; attempt++ {
+	// them a few identity windows before calling the restart a failure. The
+	// Engage 65 has no radio to wait for.
+	for attempt := 1; archive.Profile.vendorSequence() && attempt < engage75PostRestartAttempts && ctx.Err() == nil; attempt++ {
 		if err != nil {
 			if errors.Is(err, ErrDECTInspectionChanged) {
 				break
 			}
-		} else if identity.RadioVersion != "" {
+		} else if archive.Engage75 == nil || identity.RadioVersion != "" {
 			break
 		} else if sleepErr := backend.sleep(ctx, engage75PostRestartRadioDelay); sleepErr != nil {
 			err = sleepErr

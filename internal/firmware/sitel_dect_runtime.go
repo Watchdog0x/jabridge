@@ -256,8 +256,8 @@ type sitelDECTBackend interface {
 	sleep(context.Context, time.Duration) error
 }
 
-// vendor selects Jabra's own Engage 75 sequence (engage75_vendor.go). Only
-// the ordinary installer sets it; the compatibility preview keeps its own.
+// vendor selects Jabra's own Engage 75 and 65 sequence (engage75_vendor.go).
+// Only the ordinary installer sets it; the compatibility preview keeps its own.
 type nativeSitelDECTBackend struct{ vendor bool }
 
 func (b nativeSitelDECTBackend) runtime(ctx context.Context, device USBDevice, archive *sitelDECTArchive) (sitelDECTIdentity, error) {
@@ -272,8 +272,8 @@ func (b nativeSitelDECTBackend) runtime(ctx context.Context, device USBDevice, a
 			return sitelDECTIdentity{}, err
 		}
 		defer func() { _ = closeConnection() }()
-		if b.vendor && archive.Engage75 != nil {
-			if err := r.engage75VendorPreflight(ctx); err != nil {
+		if b.vendor && archive.Profile.vendorSequence() {
+			if err := r.dectVendorPreflight(ctx, archive.Profile.vendorModel()); err != nil {
 				return sitelDECTIdentity{}, err
 			}
 		}
@@ -428,7 +428,7 @@ func (b nativeSitelDECTBackend) boot(ctx context.Context, device USBDevice) (*si
 	for {
 		raw, err := openSitelFirmwareHID(device)
 		if err == nil {
-			link := &sitelLink{io: raw, in: raw.in, out: raw.out, timeout: 2 * time.Second, vendorDECT: b.vendor && profile.BootPID == engage75Profile.BootPID}
+			link := &sitelLink{io: raw, in: raw.in, out: raw.out, timeout: 2 * time.Second, vendorDECT: b.vendor && profile.vendorSequence()}
 			if err := link.start(ready); err != nil {
 				_ = raw.file.Close()
 				return nil, err

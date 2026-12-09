@@ -13,6 +13,29 @@ import (
 // update-mode command while the base stays in its application, never switches
 // the display, and gives the headset a slower mode switch than Jabridge did.
 // The vendor path below follows that sequence for the ordinary installer.
+//
+// Jabra's updater runs the Engage 65 through the same sequence: its target
+// builder takes the same branch for update-mode PIDs 0x1111 and 0x1119, and
+// its device table gives every Engage 65 PID the same update entries as the
+// Engage 75 (gnp_write entry, dockable headset). The Engage 65 has no display
+// and no Bluetooth radio, so only the base and headset steps apply to it.
+
+// engage65BootPID is the Engage 65 / 65 SE update-mode PID.
+const engage65BootPID uint16 = 0x1119
+
+// vendorSequence reports whether Jabra's updater runs this model through the
+// sequence below.
+func (p sitelDECTProfile) vendorSequence() bool {
+	return p.BootPID == engage75Profile.BootPID || p.BootPID == engage65BootPID
+}
+
+// vendorModel names a model on that sequence in its errors.
+func (p sitelDECTProfile) vendorModel() string {
+	if p.BootPID == engage65BootPID {
+		return "engage 65"
+	}
+	return "engage 75"
+}
 
 const (
 	engage75DockedClass byte = 0x0d
@@ -51,13 +74,19 @@ type sitelDECTAttachmentChecker interface {
 // Engage 75 update: the base must not report itself busy, and the headset must
 // be docked.
 func (r *sitelRuntime) engage75VendorPreflight(ctx context.Context) error {
+	return r.dectVendorPreflight(ctx, "engage 75")
+}
+
+// dectVendorPreflight is the same check for any model on Jabra's sequence;
+// model names it in the errors.
+func (r *sitelRuntime) dectVendorPreflight(ctx context.Context, model string) error {
 	const base byte = 1
 	busy, err := r.exchange(ctx, base, engage75StatusClass, 0x40, []byte{engage75StatusOp})
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if err == nil && len(busy) >= 2 && binary.LittleEndian.Uint16(busy)&engage75BusyBit != 0 {
-		return errors.New("engage 75 base is busy; end calls and stop audio first")
+		return fmt.Errorf("%s base is busy; end calls and stop audio first", model)
 	}
 	// Jabra's IsBusy then reads the camera status at addresses 1 and 2: a
 	// non-zero first byte means busy, and a failed read ends the check as not
@@ -71,15 +100,15 @@ func (r *sitelRuntime) engage75VendorPreflight(ctx context.Context) error {
 			break
 		}
 		if len(camera) >= 1 && camera[0] != 0 {
-			return errors.New("engage 75 base is busy; end calls and stop audio first")
+			return fmt.Errorf("%s base is busy; end calls and stop audio first", model)
 		}
 	}
 	docked, err := r.exchange(ctx, base, engage75DockedClass, 0x40, []byte{engage75DockedOp})
 	if err != nil {
-		return fmt.Errorf("engage 75 headset dock state (class 0x%02x, op 0x%02x): %w", engage75DockedClass, engage75DockedOp, err)
+		return fmt.Errorf("%s headset dock state (class 0x%02x, op 0x%02x): %w", model, engage75DockedClass, engage75DockedOp, err)
 	}
 	if len(docked) < 1 || docked[0] == 0 {
-		return errors.New("engage 75 headset is not docked; dock the headset in its base")
+		return fmt.Errorf("%s headset is not docked; dock the headset in its base", model)
 	}
 	return nil
 }
