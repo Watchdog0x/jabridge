@@ -1021,11 +1021,6 @@ func refreshedSettingsDevice(original *jabra_DeviceInfo) *jabra_DeviceInfo {
 	return original
 }
 
-func readSupportedBoolSettings(device *jabra_DeviceInfo, scope settingScope) []boolSettingValue {
-	capabilities, catalogErr := lookupDeviceModel(device)
-	return readBoolSettingsSnapshot(device, scope, capabilities, catalogErr, readBoolSetting)
-}
-
 func readBoolSettingsSnapshot(device *jabra_DeviceInfo, scope settingScope, capabilities *modelcatalog.Capabilities, catalogErr error, read func(*jabra_DeviceInfo, boolSettingDefinition) (bool, error)) []boolSettingValue {
 	values := make([]boolSettingValue, 0, len(settingDefinitions(scope)))
 	seen := make(map[string]struct{})

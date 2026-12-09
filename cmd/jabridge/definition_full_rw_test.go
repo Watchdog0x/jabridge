@@ -709,6 +709,9 @@ func TestLink390ConfigModeSharedToExclusiveControlGateNoDeadlock(t *testing.T) {
 	if err := writeSettingPacket(dongle, "bluetooth-radio", 0, 0, gnpClassConfig, 0x4c, []byte{0}, true); err != nil {
 		t.Fatalf("writeSettingPacket on Link 390 3.2.0 failed: %v", err)
 	}
+	if time.Since(start) > 4*time.Second {
+		t.Fatalf("writeSettingPacket took %s (possible deadlock)", time.Since(start))
+	}
 	if link390ControlGate.active() {
 		t.Fatal("writeSettingPacket left Link 390 control gate active")
 	}

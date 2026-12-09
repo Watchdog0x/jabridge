@@ -153,9 +153,10 @@ func ipcSocketPath() string {
 
 func ipcCall(client *ipc.Client, method string, params, result any) error {
 	timeout := 5 * time.Second
-	if method == "settings.set" || method == "settings.list" || method == "device.reset.bound" {
+	switch method {
+	case "settings.set", "settings.list", "device.reset.bound":
 		timeout = 90 * time.Second
-	} else if method == "device.busylight" {
+	case "device.busylight":
 		timeout = 10 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)

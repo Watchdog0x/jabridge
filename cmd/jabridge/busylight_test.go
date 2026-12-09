@@ -95,14 +95,15 @@ func startFakeBusylightHID(t *testing.T, expectedPath string, handler func(pkt b
 				reply[1] = 0x00
 				reply[2] = pkt.dest
 				reply[3] = pkt.seq
-				if rClass == 0xff {
+				switch rClass {
+				case 0xff:
 					reply[4] = 0xc0 | 5
 					reply[5] = 0xff
-				} else if rClass == 0xfe {
+				case 0xfe:
 					reply[4] = 0xc0 | 6
 					reply[5] = 0xfe
 					reply[6] = rOp // NAK code
-				} else {
+				default:
 					reply[4] = 0xc0 | byte(6+len(rPayload))
 					reply[5] = rClass
 					reply[6] = rOp
