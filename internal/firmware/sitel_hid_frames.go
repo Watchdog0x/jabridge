@@ -73,6 +73,9 @@ type sitelHIDAssembler struct {
 	total           int
 	messageSequence byte
 	active          bool
+	// vendorDECT follows Jabra's updater for Engage 75 sessions: a new message
+	// start drops any other unfinished message instead of failing the link.
+	vendorDECT bool
 }
 
 func (a *sitelHIDAssembler) resetMessage() { a.pending = nil; a.total = 0; a.active = false }
@@ -115,6 +118,9 @@ func (a *sitelHIDAssembler) Push(raw []byte) (result sitelHIDMessage, err error)
 	)
 	switch raw[1] >> 4 {
 	case 3:
+		if a.active && !a.isTruncatedHeadsetReply() && a.vendorDECT {
+			a.resetMessage()
+		}
 		if a.active {
 			if !a.isTruncatedHeadsetReply() {
 				return result, errors.New("new Sitel message interrupted an incomplete message")

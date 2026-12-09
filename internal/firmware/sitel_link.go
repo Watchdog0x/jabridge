@@ -20,6 +20,9 @@ type sitelLink struct {
 	ready                            bool
 	timeout                          time.Duration
 	lastWriteComplete                bool
+	// vendorDECT follows Jabra's updater for Engage 75 sessions: any HP ACK
+	// received while a message is outstanding acknowledges it.
+	vendorDECT bool
 }
 
 func (l *sitelLink) nextFWUSequence() byte {
@@ -58,7 +61,7 @@ func (l *sitelLink) start(ctx context.Context) error {
 	l.rxMessage = 0
 	l.txFragment = 0
 	l.fwuSequence = 0
-	l.rx = sitelHIDAssembler{layout: l.in}
+	l.rx = sitelHIDAssembler{layout: l.in, vendorDECT: l.vendorDECT}
 	for attempt := 0; attempt < 5; attempt++ {
 		if err := l.control(ctx, 1, 0); err != nil {
 			return err
@@ -200,7 +203,7 @@ func (l *sitelLink) send(ctx context.Context, message []byte) error {
 				l.ready = false
 				return err
 			}
-			if ok && ack == l.txMessage {
+			if ok && (ack == l.txMessage || l.vendorDECT) {
 				l.txMessage++
 				cancel()
 				return nil

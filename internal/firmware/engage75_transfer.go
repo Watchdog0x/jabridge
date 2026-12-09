@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // Bind every SPI operation to the same open base connection as the HEX peers.
@@ -116,6 +117,18 @@ func transferEngage75ComponentsWithCheck(ctx context.Context, backend sitelDECTB
 			}
 			if mailbox.chip != chip || mailbox.revision != revision {
 				return errors.New("engage 75 settings mailbox belongs to a different chip")
+			}
+			// Jabra's updater restarts the radio once more after finding the
+			// settings mailbox and waits 2 s before the first settings write.
+			xap := &sitelXAP{spi: slow, chip: chip}
+			if err := xap.reset(ctx); err != nil {
+				return fmt.Errorf("restart Engage 75 radio before settings (target 24, chip %s): %w", chip, err)
+			}
+			if err := xap.resume(ctx); err != nil {
+				return fmt.Errorf("resume Engage 75 radio before settings (target 24, chip %s): %w", chip, err)
+			}
+			if err := backend.sleep(ctx, 2*time.Second); err != nil {
+				return fmt.Errorf("wait for Engage 75 radio before settings (target 24, chip %s): %w", chip, err)
 			}
 			mailbox.sleep = backend.sleep
 			if err := applySitelPSR(ctx, mailbox, chip, archive.Engage75.Settings[chip], func(int) error { return save() }, stageProgress); err != nil {
