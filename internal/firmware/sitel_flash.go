@@ -162,10 +162,19 @@ func claimSitelSectors(owners map[uint32]byte, image sitelPreparedImage, sectorS
 // sitelSegmentsInArea keeps the segments inside the area, leaves out those
 // wholly outside it and refuses one that crosses its boundary.
 func sitelSegmentsInArea(segments []hexImageSegment, area sitelArea) ([]hexImageSegment, error) {
+	if area.Size == 0 || uint64(area.Address)+uint64(area.Size) > 1<<32 {
+		return nil, errors.New("invalid Sitel area range")
+	}
 	start, end := uint64(area.Address), uint64(area.Address)+uint64(area.Size)
 	var kept []hexImageSegment
 	for _, segment := range segments {
+		if len(segment.Data) == 0 {
+			continue
+		}
 		low, high := uint64(segment.Address), uint64(segment.Address)+uint64(len(segment.Data))
+		if high > 1<<32 {
+			return nil, errors.New("invalid Sitel segment range")
+		}
 		switch {
 		case low >= start && high <= end:
 			kept = append(kept, segment)
