@@ -74,23 +74,47 @@ func drawListWindowHint(row, start, end, count int) {
 }
 
 func drawLabelValue(row int, label, value string, selected bool) {
+	drawLabelValueStyled(row, label, value, selected, styleText)
+}
+
+func drawLabelValueStyled(row int, label, value string, selected bool, unselectedStyle string) {
 	left, right, _ := panelBounds()
 	col := left + 4
 	space := max(1, right-col-3)
-	value = trimToWidth(value, max(1, space-8))
+	minLabel := min(displayWidth(label), 5)
+	valueBudget := max(1, space-minLabel-2)
+	value = trimToWidth(value, valueBudget)
 	label = trimToWidth(label, max(0, space-displayWidth(value)-2))
 	text := label + strings.Repeat(" ", max(1, space-displayWidth(label)-displayWidth(value))) + value
-	drawListItem(row, col, text, selected)
+	drawListItemStyled(row, col, text, selected, unselectedStyle)
 }
 
-func drawSettingRow(row int, setting deviceSettingValue, selected bool) {
-	value := setting.valueName()
+func settingRowParts(setting deviceSettingValue, space int) (label, value, unselectedStyle string) {
+	label = setting.label()
+	value = setting.valueName()
+	unselectedStyle = styleText
+	if setting.Clock != nil && displayWidth(label)+2+displayWidth(value) > space {
+		label = "Clock"
+	}
 	if !setting.editable() {
-		value += " [read only]"
+		unselectedStyle = styleHomeMuted
+		full := value + " [read only]"
+		if space < 42 || displayWidth(label)+2+displayWidth(full) > space {
+			value += " [ro]"
+		} else {
+			value = full
+		}
 	} else if setting.usesEditor() {
 		value += " >"
 	}
-	drawLabelValue(row, setting.label(), value, selected)
+	return label, value, unselectedStyle
+}
+
+func drawSettingRow(row int, setting deviceSettingValue, selected bool) {
+	left, right, _ := panelBounds()
+	space := max(1, right-(left+4)-3)
+	label, value, unselectedStyle := settingRowParts(setting, space)
+	drawLabelValueStyled(row, label, value, selected, unselectedStyle)
 }
 
 func drawInfoRow(row int, text string) {
@@ -110,7 +134,7 @@ func compactActionHints(items []string, space int) []string {
 	var compact []string
 	for _, item := range items {
 		switch item {
-		case "↑/↓ Move", "Up/Down Select", "Up/Down Change", hintMove:
+		case "↑/↓ Move", "↑/↓ Scroll", "Up/Down Select", "Up/Down Change", hintMove:
 			item = "↑/↓"
 		case "Q Back", "Q Quit":
 			item = "Q"
@@ -118,27 +142,51 @@ func compactActionHints(items []string, space int) []string {
 			item = "Esc/Q"
 		case hintCancel:
 			item = "Esc"
+		case "Esc Clear filter":
+			item = "Esc Clear"
 		case hintEdit:
 			item = "Enter Edit"
 		case hintChange:
 			item = "Enter Change"
+		case "Enter Sync clock":
+			item = "Enter Sync"
 		case "Enter Next target":
 			item = "Enter Next"
+		case "Enter Enable play-pause":
+			item = "Enter On"
+		case "Enter Turn off":
+			item = "Enter Off"
+		case "/ Filter":
+			item = "/"
 		}
 		compact = append(compact, item)
 	}
 	if actionItemsWidth(compact) <= space {
 		return compact
 	}
+	if trimmed := dropSecondaryActionHint(compact, "/"); len(trimmed) < len(compact) && actionItemsWidth(trimmed) <= space {
+		return trimmed
+	}
 	var keys []string
 	for _, item := range compact {
 		fields := strings.Fields(item)
 		if len(fields) > 0 {
 			key := fields[0]
-			if strings.Contains(" Q Esc Esc/Q Q/Esc ↑/↓ Enter 1 2 3 4 ", " "+key+" ") {
+			if strings.Contains(" Q Esc Esc/Q Q/Esc ↑/↓ Enter 1 2 3 4 / ", " "+key+" ") {
 				keys = append(keys, key)
 			}
 		}
 	}
 	return []string{strings.Join(keys, " ")}
+}
+
+func dropSecondaryActionHint(items []string, drop string) []string {
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if item == drop {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out
 }
