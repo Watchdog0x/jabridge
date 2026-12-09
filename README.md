@@ -77,7 +77,7 @@ Package maintainers can [let their package manager handle updates and setup](doc
 
 ## Thank you
 
-Thanks to [am4c130d](https://github.com/am4c130d), [delacor](https://github.com/delacor), [Danfro](https://github.com/Danfro), [keydon](https://github.com/keydon), [zetneteork](https://github.com/zetneteork), [Atem18](https://github.com/Atem18), [tiagoslucas](https://github.com/tiagoslucas) and everyone helping.
+Thanks to [am4c130d](https://github.com/am4c130d), [delacor](https://github.com/delacor), [Danfro](https://github.com/Danfro), [keydon](https://github.com/keydon), [zetneteork](https://github.com/zetneteork), [Atem18](https://github.com/Atem18), [tiagoslucas](https://github.com/tiagoslucas), [DigitalCyberSoft](https://github.com/DigitalCyberSoft) and everyone helping.
 
 ## More help
 

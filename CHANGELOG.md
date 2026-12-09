@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.10.1 (2026-12-09)
+
+Fix a false error message after USB firmware updates on CSR headsets like the
+Evolve2 85 (#79, contributed by `@DigitalCyberSoft`).
+
+When a headset reboots after a firmware update and Linux blocks access to the
+new USB hidraw node, Jabridge now keeps the real permission error and tells you
+to run `jabridge setup` and reconnect USB instead of falsely saying the device
+did not reboot or had no management interface.
+
+Save the commit state and USB attachment fingerprint right before sending the
+final commit command. If you fix USB permissions and run the same install
+command again, Jabridge checks the installed firmware version first. When the
+new firmware is already on the headset, it clears the recovery record and exits
+cleanly without flashing the headset a second time.
+
 ## 1.10.0 (2026-12-09)
 
 Fix five firmware flashing protocol bugs, unlock full dynamic read and write
