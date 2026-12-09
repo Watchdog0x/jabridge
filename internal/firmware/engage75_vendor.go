@@ -23,9 +23,6 @@ const (
 	// Jabra's busy check also reads GNP_VIDEO_CAMERA_STATUS on every device.
 	engage75CameraClass byte = 0x26
 	engage75CameraOp    byte = 0x1d
-	// The highest minimum version in Jabra's FwVersionConstraints for any
-	// Engage 75 hardware and configuration ID.
-	engage75MinimumFirmware = "5.7.1"
 	// Jabra's updater gives up on the third update-mode tick.
 	engage75EntryAttempts = 3
 	// Each runtime identity window is 15 s, so four give the headset about a

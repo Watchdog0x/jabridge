@@ -521,13 +521,11 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 		if archive.Engage75 != nil && compareVersions(identity.RadioVersion, archive.Manifest.Version) > 0 {
 			return errors.New("engage 75 radio is newer than this archive; refusing a downgrade")
 		}
-		if archive.Engage75 != nil && compareVersions(archive.Manifest.Version, engage75MinimumFirmware) < 0 {
-			return fmt.Errorf("engage 75 firmware %s is below the %s minimum Jabra allows", archive.Manifest.Version, engage75MinimumFirmware)
-		}
-		if archive.Engage75 != nil && fresh && identity.Base.Version == archive.Manifest.Version {
-			// Jabra's updater stops here too: a base on the archive version is
-			// treated as up to date.
-			return fmt.Errorf("engage 75 base already runs %s; nothing to update", archive.Manifest.Version)
+		if archive.Engage75 != nil && fresh && dectVersionsMatch(identity, archive) {
+			// Jabra's updater stops as soon as the base runs the archive
+			// version. Checking every component keeps that stop without
+			// leaving a headset that is behind its base stuck there.
+			return fmt.Errorf("engage 75 already runs %s on every component; nothing to update", archive.Manifest.Version)
 		}
 		if err := checkpoint("entering-bootloader"); err != nil {
 			return fmt.Errorf("save DECT checkpoint (phase %s): %w", dectInstallPhase(state.Phase), err)
