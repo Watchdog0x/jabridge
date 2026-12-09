@@ -151,14 +151,20 @@ func Run(ctx context.Context, cfg Config, pollFunc func(context.Context), api ip
 	}
 	if !cfg.DisablePipeWire {
 		inCall := false
+		callApp := ""
 		d.sound = pipewire.NewSoundController(cfg.SoundBackend, func(state pipewire.SoundState) { d.events.Publish("sound.changed", state) }, func(snapshot *pipewire.Snapshot) {
 			d.musicQuietUntil.Store(0)
 			if microphoneQuiet(snapshot) {
 				d.musicQuietUntil.Store(time.Now().Add(3 * time.Second).UnixNano())
 			}
 			state := pipewire.DetectCall(snapshot)
-			if state.InCall != inCall {
+			nextApp := ""
+			if state.InCall {
+				nextApp = state.AppName
+			}
+			if state.InCall != inCall || nextApp != callApp {
 				inCall = state.InCall
+				callApp = nextApp
 				d.busylight.OnCallStateChange(state)
 			}
 		})
@@ -221,6 +227,9 @@ func (d *Daemon) Stop() {
 		}
 		if d.buttonsDone != nil {
 			<-d.buttonsDone
+		}
+		if d.busylight != nil {
+			d.busylight.Shutdown()
 		}
 
 		_ = os.Remove(d.cfg.SocketPath)
@@ -463,6 +472,13 @@ func (a *busylightAPI) SetBusylightMode(mode string) error {
 
 func (a *busylightAPI) GetBusylightMode() string {
 	return a.ctrl.Mode().String()
+}
+
+func (a *busylightAPI) GetBusylightStatus() ipc.BusylightStatus {
+	if a.ctrl == nil {
+		return ipc.BusylightStatus{Mode: "off"}
+	}
+	return a.ctrl.Status()
 }
 
 // checkExistingPID checks if another daemon instance is already running.

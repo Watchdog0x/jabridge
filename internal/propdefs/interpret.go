@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Querier sends one GNP query and returns the reply payload without its
@@ -117,8 +118,12 @@ func ValidateValue(p Property, value any, opts WriteOptions) (any, error) {
 			if n < minVal || n > maxVal {
 				return nil, fmt.Errorf("%w: %s value %d outside [%d,%d]", ErrValue, p.Name, n, minVal, maxVal)
 			}
-		} else if len(opts.AllowedIntegers) == 0 {
+		} else if len(opts.AllowedIntegers) == 0 && !opts.AllowWireIntBounds {
 			return nil, fmt.Errorf("%w: %s integer has no bounds", ErrUnsupported, p.Name)
+		} else if opts.AllowWireIntBounds {
+			if lo, hi, ok := p.WireIntBounds(); ok && (n < lo || n > hi) {
+				return nil, fmt.Errorf("%w: %s value %d outside [%d,%d]", ErrValue, p.Name, n, lo, hi)
+			}
 		}
 		if len(opts.AllowedIntegers) > 0 {
 			matched := false
@@ -133,67 +138,113 @@ func ValidateValue(p Property, value any, opts WriteOptions) (any, error) {
 			}
 		}
 		return n, nil
+	case KindString:
+		s, ok := value.(string)
+		if !ok {
+			return nil, fmt.Errorf("%w: %s expects string, got %T", ErrValue, p.Name, value)
+		}
+		if !utf8.ValidString(s) {
+			return nil, fmt.Errorf("%w: %s string is not valid UTF-8", ErrValue, p.Name)
+		}
+		for _, r := range s {
+			if r < 0x20 || r == 0x7f {
+				return nil, fmt.Errorf("%w: %s string contains control character", ErrValue, p.Name)
+			}
+		}
+		if sc := p.writeStringConverter(); sc != nil && sc.Encoding == "ascii" {
+			for i := 0; i < len(s); i++ {
+				if s[i] >= 0x80 {
+					return nil, fmt.Errorf("%w: %s string contains non-ASCII byte", ErrValue, p.Name)
+				}
+			}
+		}
+		minLen, maxLen := p.StringBounds()
+		if maxLen <= 0 || len(s) < minLen || len(s) > maxLen {
+			return nil, fmt.Errorf("%w: %s length %d outside [%d,%d]", ErrValue, p.Name, len(s), minLen, maxLen)
+		}
+		return s, nil
 	default:
 		return nil, fmt.Errorf("%w: %s value kind is not writable", ErrUnsupported, p.Name)
 	}
 }
 
-// PlanWrite checks WriteEligibleWithOptions and ValidateValue, executes p's
+// PlanWriteAll checks WriteEligibleWithOptions and ValidateValue, executes p's
 // write operations (using q only if p performs a read-modify-write gnpRead),
-// and returns the exact GNP Command that Write would send, without sending it.
-func PlanWrite(q Querier, p Property, value any, opts WriteOptions) (Command, error) {
+// and returns every GNP Command that WriteAll would send, without sending them.
+func PlanWriteAll(q Querier, p Property, value any, opts WriteOptions) ([]Command, error) {
 	if err := WriteEligibleWithOptions(p, opts); err != nil {
-		return Command{}, err
+		return nil, err
 	}
 	normalized, err := ValidateValue(p, value, opts)
 	if err != nil {
-		return Command{}, err
+		return nil, err
 	}
 	env := map[string]any{resultVariable: normalized}
-	var (
-		cmd     Command
-		planned bool
-	)
+	var cmds []Command
 	for index, op := range p.Write {
 		if op.Kind == "gnpWrite" {
 			w := op.GNPWrite
 			encoded, err := w.Convert.encode(getPath(env, variableOr(w.VariableName)))
 			if err != nil {
-				return Command{}, fmt.Errorf("%s step %d (gnpWrite): %w", p.Name, index+1, err)
+				return nil, fmt.Errorf("%s step %d (gnpWrite): %w", p.Name, index+1, err)
 			}
-			cmd = Command{
+			cmds = append(cmds, Command{
 				Address: addressByte(w.Address),
 				Class:   byte(w.Command),
 				Op:      byte(w.Subcommand),
 				Payload: encoded,
-			}
-			planned = true
+			})
 			continue
 		}
 		if err := runOperation(q, env, op); err != nil {
-			return Command{}, fmt.Errorf("%s step %d (%s): %w", p.Name, index+1, op.Kind, err)
+			return nil, fmt.Errorf("%s step %d (%s): %w", p.Name, index+1, op.Kind, err)
 		}
 	}
-	if !planned {
-		return Command{}, fmt.Errorf("%w: %s produced no write command", ErrUnsupported, p.Name)
+	if len(cmds) == 0 {
+		return nil, fmt.Errorf("%w: %s produced no write command", ErrUnsupported, p.Name)
 	}
-	return cmd, nil
+	return cmds, nil
 }
 
-// Write plans p's write command (running any safe read-modify-write gnpRead
-// through w) and sends the single GNP command via w.WriteCommand.
-func Write(w Writer, p Property, value any, opts WriteOptions) (Command, error) {
-	if w == nil {
-		return Command{}, fmt.Errorf("%w: nil writer", ErrDevice)
-	}
-	cmd, err := PlanWrite(w, p, value, opts)
+// PlanWrite returns the single GNP Command for a single-write property.
+// Multi-write properties (such as camera room defaults) must use PlanWriteAll.
+func PlanWrite(q Querier, p Property, value any, opts WriteOptions) (Command, error) {
+	cmds, err := PlanWriteAll(q, p, value, opts)
 	if err != nil {
 		return Command{}, err
 	}
-	if err := w.WriteCommand(cmd.Address, cmd.Class, cmd.Op, cmd.Payload); err != nil {
-		return cmd, fmt.Errorf("%w: %w", ErrDevice, err)
+	if len(cmds) != 1 {
+		return Command{}, fmt.Errorf("%w: %s requires %d write commands; use PlanWriteAll", ErrUnsupported, p.Name, len(cmds))
 	}
-	return cmd, nil
+	return cmds[0], nil
+}
+
+// WriteAll plans p's write command(s) (running any safe read-modify-write
+// gnpRead through w) and sends them in order via w.WriteCommand.
+func WriteAll(w Writer, p Property, value any, opts WriteOptions) ([]Command, error) {
+	if w == nil {
+		return nil, fmt.Errorf("%w: nil writer", ErrDevice)
+	}
+	cmds, err := PlanWriteAll(w, p, value, opts)
+	if err != nil {
+		return nil, err
+	}
+	for _, cmd := range cmds {
+		if err := w.WriteCommand(cmd.Address, cmd.Class, cmd.Op, cmd.Payload); err != nil {
+			return cmds, fmt.Errorf("%w: %w", ErrDevice, err)
+		}
+	}
+	return cmds, nil
+}
+
+// Write plans and executes p's write command(s) via w.WriteCommand, returning
+// the primary (first) Command.
+func Write(w Writer, p Property, value any, opts WriteOptions) (Command, error) {
+	cmds, err := WriteAll(w, p, value, opts)
+	if len(cmds) == 0 {
+		return Command{}, err
+	}
+	return cmds[0], err
 }
 
 var errProbe = errors.New("probe")

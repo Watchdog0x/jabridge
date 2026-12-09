@@ -397,7 +397,7 @@ func readChoiceSettingPayload(device *jabra_DeviceInfo, definition choiceSetting
 }
 
 func writeChoiceSetting(device *jabra_DeviceInfo, setting choiceSettingValue, choiceIndex int) error {
-	if setting.Definition.Link390Config {
+	if setting.Definition.Link390Config && exactDongleSettingProfile(device) {
 		if !isLink390ConfigChoice(device, setting.Definition) || !setting.Editable || choiceIndex < 0 || choiceIndex >= len(setting.Definition.Choices) {
 			return ErrNotSupported
 		}
@@ -412,7 +412,7 @@ func writeChoiceSetting(device *jabra_DeviceInfo, setting choiceSettingValue, ch
 		return fmt.Errorf("%s: %s: %w", setting.Definition.Key, settingWriteNotImplemented, ErrNotSupported)
 	}
 	definition := setting.Definition
-	profiled := definition.Codec != nil || definition.DongleExactProfile
+	profiled := (definition.Codec != nil || definition.DongleExactProfile) && definition.ExpectedFirmware != "" && !definition.NeedsConfigMode
 	if !setting.Editable || !definition.Writable || choiceIndex < 0 || choiceIndex >= len(definition.Choices) {
 		return fmt.Errorf("setting %s is read-only on this device: %w", definition.Key, ErrNotSupported)
 	}
@@ -420,22 +420,26 @@ func writeChoiceSetting(device *jabra_DeviceInfo, setting choiceSettingValue, ch
 		return nil
 	}
 	if codec, ok := definition.Codec.(noiseCycleCodec); ok && codec.selections&(1<<definition.Choices[choiceIndex].Raw) == 0 {
-		return errors.New("not among the combinations confirmed for this headset firmware")
+		return errors.New("not among the combinations supported for this headset")
 	}
 	if codec, ok := definition.Codec.(noiseCycleCodec); ok {
 		if err := noiseCycleRouteCurrent(device, codec); err != nil {
 			return err
 		}
 	}
-	if profiled && definition.ExpectedFirmware == "" {
-		return errors.New("device firmware profile is unavailable; reopen Settings")
+	if device == nil {
+		return errors.New("no device selected")
 	}
-	if definition.Codec != nil || definition.PreservePayload {
-		release, err := beginSettingTransaction()
-		if err != nil {
-			return err
-		}
-		defer release()
+	if err := currentSettingDevice(device); err != nil {
+		return err
+	}
+	release, err := beginSettingTransaction()
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := checkExactDongleBeforeOpen(device); err != nil {
+		return fmt.Errorf("write %s: %w", definition.Key, err)
 	}
 	payload := append(append([]byte(nil), definition.WritePrefix...), definition.Choices[choiceIndex].Raw)
 	if definition.Codec != nil {
@@ -457,13 +461,14 @@ func writeChoiceSetting(device *jabra_DeviceInfo, setting choiceSettingValue, ch
 		if err != nil {
 			return fmt.Errorf("setting %s: %w", definition.Key, err)
 		}
+	} else if !profiled {
+		if _, err := readChoiceSetting(device, definition); err != nil {
+			return fmt.Errorf("read %s before write: %w", definition.Key, err)
+		}
 	}
 	op := startSettingWriteEvidence(device, definition.Key)
 	var writeErr error
 	if profiled {
-		if definition.NeedsConfigMode {
-			return errors.New("profiled setting needs an unsupported configuration mode")
-		}
 		if guard := choiceSettingRouteGuard(device, definition); guard != nil {
 			writeErr = writeProfiledChoicePacket(device, definition, op, payload, guard)
 		} else {
@@ -477,7 +482,11 @@ func writeChoiceSetting(device *jabra_DeviceInfo, setting choiceSettingValue, ch
 	}
 	readBack, err := readChoiceSettingWithRetry(device, definition)
 	if err == nil {
-		err = verifySettingReadbackPart(device, definition.Key, definition.Destination)
+		target := refreshedSettingsDevice(device)
+		if definition.NeedsConfigMode {
+			target = reconnectedSettingsDevice(device)
+		}
+		err = verifySettingReadbackPart(target, definition.Key, definition.Destination)
 	}
 	if err == nil && definition.Codec != nil {
 		err = definition.Codec.Verify(payload, []byte(readBack.Payload))
@@ -507,6 +516,9 @@ func readChoiceSettingWithRetry(device *jabra_DeviceInfo, definition choiceSetti
 	var lastErr error
 	for attempt := 0; attempt < 12; attempt++ {
 		candidate := refreshedSettingsDevice(device)
+		if definition.NeedsConfigMode {
+			candidate = reconnectedSettingsDevice(device)
+		}
 		value, err := readChoiceSetting(candidate, definition)
 		if err == nil {
 			return value, nil
@@ -522,11 +534,11 @@ func readChoiceSettingWithRetry(device *jabra_DeviceInfo, definition choiceSetti
 }
 
 func readSupportedChoiceSettings(device *jabra_DeviceInfo, scope settingScope) []choiceSettingValue {
-	definitions := choiceSettingDefinitions(scope)
-	if len(definitions) == 0 {
+	if device == nil || (scope == settingScopeDongle && !device.isDongle) {
 		return nil
 	}
-	if scope == settingScopeDongle && !exactDongleSettingProfile(device) {
+	definitions := choiceSettingDefinitions(scope)
+	if len(definitions) == 0 {
 		return nil
 	}
 	capabilities, catalogErr := lookupDeviceModel(device)
@@ -538,8 +550,14 @@ func readChoiceSettingsSnapshot(device *jabra_DeviceInfo, definitions []choiceSe
 	seen := make(map[string]struct{})
 	reads := make(choiceSnapshotReads)
 	for _, definition := range definitions {
-		if definition.DongleExactProfile && !matchingDongleSettingModel(device, capabilities) {
+		if definition.Scope == settingScopeDongle && (device == nil || !device.isDongle) {
 			continue
+		}
+		if catalogErr == nil && capabilities != nil && device != nil && capabilities.PID != 0 && device.productID != 0 && capabilities.PID != device.productID {
+			continue
+		}
+		if definition.Link390Config && !matchingDongleSettingModel(device, capabilities) {
+			definition.Link390Config = false
 		}
 		profiled := definition.Codec != nil || definition.DongleExactProfile
 		sourceDefinition := definition
@@ -555,31 +573,35 @@ func readChoiceSettingsSnapshot(device *jabra_DeviceInfo, definitions []choiceSe
 		qualified := false
 		var metadata settingCatalogMetadata
 		var property modelcatalog.Property
-		if catalogErr == nil {
+		if catalogErr == nil && capabilities != nil {
 			var supported bool
 			property, supported = firstCatalogProperty(capabilities, definition.CatalogProperties)
 			if !supported {
-				continue
-			}
-			bound, supported := choiceSettingForCatalog(definition, property, exactSettingProfile(capabilities))
-			if !supported {
-				if definition.Codec != nil {
-					values = appendUnavailableChoice(values, seen, definition, "Not supported on this firmware")
+				if definition.Scope != settingScopeDongle || len(capabilities.Properties) > 0 {
+					continue
 				}
-				continue
+			} else {
+				bound, ok := choiceSettingForCatalog(definition, property, exactSettingProfile(capabilities))
+				if !ok {
+					if definition.Codec != nil {
+						values = appendUnavailableChoice(values, seen, definition, "Not supported on this firmware")
+					}
+					continue
+				}
+				definition, qualified = constrainNoiseCycle(device, capabilities, bound)
+				definition = presentVoiceGuidance(device, definition)
+				metadata = bindSettingCatalogMetadata(device, definition.Key, definition.Destination, property, capabilities)
+				if !choiceWriteImplemented(sourceDefinition) {
+					metadata.Help = ""
+				}
 			}
-			definition, qualified = constrainNoiseCycle(device, capabilities, bound)
-			definition = presentVoiceGuidance(device, definition)
-			metadata = bindSettingCatalogMetadata(device, definition.Key, definition.Destination, property, capabilities)
-			if !choiceWriteImplemented(sourceDefinition) {
-				metadata.Help = ""
-			}
-		} else if definition.ProbeWithoutCatalog {
-			// A current device-model profile is needed before Jabridge can
-			// promise that every write choice is valid for this exact model.
-			// Keep successful reads visible, but do not offer an unbounded write.
+		} else if definition.ProbeWithoutCatalog && definition.Scope != settingScopeDongle {
+			// A model profile is required before Jabridge can verify which
+			// choices are legal for this exact model (for example Speak 510
+			// forbids raw value 2 on voice-prompts). Keep successful reads
+			// visible, but keep uncatalogued headset choice writes off.
 			definition.Writable = false
-		} else {
+		} else if definition.Scope != settingScopeDongle {
 			continue
 		}
 		definition = applyChoiceWritePolicy(definition)
@@ -595,18 +617,20 @@ func readChoiceSettingsSnapshot(device *jabra_DeviceInfo, definitions []choiceSe
 			if definition.Codec != nil && !choiceHasChange(value) {
 				value.Editable = false
 			}
-			if definition.DongleExactProfile && value.ChoiceIndex < 0 {
+			if value.ChoiceIndex < 0 {
 				value.Editable = false
 			}
-			if catalogErr != nil {
-				reason = "Model data is unavailable; this control is read-only."
-			} else if !value.Editable {
-				reason = choiceSettingWriteReason(sourceDefinition, wanted, capabilities, property)
+			if !value.Editable {
+				if catalogErr != nil && definition.Scope != settingScopeDongle {
+					reason = "Model data is unavailable; this control is read-only."
+				} else {
+					reason = choiceSettingWriteReason(sourceDefinition, wanted, capabilities, property)
+				}
 			}
 			if reason == "" && definition.Key == "noise-cycle" {
 				reason = definition.Help
 			}
-			if definition.DongleExactProfile && value.ChoiceIndex < 0 {
+			if value.ChoiceIndex < 0 {
 				reason = "The device reports a value Jabra's model data does not list for this firmware."
 			}
 			if profiled && !value.Editable {
@@ -625,16 +649,12 @@ func readChoiceSettingsSnapshot(device *jabra_DeviceInfo, definitions []choiceSe
 func choiceSettingForCatalog(definition choiceSettingDefinition, property modelcatalog.Property, exactProfile bool) (choiceSettingDefinition, bool) {
 	// Binding must not promote an unreviewed wrapper to a permitted codec type.
 	definition = applyChoiceWritePolicy(definition)
-	if definition.DongleExactProfile {
-		definition.Writable = definition.Writable && exactProfile
-	}
 	if definition.Codec != nil {
 		codec, choices, err := definition.Codec.BindProperty(property)
 		if err != nil || len(choices) == 0 {
 			return choiceSettingDefinition{}, false
 		}
 		definition.Codec, definition.Choices = codec, choices
-		definition.Writable = definition.Writable && exactProfile
 	} else {
 		choices := choicesAllowedByCatalog(definition.Choices, property.PossibleValues)
 		if len(choices) == 0 {

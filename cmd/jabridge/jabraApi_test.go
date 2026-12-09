@@ -243,11 +243,15 @@ func TestFeatureFailureDoesNotInventCapabilities(t *testing.T) {
 	}
 }
 
-func TestBusylightWritesDisabledByDefault(t *testing.T) {
+func TestBusylightNoDeviceReturnsNotSupportedWithoutExperimentalEnv(t *testing.T) {
 	t.Setenv(experimentalWritesEnv, "")
+	withDeviceState(t, devices{}, -1, -1)
 	err := (&jabraBusylightSender{}).SetBusylight(true)
-	if err == nil {
-		t.Fatal("busylight write unexpectedly enabled")
+	if !errors.Is(err, ErrNotSupported) {
+		t.Fatalf("SetBusylight without device = %v, want ErrNotSupported", err)
+	}
+	if strings.Contains(err.Error(), experimentalWritesEnv) {
+		t.Fatalf("busylight is still gated on experimental env: %v", err)
 	}
 }
 

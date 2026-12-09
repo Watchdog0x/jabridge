@@ -27,7 +27,7 @@ func (p engage75PreviewPeer) request(ctx context.Context, op byte, data []byte) 
 	if err != nil {
 		return nil, managementNotSent(err)
 	}
-	info, err := decodeSitelInfo(raw)
+	info, err := decodeSitelInfoForEndpoint(raw, p.address == 1)
 	expected := uint32(0x0b0e1111)
 	switch p.address {
 	case 10:

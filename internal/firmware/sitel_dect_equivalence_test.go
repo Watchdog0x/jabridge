@@ -270,11 +270,13 @@ func TestDECTGeneralizedInstallerAndInspectionEquivalence(t *testing.T) {
 		wantPass   bool
 	}{
 		{"engage65-pass", 1, 0x1123, nil, true},
-		{"engage65-headset-pid-nak", 1, 0x1123, map[[2]byte]bool{{10, 0x11}: true}, false},
+		{"engage65-headset-pid-nak", 1, 0x1123, map[[2]byte]bool{{10, 0x11}: true}, true},
+		{"engage65-headset-version-nak", 1, 0x1123, map[[2]byte]bool{{10, 3}: true}, false},
 		{"engage65-base-bootid-nak", 1, 0x1123, map[[2]byte]bool{{1, 0x13}: true}, false},
 		{"engage45se-pass", 0, 0x1126, nil, true},
 		{"pro920-legacy-optional-nak", 3, 0x1016, map[[2]byte]bool{{1, 0x14}: true, {10, 1}: true, {2, 0x13}: true}, true},
-		{"pro920-usb-pid-nak", 3, 0x1016, map[[2]byte]bool{{2, 0x11}: true}, false},
+		{"pro920-usb-pid-nak", 3, 0x1016, map[[2]byte]bool{{2, 0x11}: true}, true},
+		{"pro920-usb-version-nak", 3, 0x1016, map[[2]byte]bool{{2, 3}: true}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			profile := sitelDECTProfiles[tc.profileIdx]

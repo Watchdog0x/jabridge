@@ -124,7 +124,7 @@ func (r *sitelRuntime) assessDECTRuntime(ctx context.Context, device USBDevice, 
 	if err := validate(); err != nil {
 		return assessment, ErrDECTInspectionChanged
 	}
-	identity, strictErr := r.identifyDECT(ctx, device, archive)
+	identity, strictErr := r.identifyDECTStrict(ctx, device, archive)
 	if validate() != nil {
 		return assessment, ErrDECTInspectionChanged
 	}
@@ -193,11 +193,15 @@ func (r *sitelRuntime) assessDECTRuntime(ctx context.Context, device USBDevice, 
 	}
 	assessment.Headset.ExpectedImageID = uint32(JabraVendorID)<<16 | 0x1116
 	assessment.Display.ExpectedImageID = uint32(JabraVendorID)<<16 | 0x1117
-	assessment.Headset.Image = observeDECT(ctx, r, validate, 10, 15, 0, decodeSitelInfo)
+	assessment.Headset.Image = observeDECT(ctx, r, validate, 10, 15, 0, func(data []byte) (sitelDeviceInfo, error) {
+		return decodeSitelInfoForEndpoint(data, false)
+	})
 	if assessment.Headset.Image.State != dectMeasured || assessment.Headset.Image.Value.ID != assessment.Headset.ExpectedImageID || assessment.Headset.Image.Value.Mode != 1 {
 		return block("headset runtime GetInfo image or mode is not confirmed", assessment.Headset.Image.cause)
 	}
-	assessment.Display.Image = observeDECT(ctx, r, validate, 3, 15, 0, decodeSitelInfo)
+	assessment.Display.Image = observeDECT(ctx, r, validate, 3, 15, 0, func(data []byte) (sitelDeviceInfo, error) {
+		return decodeSitelInfoForEndpoint(data, false)
+	})
 	if assessment.Display.Image.State != dectRejected {
 		return block("display runtime GetInfo does not match the reviewed rejection pattern", assessment.Display.Image.cause)
 	}

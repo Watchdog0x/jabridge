@@ -67,8 +67,8 @@ type VoiceLanguageStatus struct {
 }
 
 func ReadVoiceLanguage(ctx context.Context, pid uint16) (VoiceLanguageStatus, error) {
-	if pid != 0x2549 {
-		return VoiceLanguageStatus{}, errors.New("connect the supported Evolve3 65 directly by USB")
+	if !VoiceLanguageSupported(pid) {
+		return VoiceLanguageStatus{}, errors.New("connect a supported Protocol 17 headset directly by USB")
 	}
 	lease, err := AcquireDeviceAccess()
 	if err != nil {
@@ -128,8 +128,9 @@ func PrepareInteractiveLanguageInstall(path string, pid uint16, attachment strin
 	if err := checkCSRLanguageOptIn(); err != nil {
 		return nil, err
 	}
-	if pid != 0x2549 || attachment == "" {
-		return nil, errors.New("connect the supported Evolve3 65 directly by USB")
+	profile, ok := csr17LanguageProfileForPID(pid)
+	if !ok || attachment == "" {
+		return nil, errors.New("connect a supported Protocol 17 headset directly by USB")
 	}
 	path, err := filepath.Abs(path)
 	if err != nil {
@@ -144,8 +145,12 @@ func PrepareInteractiveLanguageInstall(path string, pid uint16, attachment strin
 	if err != nil {
 		return nil, err
 	}
-	if _, err := prepareCSRLanguagePlan(manifest, contents, 17, language); err != nil {
+	plan, err := prepareCSRLanguagePlan(manifest, contents, 17, language)
+	if err != nil {
 		return nil, err
+	}
+	if !profile.matchesTargets(plan.TargetPIDs) {
+		return nil, errors.New("this voice language package does not match the selected headset")
 	}
 	devices, err := enumerateUSB()
 	if err != nil {
@@ -170,8 +175,8 @@ func installCSRLanguageChecked(path string, language uint16, accepted bool, vali
 	if err := checkCSRLanguageOptIn(); err != nil {
 		return err
 	}
-	if preferredPID != 0 && preferredPID != 0x2549 {
-		return errors.New("connect the supported Evolve3 65 directly by USB")
+	if preferredPID != 0 && !VoiceLanguageSupported(preferredPID) {
+		return errors.New("connect a supported Protocol 17 headset directly by USB")
 	}
 	lock, err := acquireFirmwareInstallLock()
 	if err != nil {
@@ -211,20 +216,30 @@ func installCSRLanguageChecked(path string, language uint16, accepted bool, vali
 	var device USBDevice
 	readOnlyRecovery := transfer.Recovery && previousErr == nil && previous.CSRLanguage != nil && previous.Phase == csrLanguageCommitting
 	if readOnlyRecovery {
-		device, err = selectInteractiveUSBTarget(devices, 0x2549)
+		targetPID := preferredPID
+		if targetPID == 0 {
+			targetPID = previous.RuntimePID
+		}
+		device, err = selectInteractiveUSBTarget(devices, targetPID)
 	} else {
 		var protocol int
-		device, protocol, err = selectCSRInstallTarget(devices, 0x2549, func(device USBDevice) (int, error) { return validatedCSRProtocol(snapshot.path, device) })
+		device, protocol, err = selectCSRInstallTarget(devices, preferredPID, func(candidate USBDevice) (int, error) {
+			profile, ok := csr17LanguageProfileForPID(candidate.ProductID)
+			if !ok || !profile.matchesTargets(plan.TargetPIDs) {
+				return 0, errors.New("not a matching Protocol 17 voice language headset")
+			}
+			return validatedCSRProtocol(snapshot.path, candidate)
+		})
 		if err == nil && protocol != 17 {
 			err = errors.New("voice language package needs official protocol-17 support")
 		}
 	}
 	if err != nil {
-		return fmt.Errorf("connect the Evolve3 65 directly by USB: %w", err)
+		return fmt.Errorf("connect the supported Protocol 17 headset directly by USB: %w", err)
 	}
 	phase, sourceAttachment, identity := "", "", ""
 	if transfer.Recovery {
-		if previousErr != nil || previous.CSRLanguage == nil || previous.Language != language || previous.CSRLanguage.TuneVersion != csrTuneVersionString(plan.TuneVersion) || previous.Protocol != 17 || previous.RuntimePID != 0x2549 {
+		if previousErr != nil || previous.CSRLanguage == nil || previous.Language != language || previous.CSRLanguage.TuneVersion != csrTuneVersionString(plan.TuneVersion) || previous.Protocol != 17 || previous.RuntimePID != device.ProductID {
 			return errors.New("unfinished update needs its original command, language and archive")
 		}
 		if previous.USBPort != filepath.Base(device.SysPath) {
@@ -246,7 +261,7 @@ func installCSRLanguageChecked(path string, language uint16, accepted bool, vali
 		return errors.New("voice language package must match the installed main firmware")
 	}
 	if !readOnlyRecovery {
-		capabilities, profileErr := firmwareModelCatalog.Lookup(ctx, 0x2549, "01-A3", observed.Identity.Version)
+		capabilities, profileErr := firmwareModelCatalog.Lookup(ctx, observed.Identity.PID, formatCSRVariantType(observed.Identity.Variant), observed.Identity.Version)
 		err = profileErr
 		if err == nil {
 			property, exists := capabilities.Properties["currentVoiceLanguage"]
@@ -293,7 +308,7 @@ func installCSRLanguageChecked(path string, language uint16, accepted bool, vali
 	lastPercent := -1
 	err = runCSRLanguageUpdate(ctx, backend, plan, phase, sourceAttachment, identity, func(phase string, connection csrLanguageConnection) error {
 		transfer.State.USBPort = filepath.Base(device.SysPath)
-		transfer.State.RuntimePID = 0x2549
+		transfer.State.RuntimePID = device.ProductID
 		transfer.State.Protocol = 17
 		transfer.State.Language = language
 		transfer.State.Phase = phase

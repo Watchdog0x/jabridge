@@ -18,11 +18,46 @@ import (
 
 type tuiButtonsDiagTestAPI struct {
 	jabraAPIBridge
-	mu           sync.Mutex
-	buttonStatus buttons.Status
-	diagChecks   []ipc.DiagnosticCheck
-	diagErr      error
-	configModes  []string
+	mu              sync.Mutex
+	buttonStatus    buttons.Status
+	busylightStatus ipc.BusylightStatus
+	busylightErr    error
+	busylightModes  []string
+	diagChecks      []ipc.DiagnosticCheck
+	diagErr         error
+	configModes     []string
+}
+
+func (a *tuiButtonsDiagTestAPI) GetBusylightMode() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.busylightStatus.Mode == "" {
+		return "auto"
+	}
+	return a.busylightStatus.Mode
+}
+
+func (a *tuiButtonsDiagTestAPI) GetBusylightStatus() ipc.BusylightStatus {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.busylightStatus.Mode == "" {
+		a.busylightStatus.Mode = "auto"
+	}
+	return a.busylightStatus
+}
+
+func (a *tuiButtonsDiagTestAPI) SetBusylightMode(mode string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.busylightModes = append(a.busylightModes, mode)
+	if a.busylightErr != nil {
+		return a.busylightErr
+	}
+	a.busylightStatus.Mode = mode
+	active := mode == "on" || (mode == "auto" && a.busylightStatus.InCall)
+	a.busylightStatus.Active = active
+	a.busylightStatus.On = active
+	return nil
 }
 
 func (a *tuiButtonsDiagTestAPI) GetButtons() buttons.Status {
@@ -234,12 +269,12 @@ func TestDiagnosticsScreenExactAndFallbackCatalogStatus(t *testing.T) {
 		res := waitActionResult(t, results)
 		applyActionResult(res, results)
 
-		// Move selection to Editability row and verify fallback view-only explanation.
+		// Move selection to Editability row and verify fallback live-check explanation.
 		currentSelection = 1
 		f := newRenderTarget(t, 100, 30)
 		renderDiagnostics()
 		text := renderAllRows(f)
-		for _, want := range []string{"Fallback 5.11.0 (dev 5.12.0)", "View-only fallback", "view-only"} {
+		for _, want := range []string{"Fallback 5.11.0 (dev 5.12.0)", "Fallback (live checks)", "readback"} {
 			if !strings.Contains(text, want) {
 				t.Fatalf("Diagnostics fallback view missing %q:\n%s", want, text)
 			}
@@ -339,4 +374,78 @@ func TestAppUpdateScreenFromHomeMenu(t *testing.T) {
 			t.Fatalf("App update error state missing details:\n%s", text)
 		}
 	})
+}
+
+func TestBusylightScreenLoadAndModeToggle(t *testing.T) {
+	withMenuState(t)
+	api := &tuiButtonsDiagTestAPI{
+		busylightStatus: ipc.BusylightStatus{
+			Mode:   "auto",
+			Active: true,
+			On:     true,
+			InCall: true,
+			App:    "Vesktop",
+		},
+	}
+	backend := newTUIServiceTestBackend(t, api)
+	oldBackend := currentTUIBackend()
+	setTUIBackend(backend)
+	t.Cleanup(func() { setTUIBackend(oldBackend) })
+
+	// Busylight menu item appears on Home when service backend is connected.
+	updateSelectionState()
+	hasBusylight := false
+	for _, item := range startMenu {
+		if item.id == startMenuIDBusylight && item.label == "Busylight" {
+			hasBusylight = true
+		}
+	}
+	if !hasBusylight {
+		t.Fatalf("Home menu missing Busylight item: %#v", startMenu)
+	}
+
+	results := make(chan actionResult, 4)
+	activateStartMenuItem(menuItem{id: startMenuIDBusylight, label: "Busylight"}, results)
+	if menuState != screenBusylight {
+		t.Fatalf("menuState = %d, want screenBusylight", menuState)
+	}
+	res := waitActionResult(t, results)
+	applyActionResult(res, results)
+
+	f := newRenderTarget(t, 80, 24)
+	renderBusylight()
+	text := renderAllRows(f)
+	for _, want := range []string{"Busylight", "Auto", "On", "Off", "Current", "Active (Vesktop)", "Enter Apply"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("Busylight screen missing %q:\n%s", want, text)
+		}
+	}
+
+	// Move down to Off (index 2) and press Enter.
+	handleKeyEvent(keyDown, results)
+	handleKeyEvent(keyDown, results)
+	handleKeyEvent(keyEnter, results)
+	res = waitActionResult(t, results)
+	applyActionResult(res, results)
+	if busylightView.status.Mode != "off" || busylightView.status.Active {
+		t.Fatalf("busylight status after selecting Off = %+v", busylightView.status)
+	}
+
+	// Move up to On (index 1) and simulate a hardware error; screen must remain loaded and keep previous mode.
+	api.mu.Lock()
+	api.busylightErr = errors.New("not supported")
+	api.mu.Unlock()
+	handleKeyEvent(keyUp, results)
+	handleKeyEvent(keyEnter, results)
+	res = waitActionResult(t, results)
+	applyActionResult(res, results)
+	if !busylightView.loaded || busylightView.status.Mode != "off" {
+		t.Fatalf("error corrupted loaded busylight view: %+v", busylightView)
+	}
+
+	api.mu.Lock()
+	defer api.mu.Unlock()
+	if len(api.busylightModes) != 2 || api.busylightModes[0] != "off" || api.busylightModes[1] != "on" {
+		t.Fatalf("unexpected busylight mode calls: %v", api.busylightModes)
+	}
 }

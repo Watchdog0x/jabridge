@@ -51,7 +51,7 @@ func collectEngage75ImageInfo(ctx context.Context, connection *sitelDECTConnecti
 		if err := validate(); err != nil {
 			return nil, err
 		}
-		info, err := decodeSitelInfo(data)
+		info, err := decodeSitelInfoForEndpoint(data, component.address == 1)
 		if err != nil {
 			return nil, fmt.Errorf("engage 75 %s image information at address %d: %w", component.role, component.address, err)
 		}

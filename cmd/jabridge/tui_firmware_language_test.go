@@ -165,3 +165,74 @@ func TestCancelledFirmwareLanguageResultCannotReachInstaller(t *testing.T) {
 		t.Fatal("already-cancelled producer queued a firmware handoff")
 	}
 }
+
+func TestFirmwareLanguagePickerSupportsEvolve345PID(t *testing.T) {
+	withMenuState(t)
+	withDeviceState(t, make(devices), -1, -1)
+	oldPicker, oldPlan := activeFirmwareLanguagePicker, pendingFirmwareInstall
+	oldRead, oldDownload, oldCapture, oldOptions, oldPrepare := voiceLanguageReadForTUI, voiceLanguageDownloadForTUI, voiceLanguageCaptureForTUI, voiceLanguageOptionsForTUI, voiceLanguagePrepareForTUI
+	firmwareViewMu.Lock()
+	oldView := firmwareView
+	firmwareViewMu.Unlock()
+	t.Cleanup(func() {
+		activeFirmwareLanguagePicker, pendingFirmwareInstall = oldPicker, oldPlan
+		voiceLanguageReadForTUI, voiceLanguageDownloadForTUI, voiceLanguageCaptureForTUI, voiceLanguageOptionsForTUI, voiceLanguagePrepareForTUI = oldRead, oldDownload, oldCapture, oldOptions, oldPrepare
+		firmwareViewMu.Lock()
+		firmwareView = oldView
+		firmwareViewMu.Unlock()
+	})
+	t.Setenv(firmware.CSRLanguageEnv, firmware.CSRLanguageAcknowledgement)
+	width, height = 80, 24
+	menuState = screenFirmware
+	addDevice(&jabra_DeviceInfo{vendorID: jabraVendorID, productID: 0x254f, deviceName: "Jabra Evolve3 45", deviceConnection: deviceConnectionType_USB, firmwareVersion: "1.0.1"})
+	refreshFirmwareTargets()
+	target, exists := selectedFirmwareTarget()
+	if !exists {
+		t.Fatal("missing Evolve3 45 firmware target")
+	}
+	firmwareViewMu.Lock()
+	firmwareView = firmwareViewState{request: 77, targetKey: firmwareTargetBinding(target), targetPID: 0x254f, currentVersion: "1.0.1", latestVersion: "1.0.1"}
+	firmwareViewMu.Unlock()
+	voiceLanguageCaptureForTUI = func(pid uint16) (string, error) {
+		if pid != 0x254f {
+			t.Errorf("capture pid = 0x%04x, want 0x254f", pid)
+		}
+		return "evolve3-45-attachment", nil
+	}
+	voiceLanguageReadForTUI = func(_ context.Context, pid uint16) (firmware.VoiceLanguageStatus, error) {
+		if pid != 0x254f {
+			t.Errorf("read pid = 0x%04x, want 0x254f", pid)
+		}
+		return firmware.VoiceLanguageStatus{ID: 0x409, Name: "English (US)", Firmware: "1.0.1", PackVersion: "0.2.1"}, nil
+	}
+	voiceLanguageDownloadForTUI = func(*jabra_DeviceInfo) (firmware.DownloadResult, error) {
+		return firmware.DownloadResult{Path: "evolve3-45.zip", Version: "1.0.1"}, nil
+	}
+	voiceLanguageOptionsForTUI = func(string) ([]firmware.VoiceLanguage, error) {
+		return []firmware.VoiceLanguage{{ID: 0x409, Name: "English (US)", Version: "0.2.1"}, {ID: 0x407, Name: "German", Version: "0.2.1"}}, nil
+	}
+	preparedPID := uint16(0)
+	voiceLanguagePrepareForTUI = func(path string, pid uint16, attachment string, language uint16) (*firmware.PreparedInstall, error) {
+		preparedPID = pid
+		if path != "evolve3-45.zip" || attachment != "evolve3-45-attachment" || language != 0x407 {
+			t.Errorf("unexpected prepare args: path=%q pid=0x%04x att=%q lang=0x%04x", path, pid, attachment, language)
+		}
+		return new(firmware.PreparedInstall), nil
+	}
+	results := make(chan actionResult, 2)
+	loadLanguagePicker(t, results)
+	handleFirmwareLanguageKey(keyDown, results)
+	handleFirmwareLanguageKey(keyEnter, results)
+	select {
+	case result := <-results:
+		if result.err != nil || result.installPlan == nil || result.firmwareRequest != 77 {
+			t.Fatalf("invalid prepared result for Evolve3 45: %+v", result)
+		}
+		applyActionResult(result, results)
+	case <-time.After(time.Second):
+		t.Fatal("Evolve3 45 language preparation did not arrive")
+	}
+	if preparedPID != 0x254f || pendingFirmwareInstall == nil {
+		t.Fatalf("Evolve3 45 language handoff failed: pid=0x%04x plan=%v", preparedPID, pendingFirmwareInstall)
+	}
+}

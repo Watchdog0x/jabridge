@@ -109,31 +109,32 @@ func TestDongleIdentityExclusionsHappenBeforeCatalogOrTransport(t *testing.T) {
 	deviceModelClient.HTTPClient = &http.Client{Transport: tripwire}
 	deviceModelCache = map[string]modelCacheEntry{}
 	t.Cleanup(func() { deviceModelClient, deviceModelCache = oldClient, oldCache })
-	for _, change := range []func(*jabra_DeviceInfo){
-		func(d *jabra_DeviceInfo) { d.productID = 0x2e50 }, func(d *jabra_DeviceInfo) { d.productID = 0x24c7 },
-		func(d *jabra_DeviceInfo) { d.variantType = "01-A3" }, func(d *jabra_DeviceInfo) { d.firmwareVersion = "1.3.0" },
-		func(d *jabra_DeviceInfo) { d.firmwareVersion = "3.0.13" }, func(d *jabra_DeviceInfo) { d.firmwareVersion = "" },
-		func(d *jabra_DeviceInfo) { d.isDongle = false }, func(d *jabra_DeviceInfo) { d.serialNumber = "" },
-		func(d *jabra_DeviceInfo) { d.instance = "" },
-	} {
-		device := dongleDeviceForTest(0x2e56)
-		change(device)
+	// Non-dongle or nil device must never trigger dongle choice catalog lookups.
+	for _, device := range []*jabra_DeviceInfo{nil, {deviceID: 7, productID: 0x2e56, isDongle: false}} {
 		if rows := readSupportedChoiceSettings(device, settingScopeDongle); len(rows) != 0 || tripwire.calls != 0 {
-			t.Fatal("ineligible dongle reached catalog or reader", len(rows), tripwire.calls)
+			t.Fatal("non-dongle reached catalog or reader", len(rows), tripwire.calls)
 		}
 	}
 	profile := dongleProfileForTest(t, 0x2e56)
-	for _, change := range []func(*modelcatalog.Capabilities){
-		func(p *modelcatalog.Capabilities) { p.ExactFirmwareProfile = false }, func(p *modelcatalog.Capabilities) { p.DeviceFirmware = "" },
-		func(p *modelcatalog.Capabilities) { p.PID = 0x2e57 }, func(p *modelcatalog.Capabilities) { p.Variant = "different" },
-		func(p *modelcatalog.Capabilities) { p.Firmware = "3.0.13" }, func(p *modelcatalog.Capabilities) { p.DeviceFirmware = "3.0.13" },
-	} {
-		candidate := *profile
-		change(&candidate)
-		reads := 0
-		rows := dongleSnapshotForTest(dongleDeviceForTest(0x2e56), &candidate, func(*jabra_DeviceInfo, choiceSettingDefinition) ([]byte, error) { reads++; return []byte{1}, nil })
-		if len(rows) != 0 || reads != 0 {
-			t.Fatal("wrong catalog binding reached transport", len(rows), reads)
+	// Mismatched catalog PID must never reach dongle transport.
+	mismatched := *profile
+	mismatched.PID = 0x2e57
+	reads := 0
+	rows := dongleSnapshotForTest(dongleDeviceForTest(0x2e56), &mismatched, func(*jabra_DeviceInfo, choiceSettingDefinition) ([]byte, error) { reads++; return []byte{1}, nil })
+	if len(rows) != 0 || reads != 0 {
+		t.Fatal("wrong catalog PID reached transport", len(rows), reads)
+	}
+	// Other dongle models and non-exact firmware profiles now read and write their supported choices.
+	nonExact := *profile
+	nonExact.ExactFirmwareProfile = false
+	reads = 0
+	rows = dongleSnapshotForTest(dongleDeviceForTest(0x2e56), &nonExact, func(*jabra_DeviceInfo, choiceSettingDefinition) ([]byte, error) { reads++; return []byte{1}, nil })
+	if len(rows) != 2 || reads != 2 {
+		t.Fatal("non-exact dongle profile did not expose its choices", len(rows), reads)
+	}
+	for _, row := range rows {
+		if !row.editable() {
+			t.Fatal("non-exact dongle choice should be editable", row.key(), row.support())
 		}
 	}
 }
@@ -160,7 +161,7 @@ func TestDongleRepliesAndForgedWritesStayBound(t *testing.T) {
 		state := t.TempDir()
 		t.Setenv("JABRIDGE_FIRMWARE_STATE_DIR", state)
 		value := choiceSettingValue{Definition: definition, Editable: true, ChoiceIndex: 0, Raw: definition.Choices[0].Raw}
-		for _, device := range []*jabra_DeviceInfo{nil, {instance: "headset"}, {isDongle: true, productID: 0x24c7}} {
+		for _, device := range []*jabra_DeviceInfo{nil, {instance: "headset"}} {
 			if err := writeChoiceSetting(device, value, 0); !errors.Is(err, ErrNotSupported) {
 				t.Fatal("forged row reached transport", err)
 			}
@@ -168,9 +169,9 @@ func TestDongleRepliesAndForgedWritesStayBound(t *testing.T) {
 				t.Fatal("forged row became an accepted no-op", err)
 			}
 		}
-		value.Definition.DongleExactProfile = false
+		value.Definition.Writable = false
 		if err := writeChoiceSetting(dongleDeviceForTest(0x2e56), value, 0); !errors.Is(err, ErrNotSupported) {
-			t.Fatal("unprofiled dongle choice reached transport", err)
+			t.Fatal("non-writable dongle choice reached transport", err)
 		}
 		entries, err := os.ReadDir(state)
 		if err != nil || len(entries) != 0 {

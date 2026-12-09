@@ -56,6 +56,10 @@ func writeFirmwareDiagnostic(out *bytes.Buffer, pids []uint16) {
 			fmt.Fprintf(out, "USB 0b0e:%04x is in firmware update mode. Audio and normal headset controls are unavailable in this mode.\n", pid)
 			accessErr := checkSitelBootAccess(pid)
 			fmt.Fprintf(out, "  Native update interface check: %s (open and descriptor checks only; no device commands sent)\n", firmware.HIDAccessFailureCode(accessErr))
+			if recovery.DECTDirectBoot {
+				fmt.Fprintln(out, "  Direct bootloader flashing: supported for this Sitel DECT base with a matching archive (jabridge firmware install FILE).")
+				continue
+			}
 			if recoveryErr != nil {
 				fmt.Fprintln(out, "  Recovery record: unavailable. The original saved record is needed to match the firmware safely.")
 				continue
@@ -167,7 +171,11 @@ func reportNextSteps(body string) []string {
 		}
 	}
 	if strings.Contains(body, "is in firmware update mode.") {
-		add("The headset is in firmware update mode. Check the firmware history and saved recovery stage to find where the update stopped; missing audio and normal controls are expected in this mode.")
+		if strings.Contains(body, "Direct bootloader flashing: supported") {
+			add("The device is in firmware update mode. Direct bootloader flashing is supported; run jabridge firmware install with the matching archive, or check the firmware history and saved recovery stage. Missing audio and normal controls are expected in this mode.")
+		} else {
+			add("The headset is in firmware update mode. Check the firmware history and saved recovery stage to find where the update stopped; missing audio and normal controls are expected in this mode.")
+		}
 	}
 	if strings.Contains(body, "reply timed out") || strings.Contains(body, "IDENT/") && strings.Contains(body, "timeout") {
 		add("A known query received no matching reply: investigate interface, destination, packet framing and firmware behavior. This alone does not prove a udev problem.")

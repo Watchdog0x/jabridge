@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -78,13 +79,10 @@ func TestWriteEligibleSafetyInvariants(t *testing.T) {
 			externalIntCount++
 		}
 		// Invariants for every write-eligible property (strict or external bounds).
-		if p.NeedsConfigMode {
-			t.Fatalf("%s: write-eligible with NeedsConfigMode=true", name)
-		}
 		if Sensitive(name) || WriteDenied(name) {
 			t.Fatalf("%s: sensitive or denied property is write-eligible", name)
 		}
-		if p.Kind() != KindBool && p.Kind() != KindEnum && p.Kind() != KindInteger {
+		if p.Kind() != KindBool && p.Kind() != KindEnum && p.Kind() != KindInteger && p.Kind() != KindString {
 			t.Fatalf("%s: non-scalar kind %v is write-eligible", name, p.Kind())
 		}
 		if Eligible(p) != nil {
@@ -96,48 +94,34 @@ func TestWriteEligibleSafetyInvariants(t *testing.T) {
 			case "gnpWrite":
 				writeOps++
 				w := op.GNPWrite
-				if w == nil || (w.Command != classConfig && w.Command != classVideo) {
-					t.Fatalf("%s: write-eligible sends disallowed class %+v", name, w)
+				if w == nil || !allowedWrite(byte(w.Command), byte(w.Subcommand)) {
+					t.Fatalf("%s: write-eligible sends disallowed class/op %+v", name, w)
 				}
 				if !allowedAddress(w.Address) {
 					t.Fatalf("%s: write-eligible uses disallowed address %v", name, w.Address)
 				}
 			case "gnpRead":
 				r := op.GNPRead
-				if r == nil || (r.Command != classConfig && r.Command != classVideo) {
-					t.Fatalf("%s: write-eligible RMW reads disallowed class %+v", name, r)
+				if r == nil || !allowedQuery(byte(r.Command), byte(r.Subcommand)) {
+					t.Fatalf("%s: write-eligible RMW reads disallowed class/op %+v", name, r)
 				}
 			case "assign", "assignIf", "bitmaskInsert":
 			default:
 				t.Fatalf("%s: write-eligible uses disallowed op %q", name, op.Kind)
 			}
 		}
-		if writeOps != 1 {
-			t.Fatalf("%s: write-eligible has %d gnpWrite ops, want 1", name, writeOps)
+		if writeOps < 1 || writeOps > 2 {
+			t.Fatalf("%s: write-eligible has %d gnpWrite ops, want 1 or 2", name, writeOps)
 		}
 	}
 	t.Logf("WriteEligible strict=%d, additional catalog-bounded ints=%d (of %d total)", strictCount, externalIntCount, len(Names()))
-	if strictCount < 150 {
+	if strictCount < 225 {
 		t.Fatalf("unexpectedly low strict WriteEligible count: %d", strictCount)
 	}
 
 	// Explicit denylist & safety assertions: none of these may EVER be write-eligible.
 	mustReject := []string{
-		// Config-mode & mode-switching / disconnecting properties
-		"usbDeviceType",
-		"dectEnvMode",
-		"eHookProtocol",
-		"terminationSwitch",
-		"communicationProtocol",
-		"hidDevice",
-		"sharedDeviceMode",
-		"publicModeEnabled",
-		"radioPower",
-		"softphoneIntegrationEnabled",
-		"audioTypeHardphoneInConfigMode",
-		"fieldOfView2InConfigMode",
-		"zoomMode2InConfigMode",
-		// Firmware, reset, reboot, pairing, admin, network, status, devInfo classes
+		// Firmware flashing/locking, reset, reboot, admin, network, remote management
 		"firmwareUpgradeLock",
 		"firmwareUpdateFromFile",
 		"firmwareUpdateVersion",
@@ -145,32 +129,23 @@ func TestWriteEligibleSafetyInvariants(t *testing.T) {
 		"factoryDefaultBt",
 		"reboot",
 		"getRebootPermission",
-		"automaticAudioDetection",
-		"voiceAssistantLock",
-		"busyStatePresence",
-		"standbyModeEnabled",
 		"networkEthernetEnabled",
+		"networkEthernetInConfigModeEnabled",
 		"networkRemoteManagementEnabled",
 		"jabraPlusRemoteManagementEnabled",
 		"wifiEnabled",
-		"bluetoothLowEnergy",
-		"autoPairingEnabled",
-		"easyPairingEnabled",
-		"overTheAirPairingEnabled",
-		// Languages & internal calibration
+		// Languages (firmware tunes-pack flash), HID/transport switches & internal calibration
 		"currentLanguage",
 		"currentLanguageCode",
 		"currentVoiceLanguage",
+		"hidDevice",
+		"usbDeviceType",
+		"communicationProtocol",
 		"ancCalibrationBalance",
 		"ancCalibrationLevel",
 		"ancPersonalizationComplete",
-		// Multi-write camera defaults
-		"autoWhiteBalanceEnabledDefault",
-		"imageBrightnessDefault",
-		"whiteBalanceDefault",
-		// Free text, objects, arrays, unbounded ints without external bounds
-		"bluetoothName",
-		"deviceName",
+		// Sensitive, objects, arrays, unbounded ints without options
+		"timezone",
 		"equalizerConfig",
 		"ancSoundModeLoop",
 		"roomCapacity",
@@ -186,6 +161,43 @@ func TestWriteEligibleSafetyInvariants(t *testing.T) {
 		}
 		if err := WriteEligible(p); !errors.Is(err, ErrUnsupported) {
 			t.Fatalf("%s: WriteEligible = %v, want ErrUnsupported", name, err)
+		}
+	}
+
+	// Newly enabled user settings that MUST be write-eligible now.
+	mustAllow := []string{
+		"radioPower",
+		"softphoneIntegrationEnabled",
+		"zoomModeInConfigMode",
+		"zoomMode2InConfigMode",
+		"fieldOfViewInConfigMode",
+		"allow4KEnabled",
+		"bluetoothRadioEnabled",
+		"automaticAudioDetection",
+		"voiceAssistantLock",
+		"busyStatePresence",
+		"standbyModeEnabled",
+		"displayPortAltModeEnabled",
+		"msTeamsSingleStreamProtocol",
+		"softButtonFunctionLeft",
+		"autoWhiteBalanceEnabledDefault",
+		"bluetoothName",
+		"bluetoothName2",
+		"deviceName",
+		"baseName",
+		"controllerName",
+		"controllerNameInConfigMode",
+		"idleScreenText",
+		"emergencyNumber",
+		"speedDialNumber",
+	}
+	for _, name := range mustAllow {
+		p, ok := Lookup(name)
+		if !ok {
+			t.Fatalf("expected property %s to exist in properties.json", name)
+		}
+		if err := WriteEligible(p); err != nil {
+			t.Fatalf("%s: WriteEligible = %v, want nil", name, err)
 		}
 	}
 }
@@ -224,6 +236,16 @@ func TestWriteEveryEligiblePropertyRoundTrip(t *testing.T) {
 				validValues = append(validValues, mid)
 			}
 			invalidValues = []any{lo - 1, hi + 1, "1", true, 1.5}
+		case KindString:
+			minLen, _ := p.StringBounds()
+			validValues = []any{"JabraTest"}
+			if minLen == 0 {
+				validValues = append(validValues, "")
+			}
+			invalidValues = []any{123, true, "bad\x00nul", "bad\nline"}
+			if minLen > 0 {
+				invalidValues = append(invalidValues, "")
+			}
 		}
 
 		// Invalid values must fail validation before sending any read or write.
@@ -242,12 +264,17 @@ func TestWriteEveryEligiblePropertyRoundTrip(t *testing.T) {
 			dev := newSimDevice()
 			// Seed initial register bytes for RMW definitions.
 			dev.registers[simKey(first.Address, first.Class, first.Op, first.Request)] = make([]byte, 16)
-			cmd, err := Write(dev, p, want, WriteOptions{})
+			cmds, err := WriteAll(dev, p, want, WriteOptions{})
 			if err != nil {
-				t.Fatalf("%s: Write(%#v) failed: %v", name, want, err)
+				t.Fatalf("%s: WriteAll(%#v) failed: %v", name, want, err)
 			}
-			if len(dev.writes) != 1 || cmd.Address != first.Address || cmd.Class != first.Class || cmd.Op != first.Op {
-				t.Fatalf("%s: unexpected write command %+v (first=%+v, count=%d)", name, cmd, first, len(dev.writes))
+			cmd := cmds[0]
+			softButtonPair := first.Class == classPairing && first.Op == 0x0b && cmd.Class == classPairing && cmd.Op == 0x0c && cmd.Address == first.Address
+			if len(dev.writes) != len(cmds) || len(cmds) < 1 || len(cmds) > 2 || ((cmd.Address != first.Address || cmd.Class != first.Class || cmd.Op != first.Op) && !softButtonPair) {
+				t.Fatalf("%s: unexpected write commands %+v (first=%+v)", name, cmds, first)
+			}
+			if len(cmds) == 2 && (cmds[1].Address != 2 || cmds[1].Class != classConfig || cmds[1].Op != 0xa5) {
+				t.Fatalf("%s: unexpected second write command %+v", name, cmds[1])
 			}
 
 			// Verify round-trip readback.
@@ -295,7 +322,7 @@ func TestWriteEveryEligiblePropertyRoundTrip(t *testing.T) {
 			}
 		}
 	}
-	if tested < 150 {
+	if tested < 230 {
 		t.Fatalf("only tested %d write-eligible properties", tested)
 	}
 }
@@ -504,12 +531,95 @@ func FuzzWrite(f *testing.F) {
 			if WriteEligible(p) != nil {
 				t.Fatalf("PlanWrite succeeded for ineligible %s", name)
 			}
-			if cmd.Class != classConfig && cmd.Class != classVideo {
-				t.Fatalf("PlanWrite emitted disallowed class 0x%02x for %s", cmd.Class, name)
+			if !allowedWrite(cmd.Class, cmd.Op) {
+				t.Fatalf("PlanWrite emitted disallowed class/op 0x%02x/0x%02x for %s", cmd.Class, cmd.Op, name)
 			}
 			if cmd.Address > 4 {
 				t.Fatalf("PlanWrite emitted disallowed address %d for %s", cmd.Address, name)
 			}
 		}
 	})
+}
+
+func TestStringBoundsFitGNPPayloadAndRejectNonPositiveMaxLength(t *testing.T) {
+	for _, name := range Names() {
+		p, _ := Lookup(name)
+		if p.Kind() != KindString || WriteEligible(p) != nil {
+			continue
+		}
+		minLen, maxLen := p.StringBounds()
+		if maxLen > 55 || maxLen < minLen {
+			t.Fatalf("%s StringBounds() = (%d, %d), want maxLen <= 55", name, minLen, maxLen)
+		}
+		maxStr := strings.Repeat("a", maxLen)
+		cmds, err := PlanWriteAll(nil, p, maxStr, WriteOptions{})
+		if err != nil {
+			t.Fatalf("%s PlanWriteAll(%d bytes) failed: %v", name, maxLen, err)
+		}
+		for _, cmd := range cmds {
+			if len(cmd.Payload) > maxGNPPayloadBytes {
+				t.Fatalf("%s encoded payload %d bytes exceeds GNP limit %d", name, len(cmd.Payload), maxGNPPayloadBytes)
+			}
+		}
+		tooLong := strings.Repeat("a", maxLen+1)
+		if _, err := ValidateValue(p, tooLong, WriteOptions{}); !errors.Is(err, ErrValue) {
+			t.Fatalf("%s ValidateValue(%d bytes) = %v, want ErrValue", name, len(tooLong), err)
+		}
+	}
+
+	// Non-positive MaxLength must fail WriteEligible instead of falling back to default.
+	zero := 0
+	neg := -5
+	for _, ml := range []*int{&zero, &neg} {
+		p, _ := Lookup("deviceName")
+		p.ValueType.MaxLength = ml
+		if _, maxLen := p.StringBounds(); maxLen != 0 {
+			t.Fatalf("StringBounds(MaxLength=%d) maxLen = %d, want 0", *ml, maxLen)
+		}
+		if err := WriteEligible(p); !errors.Is(err, ErrUnsupported) {
+			t.Fatalf("WriteEligible(MaxLength=%d) = %v, want ErrUnsupported", *ml, err)
+		}
+	}
+
+	// Enum containing a factory/reset value must be rejected even if name is benign.
+	p, _ := Lookup("radioPower")
+	p.ValueType.Enum = append(append([]any(nil), p.ValueType.Enum...), "factoryResetNow")
+	if err := WriteEligible(p); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("WriteEligible accepted enum with factoryReset value: %v", err)
+	}
+}
+
+func TestWireIntBoundsForUnboundedIntegerProperties(t *testing.T) {
+	cases := []struct {
+		name    string
+		wantMin int64
+		wantMax int64
+		badLow  int64
+		badHigh int64
+		goodVal int64
+	}{
+		{"whiteBalance", 0, 65535, -1, 65536, 4000},
+		{"imageBrightness", -32768, 32767, -32769, 32768, 128},
+		{"cameraPan", -2147483648, 2147483647, -2147483649, 2147483648, -500},
+		{"displayBacklightDimmerDelay", 0, 255, -1, 256, 30},
+	}
+	for _, tc := range cases {
+		p, ok := Lookup(tc.name)
+		if !ok {
+			t.Fatalf("%s missing", tc.name)
+		}
+		lo, hi, ok := p.WireIntBounds()
+		if !ok || lo != tc.wantMin || hi != tc.wantMax {
+			t.Fatalf("%s WireIntBounds() = (%d, %d, %v), want (%d, %d, true)", tc.name, lo, hi, ok, tc.wantMin, tc.wantMax)
+		}
+		opts := WriteOptions{AllowWireIntBounds: true}
+		if _, err := ValidateValue(p, tc.goodVal, opts); err != nil {
+			t.Fatalf("%s ValidateValue(%d) = %v", tc.name, tc.goodVal, err)
+		}
+		for _, bad := range []int64{tc.badLow, tc.badHigh} {
+			if _, err := ValidateValue(p, bad, opts); !errors.Is(err, ErrValue) {
+				t.Fatalf("%s ValidateValue(%d) = %v, want ErrValue", tc.name, bad, err)
+			}
+		}
+	}
 }

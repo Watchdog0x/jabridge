@@ -53,21 +53,21 @@ func TestNoiseCycleChoicesDependOnExactSetup(t *testing.T) {
 			for _, c := range definition.Choices {
 				masks = append(masks, c.Raw)
 			}
-			want := []byte{7}
+			want := []byte{7, 6, 5, 3}
 			if test.qualified {
 				want = []byte{7, 6, 3}
 			}
 			if !slices.Equal(masks, want) {
 				t.Fatalf("choices %v; want %v", masks, want)
 			}
-			if definition.Writable != profile.ExactFirmwareProfile {
-				t.Fatal("firmware gate changed")
+			if !definition.Writable {
+				t.Fatal("cycle write unexpectedly blocked")
 			}
 		})
 	}
 	definition := cycleDefinitionForTest(t, cycleProfileForTest(), nil)
-	if len(definition.Choices) != 1 || definition.Choices[0].Raw != 7 {
-		t.Fatal("direct USB inherited dongle qualification")
+	if len(definition.Choices) != 4 || definition.Choices[0].Raw != 7 {
+		t.Fatal("direct USB missing multi-mode cycle combinations", definition.Choices)
 	}
 }
 
@@ -94,7 +94,7 @@ func TestNoiseCycleUnconfirmedChoicesNeverReachDeviceOrLease(t *testing.T) {
 		}
 		forged := setting
 		forged.Definition.Choices = []settingChoice{choice}
-		if err := writeChoiceSetting(nil, forged, 0); err == nil || !strings.Contains(err.Error(), "combinations confirmed") {
+		if err := writeChoiceSetting(nil, forged, 0); err == nil || !strings.Contains(err.Error(), "combinations") {
 			t.Fatal("forged choice reached transport", err)
 		}
 	}
@@ -108,9 +108,10 @@ func TestNoiseCycleObservedCurrentValueIsNoOpOnly(t *testing.T) {
 	state := t.TempDir()
 	t.Setenv("JABRIDGE_FIRMWARE_STATE_DIR", state)
 	definition := cycleDefinitionForTest(t, cycleProfileForTest(), nil)
-	current := []byte{2, 2, 0}
+	// Single-mode current value (ANC only, mask 4) is outside the 2+ mode combinations.
+	current := []byte{1, 2}
 	value, err := decodeChoiceSettingPayload(definition, current)
-	if err != nil || len(value.Definition.Choices) != 2 || !strings.Contains(choiceSettingName(value), "current; not confirmed") {
+	if err != nil || len(value.Definition.Choices) != 5 || !strings.Contains(choiceSettingName(value), "current; not confirmed") {
 		t.Fatal("current cycle lost", value, err)
 	}
 	index, ok := findChoiceIndex(value.Definition, value.Definition.Choices[value.ChoiceIndex].Name)
@@ -127,7 +128,7 @@ func TestNoiseCycleObservedCurrentValueIsNoOpOnly(t *testing.T) {
 	if _, err := value.Definition.Codec.Encode([]byte{3, 2, 1, 0}, value.Raw); err == nil {
 		t.Fatal("observed value became a new write choice")
 	}
-	written, err := value.Definition.Codec.Encode(current, 7)
+	written, err := value.Definition.Codec.Encode([]byte{2, 2, 0}, 7)
 	if err != nil || !slices.Equal(written, []byte{3, 2, 0, 1}) {
 		t.Fatal("fresh order was discarded", written, err)
 	}
@@ -161,8 +162,8 @@ func TestNoiseCycleRouteIsResolvedAgainAfterReconnect(t *testing.T) {
 	deviceManager[1] = &jabra_DeviceInfo{deviceID: 1, instance: "second", isDongle: true, productID: 0x2e56, firmwareVersion: "3.3.0"}
 	deviceStateMu.Unlock()
 	definition, qualified = constrainNoiseCycle(deviceForID(2), profile, original)
-	if qualified || len(definition.Choices) != 1 {
-		t.Fatal("old route qualification survived reconnect")
+	if qualified || len(definition.Choices) != 4 {
+		t.Fatal("old route qualification survived reconnect", qualified, len(definition.Choices))
 	}
 	if len(original.Choices) != 1 {
 		t.Fatal("binding mutated the shared definition")

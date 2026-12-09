@@ -7,14 +7,15 @@
 // them. To refresh: download the package, copy properties.json verbatim, update
 // Version and SHA256, and update internal/assets/THIRD_PARTY_NOTICES.md.
 //
-// Eligible and WriteEligible enforce strict safety gates before anything is
-// sent: reads allow only the safe classes in allowedQuery and explicit GNP
-// addresses 1..4; writes allow only non-config-mode, non-sensitive,
-// non-denied scalar properties (boolean, enum, bounded integer) that emit a
-// single atomic gnpWrite on class 0x13 (configuration) or 0x26 (runtime video
-// controls) targeting the same register and address as their read. Execute,
-// event, wait, firmware, reset, pairing, admin, and config-mode lists are
-// never run.
+// Eligible and WriteEligibleWithOptions enforce strict safety gates before
+// anything is sent: reads allow only the safe classes in allowedQuery and
+// explicit GNP addresses 1..4; writes allow only non-sensitive, non-denied
+// scalar properties (boolean, enum, integer, string) targeting allowed write
+// classes (0x13, 0x26, 0x29/0x05, 0x0d/0x0c, 0x0d/0x0f, 0x0d/0x4d) with
+// matching read/write registers (plus the verified two-command camera room
+// default save on addr 2, 0x13/0xa5) and optional safe read-modify-write.
+// Destructive, reset, reboot, firmware, admin, pairing, and execute/event
+// definitions are never run.
 package propdefs
 
 import (
@@ -24,6 +25,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -66,10 +68,56 @@ type Property struct {
 
 // ValueType is the JSON-schema-like type of a property value.
 type ValueType struct {
-	Type    string   `json:"type"`
-	Enum    []any    `json:"enum"`
-	Minimum *float64 `json:"minimum"`
-	Maximum *float64 `json:"maximum"`
+	Type      string   `json:"type"`
+	Enum      []any    `json:"enum"`
+	Minimum   *float64 `json:"minimum"`
+	Maximum   *float64 `json:"maximum"`
+	MinLength *int     `json:"minLength"`
+	MaxLength *int     `json:"maxLength"`
+}
+
+// maxGNPPayloadBytes is the largest payload that fits inside one 63-byte GNP
+// HID report (1 report ID + 6 GNP header bytes + 56 payload bytes = 63).
+const maxGNPPayloadBytes = 56
+
+func (p Property) writeStringConverter() *StringConverter {
+	for _, op := range p.Write {
+		if op.Kind == "gnpWrite" && op.GNPWrite != nil && op.GNPWrite.Convert != nil &&
+			op.GNPWrite.Convert.Kind == "string" && op.GNPWrite.Convert.String != nil {
+			return op.GNPWrite.Convert.String
+		}
+	}
+	return nil
+}
+
+// StringBounds returns the inclusive byte-length minimum and maximum for a
+// KindString property, capped so the encoded payload fits in one 63-byte GNP
+// report (56 payload bytes minus length prefix and/or NUL terminator overhead).
+func (p Property) StringBounds() (minLen, maxLen int) {
+	minLen = 0
+	if p.ValueType.MinLength != nil && *p.ValueType.MinLength > 0 {
+		minLen = *p.ValueType.MinLength
+	}
+	overhead := 1
+	if sc := p.writeStringConverter(); sc != nil {
+		overhead = 0
+		if sc.LengthPrefixed {
+			overhead++
+		}
+		if sc.NullTerminated {
+			overhead++
+		}
+	}
+	maxLen = maxGNPPayloadBytes - overhead
+	if p.ValueType.MaxLength != nil {
+		if *p.ValueType.MaxLength <= 0 {
+			return minLen, 0
+		}
+		if *p.ValueType.MaxLength < maxLen {
+			maxLen = *p.ValueType.MaxLength
+		}
+	}
+	return minLen, maxLen
 }
 
 // IntBounds returns the inclusive integer minimum and maximum declared by a
@@ -84,6 +132,63 @@ func (p Property) IntBounds() (min, max int64, ok bool) {
 		return 0, 0, false
 	}
 	return lo, hi, true
+}
+
+func wireNumberBounds(size int, signed bool) (int64, int64, bool) {
+	if size < 1 || size > 8 {
+		return 0, 0, false
+	}
+	if signed {
+		if size == 8 {
+			return math.MinInt64, math.MaxInt64, true
+		}
+		bits := uint(size * 8)
+		limit := int64(1) << (bits - 1)
+		return -limit, limit - 1, true
+	}
+	if size == 8 {
+		return 0, math.MaxInt64, true
+	}
+	bits := uint(size * 8)
+	return 0, (int64(1) << bits) - 1, true
+}
+
+// WireIntBounds returns the inclusive integer bounds implied by a KindInteger
+// property's primary gnpWrite wire number encoding when schema bounds are absent.
+func (p Property) WireIntBounds() (int64, int64, bool) {
+	if p.Kind() != KindInteger {
+		return 0, 0, false
+	}
+	if lo, hi, ok := p.IntBounds(); ok {
+		return lo, hi, true
+	}
+	target := resultVariable
+	for _, op := range p.Write {
+		switch op.Kind {
+		case "assign":
+			if op.Assign != nil && op.Assign.From == target && len(op.Assign.Convert) == 0 && op.Assign.To != "" {
+				target = op.Assign.To
+			}
+		case "gnpWrite":
+			if op.GNPWrite == nil || op.GNPWrite.Convert == nil {
+				continue
+			}
+			varName := variableOr(op.GNPWrite.VariableName)
+			conv := op.GNPWrite.Convert
+			if conv.Kind == "number" && conv.Number != nil && varName == target {
+				return wireNumberBounds(conv.Number.SizeByte, conv.Number.Signed)
+			}
+			if conv.Kind == "jsonObject" && strings.HasPrefix(target, varName+".") {
+				fieldName := strings.TrimPrefix(target, varName+".")
+				for _, field := range conv.Object {
+					if field.FieldName == fieldName && field.Convert.Kind == "number" && field.Convert.Number != nil {
+						return wireNumberBounds(field.Convert.Number.SizeByte, field.Convert.Number.Signed)
+					}
+				}
+			}
+		}
+	}
+	return 0, 0, false
 }
 
 // NeedsReadModifyWrite reports whether the property's write operations read
@@ -114,11 +219,12 @@ func (p Property) TargetAddress() byte {
 type Kind int
 
 const (
-	// KindOther covers free strings, objects, arrays and numbers with decimals.
+	// KindOther covers objects, arrays and numbers with decimals.
 	KindOther Kind = iota
 	KindBool
 	KindEnum
 	KindInteger
+	KindString
 )
 
 // Kind reports the value kind of a property.
@@ -132,6 +238,7 @@ func (p Property) Kind() Kind {
 		if len(p.ValueType.Enum) > 0 {
 			return KindEnum
 		}
+		return KindString
 	}
 	return KindOther
 }
@@ -218,16 +325,16 @@ func Checksum() string {
 	return hex.EncodeToString(sum[:])
 }
 
-// GNP classes whose queries are plain reads. Everything else is refused: the
-// pairing class 0x0d holds configuration mode, search, pairing and factory
-// reset, the file class 0x03 advances a cursor, the firmware classes 0x07 and
-// 0x0f belong to the updater, and 0x29 holds network/admin state.
+// GNP classes whose queries and writes are permitted. File transfer (0x03),
+// firmware flashing (0x07, 0x0f), and unreviewed pairing/network/admin
+// subcommands remain refused.
 const (
-	classDevInfo = 0x02
-	classPairing = 0x0d
-	classStatus  = 0x12
-	classConfig  = 0x13
-	classVideo   = 0x26
+	classDevInfo  = 0x02
+	classPairing  = 0x0d
+	classStatus   = 0x12
+	classConfig   = 0x13
+	classVideo    = 0x26
+	classExtended = 0x29
 )
 
 // allowedAddress reports whether an optional GNP address override targets one
@@ -250,16 +357,34 @@ func allowedQuery(class, op byte) bool {
 	case classDevInfo, classStatus, classConfig, classVideo:
 		return true
 	case classPairing:
-		// Computer audio on dongles. Every other pairing-class subcommand
-		// stays refused until it is reviewed on hardware.
-		return op == 0x0f
+		// Safe non-action settings in class 0x0d: soft buttons (0x0b),
+		// automatic audio detection (0x0f), voice assistant lock (0x4d).
+		// Config mode (0x11/0x12), factory reset (0x13), and pairing/search
+		// actions remain excluded from generic reads.
+		return op == 0x0b || op == 0x0f || op == 0x4d
+	case classExtended:
+		// Safe user settings in class 0x29: standby mode/interval/sync
+		// (0x04..0x06), DisplayPort alt mode (0x07), MS Teams single stream (0x0b).
+		return op == 0x04 || op == 0x05 || op == 0x06 || op == 0x07 || op == 0x0b
 	}
 	return false
 }
 
-// allowedWriteClass reports whether a dynamic write may send a command to class.
-func allowedWriteClass(class byte) bool {
-	return class == classConfig || class == classVideo
+// allowedWrite reports whether a dynamic write may send a command to class/op.
+func allowedWrite(class, op byte) bool {
+	switch class {
+	case classConfig, classVideo:
+		return true
+	case classExtended:
+		return op == 0x04 || op == 0x05 || op == 0x06 || op == 0x07 || op == 0x0b
+	case classPairing:
+		return op == 0x0c || op == 0x0f || op == 0x4d
+	case classStatus:
+		return op == 0x08
+	case classDevInfo:
+		return op == 0x17
+	}
+	return false
 }
 
 // Eligible reports whether Read can run the property completely with the
@@ -330,18 +455,19 @@ func Eligible(p Property) error {
 }
 
 // WriteOptions supplies additional caller-verified constraints (such as
-// discrete integer values from an exact firmware model catalog) for
-// WriteEligibleWithOptions, ValidateValue, PlanWrite, and Write.
+// discrete integer values from a model catalog or wire-width bounds) for
+// WriteEligibleWithOptions, ValidateValue, PlanWrite, PlanWriteAll, and Write.
 type WriteOptions struct {
-	AllowedIntegers []int64
+	AllowedIntegers    []int64
+	AllowWireIntBounds bool
 }
 
-// writeDeniedNameParts excludes config-mode, security/admin, network/remote,
-// pairing/radio, language/voice-pack, USB/DECT/hardware-mode, kiosk/lock, and
-// internal calibration properties from dynamic writes.
+// writeDeniedNameParts excludes destructive firmware-flashing, factory-reset,
+// reboot, security/admin/PIN/cert, network/remote-management, voice-language
+// flash triggers, transport-disabling USB/HID switches, and internal factory
+// calibration properties from generic dynamic settings writes.
 var writeDeniedNameParts = []string{
-	"configmode",
-	"firmware",
+	"firmwareupdate",
 	"factory",
 	"reset",
 	"reboot",
@@ -349,25 +475,17 @@ var writeDeniedNameParts = []string{
 	"admin",
 	"pin",
 	"cert",
-	"protect",
 	"remotemanagement",
 	"network",
 	"ethernet",
 	"wifi",
 	"wlan",
-	"pairing",
-	"bluetoothlowenergy",
 	"language",
-	"usbdevicetype",
-	"dectenvmode",
-	"ehookprotocol",
-	"terminationswitch",
-	"communicationprotocol",
-	"hiddevice",
-	"shareddevicemode",
-	"publicmode",
 	"calibration",
 	"personalization",
+	"hiddevice",
+	"usbdevicetype",
+	"communicationprotocol",
 }
 
 func writeDeniedNamePart(name string) string {
@@ -386,8 +504,10 @@ func WriteDenied(name string) bool {
 	return Sensitive(name) || writeDeniedNamePart(name) != ""
 }
 
-// WriteEligible reports whether p can be safely written through Write using
-// only the bounds declared in properties.json. It sends nothing.
+// WriteEligible reports whether p can be safely written through Write/WriteAll
+// using only the bounds declared in properties.json. It sends nothing. Callers
+// must check p.NeedsConfigMode and wrap configuration-mode properties in an
+// explicit configuration-mode session (0x0d/0x11 .. 0x0d/0x12).
 func WriteEligible(p Property) error {
 	return WriteEligibleWithOptions(p, WriteOptions{})
 }
@@ -397,9 +517,6 @@ func WriteEligible(p Property) error {
 func WriteEligibleWithOptions(p Property, opts WriteOptions) error {
 	if err := Eligible(p); err != nil {
 		return err
-	}
-	if p.NeedsConfigMode {
-		return fmt.Errorf("%w: %s requires configuration mode", ErrUnsupported, p.Name)
 	}
 	if Sensitive(p.Name) {
 		return fmt.Errorf("%w: %s is a sensitive property", ErrUnsupported, p.Name)
@@ -413,12 +530,19 @@ func WriteEligibleWithOptions(p Property, opts WriteOptions) error {
 	switch p.Kind() {
 	case KindBool:
 	case KindEnum:
-		if len(p.EnumValues()) == 0 {
+		values := p.EnumValues()
+		if len(values) == 0 {
 			return fmt.Errorf("%w: %s has no enum values", ErrUnsupported, p.Name)
+		}
+		for _, v := range values {
+			lower := strings.ToLower(v)
+			if strings.Contains(lower, "factory") || strings.Contains(lower, "reset") {
+				return fmt.Errorf("%w: %s enum value %q is excluded from dynamic writes", ErrUnsupported, p.Name, v)
+			}
 		}
 	case KindInteger:
 		minVal, maxVal, hasBounds := p.IntBounds()
-		if !hasBounds && len(opts.AllowedIntegers) == 0 {
+		if !hasBounds && len(opts.AllowedIntegers) == 0 && !opts.AllowWireIntBounds {
 			return fmt.Errorf("%w: %s integer has no bounds", ErrUnsupported, p.Name)
 		}
 		if hasBounds {
@@ -428,6 +552,11 @@ func WriteEligibleWithOptions(p Property, opts WriteOptions) error {
 				}
 			}
 		}
+	case KindString:
+		minLen, maxLen := p.StringBounds()
+		if maxLen <= 0 || minLen > maxLen {
+			return fmt.Errorf("%w: %s string length bounds are invalid", ErrUnsupported, p.Name)
+		}
 	default:
 		return fmt.Errorf("%w: %s value kind is not writable", ErrUnsupported, p.Name)
 	}
@@ -436,9 +565,8 @@ func WriteEligibleWithOptions(p Property, opts WriteOptions) error {
 		addr, class, op byte
 	}
 	var (
-		writeCount  int
-		writeTarget gnpTarget
-		rmwTargets  []gnpTarget
+		writeTargets []gnpTarget
+		rmwTargets   []gnpTarget
 	)
 	for _, op := range p.Write {
 		switch op.Kind {
@@ -453,7 +581,7 @@ func WriteEligibleWithOptions(p Property, opts WriteOptions) error {
 			if w.Command < 0 || w.Command > 0xff || w.Subcommand < 0 || w.Subcommand > 0xff {
 				return fmt.Errorf("%w: %s has an invalid write command", ErrUnsupported, p.Name)
 			}
-			if !allowedWriteClass(byte(w.Command)) {
+			if !allowedWrite(byte(w.Command), byte(w.Subcommand)) {
 				return fmt.Errorf("%w: %s writes class 0x%02x/0x%02x", ErrUnsupported, p.Name, w.Command, w.Subcommand)
 			}
 			if w.Convert == nil {
@@ -462,8 +590,7 @@ func WriteEligibleWithOptions(p Property, opts WriteOptions) error {
 			if err := w.Convert.supportedForEncode(); err != nil {
 				return fmt.Errorf("%w: %s gnpWrite: %v", ErrUnsupported, p.Name, err)
 			}
-			writeCount++
-			writeTarget = gnpTarget{addressByte(w.Address), byte(w.Command), byte(w.Subcommand)}
+			writeTargets = append(writeTargets, gnpTarget{addressByte(w.Address), byte(w.Command), byte(w.Subcommand)})
 		case "gnpRead":
 			r := op.GNPRead
 			if r == nil {
@@ -475,7 +602,7 @@ func WriteEligibleWithOptions(p Property, opts WriteOptions) error {
 			if r.Command < 0 || r.Command > 0xff || r.Subcommand < 0 || r.Subcommand > 0xff {
 				return fmt.Errorf("%w: %s has an invalid write read command", ErrUnsupported, p.Name)
 			}
-			if !allowedWriteClass(byte(r.Command)) {
+			if !allowedQuery(byte(r.Command), byte(r.Subcommand)) {
 				return fmt.Errorf("%w: %s write reads class 0x%02x/0x%02x", ErrUnsupported, p.Name, r.Command, r.Subcommand)
 			}
 			if r.Convert != nil {
@@ -516,8 +643,17 @@ func WriteEligibleWithOptions(p Property, opts WriteOptions) error {
 			return fmt.Errorf("%w: %s write uses %q", ErrUnsupported, p.Name, op.Kind)
 		}
 	}
-	if writeCount != 1 {
-		return fmt.Errorf("%w: %s executes %d gnpWrite operations", ErrUnsupported, p.Name, writeCount)
+	if len(writeTargets) == 0 || len(writeTargets) > 2 {
+		return fmt.Errorf("%w: %s executes %d gnpWrite operations", ErrUnsupported, p.Name, len(writeTargets))
+	}
+	primaryWrite := writeTargets[0]
+	if len(writeTargets) == 2 {
+		// Camera room-default properties send one class 0x26 write followed by
+		// VIDEO__SAVE_CAMERA_DEFAULTS (addr 2, class 0x13, op 0xa5).
+		commit := writeTargets[1]
+		if primaryWrite.class != classVideo || commit != (gnpTarget{addr: 2, class: classConfig, op: 0xa5}) {
+			return fmt.Errorf("%w: %s executes unsupported multi-write sequence", ErrUnsupported, p.Name)
+		}
 	}
 	readCount := 0
 	for _, op := range p.Read {
@@ -526,7 +662,8 @@ func WriteEligibleWithOptions(p Property, opts WriteOptions) error {
 		}
 		readCount++
 		rt := gnpTarget{addressByte(op.GNPRead.Address), byte(op.GNPRead.Command), byte(op.GNPRead.Subcommand)}
-		if rt != writeTarget {
+		softButtonPair := rt.addr == primaryWrite.addr && rt.class == classPairing && rt.op == 0x0b && primaryWrite.class == classPairing && primaryWrite.op == 0x0c
+		if rt != primaryWrite && !softButtonPair {
 			return fmt.Errorf("%w: %s read and write target different registers", ErrUnsupported, p.Name)
 		}
 	}
@@ -534,7 +671,7 @@ func WriteEligibleWithOptions(p Property, opts WriteOptions) error {
 		return fmt.Errorf("%w: %s read sends no GNP query", ErrUnsupported, p.Name)
 	}
 	for _, rt := range rmwTargets {
-		if rt != writeTarget {
+		if rt != primaryWrite {
 			return fmt.Errorf("%w: %s read-modify-write reads a different register", ErrUnsupported, p.Name)
 		}
 	}
@@ -543,7 +680,7 @@ func WriteEligibleWithOptions(p Property, opts WriteOptions) error {
 
 // sensitiveNameParts marks properties that identify a unit or its network,
 // whatever their value type says.
-var sensitiveNameParts = []string{"serial", "macaddress", "ipaddress", "ssid", "password", "panic", "timezone", "assettag"}
+var sensitiveNameParts = []string{"serial", "macaddress", "ipaddress", "ipv4address", "ipv6address", "mobiledevice", "ssid", "password", "panic", "timezone", "assettag"}
 
 // Sensitive reports whether a property name identifies the unit or its
 // surroundings rather than describing a setting.

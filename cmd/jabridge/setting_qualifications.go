@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"math/bits"
 	"strings"
 
 	"github.com/Watchdog0x/jabridge/internal/modelcatalog"
@@ -33,15 +34,13 @@ func constrainNoiseCycle(device *jabra_DeviceInfo, profile *modelcatalog.Capabil
 func bindNoiseCycleProfile(definition choiceSettingDefinition, codec noiseCycleCodec, profile *modelcatalog.Capabilities, route *jabra_DeviceInfo) (choiceSettingDefinition, bool) {
 	// A definition may be rebound after reconnecting. Never retain the old
 	// route or its qualified choices when the new snapshot does not match.
-	codec.selections, codec.observed = 1<<codec.modes, 0
+	codec.selections, codec.observed = 0, 0
 	codec.route, codec.routeBound = noiseCycleRoute{}, false
-	definition.Choices = []settingChoice{noiseCycleChoice(codec.modes)}
+	definition.Choices = nil
 	masks, qualified := noiseCycleQualifiedMasks(profile, route)
 	qualified = qualified && codec.modes == 7
 	if qualified {
 		codec.route, codec.routeBound = noiseCycleRouteFromDevice(route), true
-		codec.selections = 0
-		definition.Choices = nil
 		for _, mask := range masks {
 			if mask&codec.modes == mask {
 				codec.selections |= 1 << mask
@@ -50,7 +49,19 @@ func bindNoiseCycleProfile(definition choiceSettingDefinition, codec noiseCycleC
 		}
 		definition.Help = "Only the combinations confirmed on this headset and dongle firmware are offered."
 	} else {
-		definition.Help = "Other combinations are not known for this firmware."
+		// Offer every multi-mode subset of the headset's supported mode mask
+		// (always keeping full cycle first).
+		for mask := codec.modes; mask > 0; mask-- {
+			if mask&codec.modes == mask && bits.OnesCount8(mask) >= 2 {
+				codec.selections |= 1 << mask
+				definition.Choices = append(definition.Choices, noiseCycleChoice(mask))
+			}
+		}
+		if len(definition.Choices) == 0 && codec.modes != 0 {
+			codec.selections = 1 << codec.modes
+			definition.Choices = []settingChoice{noiseCycleChoice(codec.modes)}
+		}
+		definition.Help = "Choose which modes the noise control button cycles through."
 	}
 	definition.Codec = codec
 	return definition, qualified

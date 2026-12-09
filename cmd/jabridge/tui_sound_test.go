@@ -307,13 +307,14 @@ func TestSoundDetailRecoverEligibility(t *testing.T) {
 	withSoundTUIState(t)
 	token := strings.Repeat("d", 64)
 	usbOutput := pipewire.SoundNode{
-		Target:     pipewire.SoundTarget{ID: 10, Token: token},
-		Name:       "Jabra Evolve2 30 SE",
-		Kind:       "output",
-		Connection: "usb",
-		Volume:     intPtr(50),
-		Muted:      boolPtr(false),
-		Editable:   true,
+		Target:      pipewire.SoundTarget{ID: 10, Token: token},
+		Name:        "Jabra Evolve2 30 SE",
+		Kind:        "output",
+		Connection:  "usb",
+		Volume:      intPtr(50),
+		Muted:       boolPtr(false),
+		Editable:    true,
+		Recoverable: true,
 	}
 
 	containsRecover := func(items []string) bool {
@@ -344,20 +345,24 @@ func TestSoundDetailRecoverEligibility(t *testing.T) {
 		node pipewire.SoundNode
 	}{
 		{
+			name: "non-recoverable usb output",
+			node: pipewire.SoundNode{Target: usbOutput.Target, Name: "Jabra Link 380", Kind: "output", Connection: "usb", Editable: true, Recoverable: false},
+		},
+		{
 			name: "usb microphone",
-			node: pipewire.SoundNode{Target: usbOutput.Target, Kind: "microphone", Connection: "usb", Editable: true},
+			node: pipewire.SoundNode{Target: usbOutput.Target, Kind: "microphone", Connection: "usb", Editable: true, Recoverable: true},
 		},
 		{
 			name: "bluetooth output",
-			node: pipewire.SoundNode{Target: usbOutput.Target, Kind: "output", Connection: "bluetooth", Editable: true},
+			node: pipewire.SoundNode{Target: usbOutput.Target, Kind: "output", Connection: "bluetooth", Editable: true, Recoverable: true},
 		},
 		{
 			name: "read-only usb output",
-			node: pipewire.SoundNode{Target: usbOutput.Target, Kind: "output", Connection: "usb", Editable: false},
+			node: pipewire.SoundNode{Target: usbOutput.Target, Kind: "output", Connection: "usb", Editable: false, Recoverable: true},
 		},
 		{
 			name: "missing target token",
-			node: pipewire.SoundNode{Target: pipewire.SoundTarget{ID: 10}, Kind: "output", Connection: "usb", Editable: true},
+			node: pipewire.SoundNode{Target: pipewire.SoundTarget{ID: 10}, Kind: "output", Connection: "usb", Editable: true, Recoverable: true},
 		},
 	}
 	for _, tc := range ineligible {
@@ -371,14 +376,15 @@ func TestSoundRecoverActionShowsBusyAndReportsResult(t *testing.T) {
 	withSoundTUIState(t)
 	token := strings.Repeat("e", 64)
 	node := pipewire.SoundNode{
-		Target:     pipewire.SoundTarget{ID: 21, Token: token},
-		Name:       "Jabra Evolve2 30 SE",
-		Kind:       "output",
-		Connection: "usb",
-		Modes:      []string{"music", "calls"},
-		Volume:     intPtr(50),
-		Muted:      boolPtr(false),
-		Editable:   true,
+		Target:      pipewire.SoundTarget{ID: 21, Token: token},
+		Name:        "Jabra Evolve2 30 SE",
+		Kind:        "output",
+		Connection:  "usb",
+		Modes:       []string{"music", "calls"},
+		Volume:      intPtr(50),
+		Muted:       boolPtr(false),
+		Editable:    true,
+		Recoverable: true,
 	}
 	updateSoundView(pipewire.SoundState{Available: true, Nodes: []pipewire.SoundNode{node}})
 	soundDetailTarget = node.Target
@@ -455,13 +461,14 @@ func TestSoundRecoverActionReportsErrorsAndIncompleteResult(t *testing.T) {
 	withSoundTUIState(t)
 	token := strings.Repeat("f", 64)
 	node := pipewire.SoundNode{
-		Target:     pipewire.SoundTarget{ID: 22, Token: token},
-		Name:       "Jabra Evolve2 30 SE",
-		Kind:       "output",
-		Connection: "usb",
-		Volume:     intPtr(50),
-		Muted:      boolPtr(false),
-		Editable:   true,
+		Target:      pipewire.SoundTarget{ID: 22, Token: token},
+		Name:        "Jabra Evolve2 30 SE",
+		Kind:        "output",
+		Connection:  "usb",
+		Volume:      intPtr(50),
+		Muted:       boolPtr(false),
+		Editable:    true,
+		Recoverable: true,
 	}
 	updateSoundView(pipewire.SoundState{Available: true, Nodes: []pipewire.SoundNode{node}})
 	soundDetailTarget = node.Target

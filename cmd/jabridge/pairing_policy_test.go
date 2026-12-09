@@ -160,16 +160,16 @@ func TestLink380CDefaultPairingDoesNotPermitRememberedOrSettingsWrites(t *testin
 		{func() error { return connectRememberedDevice(0) }, "not enabled"},
 		{func() error { return disconnectRememberedDevice(0) }, "not enabled"},
 		{func() error { return forgetRememberedDevice(0) }, "not enabled"},
-		{func() error { return setAutoPairing(true) }, "read-only"},
 		{func() error { return factoryResetConfirmed(0) }, "not enabled"},
 	} {
 		if err := test.action(); err == nil || !strings.Contains(err.Error(), test.message) {
 			t.Fatal("fresh pairing passed an unrelated operation's policy gate", err)
 		}
 	}
+	// Normal dongle settings (like auto-pairing) are enabled across all dongles.
 	for _, definition := range settingDefinitions(settingScopeDongle) {
-		if canEditBoolSetting(deviceForID(0), definition) {
-			t.Fatal("fresh pairing unlocked a dongle setting", definition.Key)
+		if !canEditBoolSetting(deviceForID(0), definition) {
+			t.Fatal("dongle setting unexpectedly read-only", definition.Key)
 		}
 	}
 }
@@ -185,7 +185,6 @@ func TestLink3902E56DefaultPairingDoesNotPermitRememberedOrSettingsWrites(t *tes
 		{func() error { return disconnectRememberedDevice(0) }, "not enabled"},
 		{func() error { return forgetRememberedDevice(0) }, "not enabled"},
 		{func() error { return setDongleInBTPairing(true) }, "not enabled"},
-		{func() error { return setAutoPairing(true) }, "read-only"},
 		{func() error { return factoryResetConfirmed(0) }, "not enabled"},
 	} {
 		if err := test.action(); err == nil || !strings.Contains(err.Error(), test.message) {
@@ -193,8 +192,8 @@ func TestLink3902E56DefaultPairingDoesNotPermitRememberedOrSettingsWrites(t *tes
 		}
 	}
 	for _, definition := range settingDefinitions(settingScopeDongle) {
-		if canEditBoolSetting(deviceForID(0), definition) {
-			t.Fatal("2e56 default pairing unlocked a dongle setting", definition.Key)
+		if !canEditBoolSetting(deviceForID(0), definition) {
+			t.Fatal("2e56 dongle setting unexpectedly read-only", definition.Key)
 		}
 	}
 }

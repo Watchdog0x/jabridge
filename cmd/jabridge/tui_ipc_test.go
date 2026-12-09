@@ -385,13 +385,14 @@ func TestTUISoundRecoverScreenUsesIPCBackend(t *testing.T) {
 	muted := false
 	target := pipewire.SoundTarget{ID: 42, Token: strings.Repeat("b", 64)}
 	node := pipewire.SoundNode{
-		Target:     target,
-		Kind:       "output",
-		Name:       "Jabra Evolve2 30 SE",
-		Connection: "usb",
-		Editable:   true,
-		Volume:     &vol,
-		Muted:      &muted,
+		Target:      target,
+		Kind:        "output",
+		Name:        "Jabra Evolve2 30 SE",
+		Connection:  "usb",
+		Editable:    true,
+		Recoverable: true,
+		Volume:      &vol,
+		Muted:       &muted,
 	}
 	api := &soundRecoverTestAPI{}
 	backend := newTUIServiceTestBackend(t, api)

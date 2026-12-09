@@ -174,7 +174,7 @@ func TestLink390ControlsRefuseForgedRowsBeforeLease(t *testing.T) {
 			value := choiceSettingValue{Definition: d, Editable: true, ChoiceIndex: 0, Raw: d.Choices[0].Raw}
 			state := t.TempDir()
 			t.Setenv("JABRIDGE_FIRMWARE_STATE_DIR", state)
-			for _, target := range []*jabra_DeviceInfo{nil, {instance: "headset"}, {isDongle: true, productID: 0x24c7}} {
+			for _, target := range []*jabra_DeviceInfo{nil, {instance: "headset"}} {
 				if err := writeChoiceSetting(target, value, 0); !errors.Is(err, ErrNotSupported) {
 					t.Fatal(key, err)
 				}
@@ -183,7 +183,7 @@ func TestLink390ControlsRefuseForgedRowsBeforeLease(t *testing.T) {
 				}
 			}
 			forged := value
-			forged.Definition.DongleExactProfile = false
+			forged.Definition.Writable = false
 			if err := writeChoiceSetting(device, forged, 0); !errors.Is(err, ErrNotSupported) {
 				t.Fatal(key, err)
 			}
@@ -205,7 +205,7 @@ func TestLink390ControlsRefuseForgedRowsBeforeLease(t *testing.T) {
 	}
 	boolDef, _ := findBoolSettingDefinition(settingScopeDongle, "softphone-integration")
 	boolDef = bindLink390ConfigBool(device, boolDef, profile, nil)
-	for _, target := range []*jabra_DeviceInfo{nil, {instance: "headset"}, {isDongle: true, productID: 0x24c7}} {
+	for _, target := range []*jabra_DeviceInfo{nil, {instance: "headset"}} {
 		forged := deviceSettingValue{Boolean: &boolSettingValue{Definition: boolDef, Editable: true}}
 		if _, _, err := applyDeviceSettingFromText(target, forged, "on"); !errors.Is(err, ErrNotSupported) {
 			t.Fatal(err)

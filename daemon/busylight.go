@@ -10,6 +10,7 @@ import (
 	"os"
 	"sync"
 
+	"github.com/Watchdog0x/jabridge/daemon/ipc"
 	"github.com/Watchdog0x/jabridge/daemon/pipewire"
 )
 
@@ -55,10 +56,11 @@ type BusylightSender interface {
 
 // BusylightController manages busy light state based on call detection.
 type BusylightController struct {
-	mu      sync.Mutex
-	mode    BusylightMode
-	lightOn bool // current physical state
-	sender  BusylightSender
+	mu        sync.Mutex
+	mode      BusylightMode
+	lightOn   bool // current physical state
+	callState pipewire.CallState
+	sender    BusylightSender
 }
 
 // NewBusylightController creates a controller with the given sender.
@@ -82,12 +84,17 @@ func (c *BusylightController) SetMode(mode BusylightMode) error {
 		err = c.setLight(true)
 	case BusylightOff:
 		err = c.setLight(false)
+	case BusylightAuto:
+		if c.callState.InCall && !c.lightOn {
+			err = c.setLight(true)
+		} else if !c.callState.InCall && c.lightOn {
+			err = c.setLight(false)
+		}
 	}
 	if err != nil {
 		c.mode = oldMode
 		return err
 	}
-	// Auto mode: light state is managed by OnCallStateChange
 	return nil
 }
 
@@ -105,14 +112,45 @@ func (c *BusylightController) IsOn() bool {
 	return c.lightOn
 }
 
+// Status returns the current mode, physical light state, and detected call state.
+func (c *BusylightController) Status() ipc.BusylightStatus {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	app := ""
+	if c.callState.InCall {
+		app = c.callState.AppName
+	}
+	return ipc.BusylightStatus{
+		Mode:   c.mode.String(),
+		Active: c.lightOn,
+		On:     c.lightOn,
+		InCall: c.callState.InCall,
+		App:    app,
+	}
+}
+
+// Shutdown performs a best-effort turn off if this controller left the busylight on.
+func (c *BusylightController) Shutdown() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.lightOn {
+		return
+	}
+	if err := c.setLight(false); err != nil {
+		fmt.Fprintf(os.Stderr, "[busylight] shutdown off error: %v\n", err)
+	}
+}
+
 // OnCallStateChange is the callback for the PipeWire monitor.
-// It toggles the busy light when in auto mode.
+// It remembers the latest call state and toggles the busy light when in auto mode.
 func (c *BusylightController) OnCallStateChange(state pipewire.CallState) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	c.callState = state
+
 	if c.mode != BusylightAuto {
-		return // manual mode — ignore call state
+		return // manual mode — call state is stored for when auto mode resumes
 	}
 
 	if state.InCall && !c.lightOn {

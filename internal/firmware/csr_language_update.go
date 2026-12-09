@@ -36,7 +36,8 @@ var errCSRLanguageNotApplied = errors.New("the update did not apply; the headset
 
 func validCSRLanguageRecovery(state firmwareRecoveryState) error {
 	info := state.CSRLanguage
-	if info == nil || state.Protocol != 17 || state.RuntimePID != 0x2549 || state.Language == 0 || state.USBPort == "" || (state.Phase != csrLanguageTransferring && state.Phase != csrLanguageCommitting) {
+	profile, ok := csr17LanguageProfileForPID(state.RuntimePID)
+	if info == nil || state.Protocol != 17 || !ok || state.Language == 0 || state.USBPort == "" || (state.Phase != csrLanguageTransferring && state.Phase != csrLanguageCommitting) {
 		return errors.New("voice language recovery record is incomplete")
 	}
 	if info.SourceAttachment == "" || len(info.SourceAttachment) > 256 || info.SourceLanguage == 0 {
@@ -53,7 +54,7 @@ func validCSRLanguageRecovery(state firmwareRecoveryState) error {
 		return errors.New("voice language source pack version is invalid")
 	}
 	targets, err := parseTargetPIDs(state.TargetUSBPIDs)
-	if err != nil || len(targets) != 1 || targets[0] != 0x2549 {
+	if err != nil || !profile.matchesTargets(targets) {
 		return errors.New("voice language recovery archive targets another device")
 	}
 	return nil
@@ -68,8 +69,8 @@ func validateCSRLanguageConnection(connection csrLanguageConnection) error {
 		return err
 	}
 	id := connection.Identity
-	if id.PID != 0x2549 || id.Variant != "01a3" || !bytes.Contains(id.FirmwareProtocols, []byte{17}) {
-		return errors.New("voice language update requires the supported Evolve3 65 USB endpoint and protocol")
+	if !VoiceLanguageSupported(id.PID) || id.Variant == "" || !bytes.Contains(id.FirmwareProtocols, []byte{17}) {
+		return errors.New("voice language update requires a supported Protocol 17 USB endpoint")
 	}
 	if _, err := parseVersionTriplet(connection.TunesVersion); err != nil {
 		return errors.New("headset voice pack version could not be read")

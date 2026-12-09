@@ -11,6 +11,27 @@ import (
 	"time"
 )
 
+type nativeEngage75PreviewBackend struct {
+	nativeSitelDECTBackend
+}
+
+func (nativeEngage75PreviewBackend) runtime(ctx context.Context, device USBDevice, archive *sitelDECTArchive) (sitelDECTIdentity, error) {
+	ready, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	return retryDECTIdentity(ready, func(ctx context.Context) (sitelDECTIdentity, error) {
+		if err := validateUSBDevice(device); err != nil {
+			return sitelDECTIdentity{}, ErrDECTInspectionChanged
+		}
+		r, closeConnection, err := openSitelRuntime(device)
+		if err != nil {
+			return sitelDECTIdentity{}, err
+		}
+		defer func() { _ = closeConnection() }()
+		assessment, err := r.assessDECTRuntime(ctx, device, archive, func() error { return validateUSBDevice(device) })
+		return assessment.Identity, err
+	}, func(ctx context.Context) error { return waitDFU(ctx, 100*time.Millisecond) })
+}
+
 func installEngage75PreviewChecked(snapshot *firmwareSnapshot, accepted bool, validateTarget func() error, preferredPID uint16, newAttempt bool) error {
 	if Engage75Compatibility != "enabled" || !accepted {
 		return errors.New("engage 75 preview requires an enabled trial build and the explicit firmware-risk flag")
@@ -56,7 +77,7 @@ func installEngage75PreviewChecked(snapshot *firmwareSnapshot, accepted bool, va
 	defer commandLineRiskAccepted.Store(false)
 	fmt.Fprintln(os.Stderr, "Engage 75 firmware test. Keep the headset docked and base connected.\nThe base restarts and reconnects during the update. Saved attempts are checked before a new attempt.")
 	lastTarget, lastPercent := byte(0), -1
-	err = runEngage75Preview(ctx, nativeSitelDECTBackend{}, device, archive, snapshot.digest, engage75PreviewStore{pending: func(p engage75Pending) error {
+	err = runEngage75Preview(ctx, nativeEngage75PreviewBackend{}, device, archive, snapshot.digest, engage75PreviewStore{pending: func(p engage75Pending) error {
 		if err := saveEngage75Pending(p); err != nil {
 			return err
 		}

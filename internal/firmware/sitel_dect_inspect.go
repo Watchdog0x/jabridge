@@ -222,11 +222,6 @@ func (r *DECTComponentReport) summarizeEvidence(stop error) {
 	if !errors.As(stop, &failure) {
 		return
 	}
-	if version := versions[failure.role]; version != "" && errors.Is(failure.cause, errSitelRejected) &&
-		(failure.role == "headset" || failure.role == "display") &&
-		(failure.op == 0x11 || failure.op == 0x13 || failure.role == "display" && failure.op == 1) {
-		r.InstallerIdentity += fmt.Sprintf(". The component answered its version (%s) but does not report this identity value, so the installer cannot confirm its firmware image and stops before writing.", version)
-	}
 	first := -1
 	for i, check := range r.Checks {
 		if check.State == "BLOCKED" && check.Role == failure.role && check.Address == failure.address && check.Query == fmt.Sprintf("%s (0x%02x)", dectQueryName(failure.op), failure.op) {
@@ -363,9 +358,9 @@ func (d *dectInspector) skip(role string, address, op byte, step, reason string)
 	d.report.Checks = append(d.report.Checks, DECTComponentCheck{Role: role, Address: address, Query: fmt.Sprintf("%s (0x%02x)", dectQueryName(op), op), Step: step, State: "NOT TESTED", Detail: reason})
 }
 func (d *dectInspector) read(role string, address, op byte, step string, blocking bool, decode func([]byte) (string, error)) ([]byte, error) {
-	return d.readWithPolicy(role, address, op, step, blocking, false, decode)
+	return d.readWithPolicy(role, address, op, step, blocking, "", decode)
 }
-func (d *dectInspector) readWithPolicy(role string, address, op byte, step string, blocking, optionalReject bool, decode func([]byte) (string, error)) ([]byte, error) {
+func (d *dectInspector) readWithPolicy(role string, address, op byte, step string, blocking bool, optionalRejectReason string, decode func([]byte) (string, error)) ([]byte, error) {
 	if d.timedOut[address] || d.invalidBase[address] || d.ctx.Err() != nil {
 		reason := "skipped after timeout"
 		if d.invalidBase[address] {
@@ -383,8 +378,8 @@ func (d *dectInspector) readWithPolicy(role string, address, op byte, step strin
 	}
 	started := time.Now()
 	data, err := d.runtime.exchangeTimeout(d.ctx, address, 2, 0x40, []byte{op}, d.queryTimeout)
-	if optionalReject && errors.Is(err, errSitelRejected) {
-		detail := dectFailure(role, address, op, err).Error() + " (optional on legacy DECT base)"
+	if optionalRejectReason != "" && errors.Is(err, errSitelRejected) {
+		detail := dectFailure(role, address, op, err).Error() + " (" + optionalRejectReason + ")"
 		d.report.Checks = append(d.report.Checks, DECTComponentCheck{Role: role, Address: address, Query: fmt.Sprintf("%s (0x%02x)", dectQueryName(op), op), Step: step, State: "INFO", Detail: detail, ElapsedMS: time.Since(started).Milliseconds()})
 		return nil, nil
 	}
@@ -438,7 +433,18 @@ func (d *dectInspector) component(role string, address byte, boot uint16, usbSer
 		}
 		return
 	}
-	_, pidErr := d.read(role, address, 0x11, step, true, dectPIDDetail)
+	isChild := role != "base"
+	childRejectReason := ""
+	if isChild {
+		childRejectReason = "deferred to bootloader verification before flashing"
+	}
+	legacyOrChildReason := ""
+	if legacy {
+		legacyOrChildReason = "optional on legacy DECT base"
+	} else if isChild {
+		legacyOrChildReason = "deferred to bootloader verification before flashing"
+	}
+	_, pidErr := d.readWithPolicy(role, address, 0x11, step, true, childRejectReason, dectPIDDetail)
 	if role == "base" && pidErr != nil {
 		d.invalidBase[address] = true
 	}
@@ -447,7 +453,7 @@ func (d *dectInspector) component(role string, address byte, boot uint16, usbSer
 	} else if usbSerial {
 		d.report.Checks = append(d.report.Checks, DECTComponentCheck{Role: role, Address: address, Query: "serial", Step: step, State: "INFO", Detail: "present (bound USB serial; no serial query sent)"})
 	} else {
-		_, _ = d.readWithPolicy(role, address, 1, step, true, legacy, func(data []byte) (string, error) {
+		_, _ = d.readWithPolicy(role, address, 1, step, true, legacyOrChildReason, func(data []byte) (string, error) {
 			value, err := decodeDECTSerial(data)
 			if err != nil {
 				return "", err
@@ -456,14 +462,17 @@ func (d *dectInspector) component(role string, address byte, boot uint16, usbSer
 				if legacy {
 					return "absent (optional on legacy DECT base)", nil
 				}
+				if isChild {
+					return "absent (deferred to bootloader verification before flashing)", nil
+				}
 				return "", dectValueError("component has no readable serial")
 			}
 			return "present", nil
 		})
 	}
-	_, _ = d.read(role, address, 2, step, true, func(data []byte) (string, error) { return decodeDECTVariant(data) })
+	_, _ = d.readWithPolicy(role, address, 2, step, true, childRejectReason, func(data []byte) (string, error) { return decodeDECTVariant(data) })
 	_, _ = d.read(role, address, 3, step, true, dectVersionDetail)
-	_, _ = d.readWithPolicy(role, address, 0x13, step, true, legacy, func(data []byte) (string, error) {
+	_, _ = d.readWithPolicy(role, address, 0x13, step, true, legacyOrChildReason, func(data []byte) (string, error) {
 		pid, err := decodeDECTBootID(data, boot)
 		if err != nil {
 			return "", err
@@ -507,7 +516,11 @@ func inspectDECTComponents(ctx context.Context, device USBDevice, io csrStageIO,
 	}
 	d.component("base", base, profile.BootPID, device.Serial != "", profile.Legacy)
 	if base != 0 {
-		_, _ = d.readWithPolicy("base", base, 0x14, "base protocols", true, profile.Legacy, func(data []byte) (string, error) {
+		legacyReason := ""
+		if profile.Legacy {
+			legacyReason = "optional on legacy DECT base"
+		}
+		_, _ = d.readWithPolicy("base", base, 0x14, "base protocols", true, legacyReason, func(data []byte) (string, error) {
 			if err := validateDECTProtocols(data); err != nil {
 				return "", err
 			}
@@ -575,7 +588,11 @@ func inspectDECTComponents(ctx context.Context, device USBDevice, io csrStageIO,
 						return fmt.Sprintf("%d (checked against the archive at install time)", v), nil
 					}
 				}
-				_, _ = d.read(target.role, target.address, op, "sound prompts", true, decode)
+				headsetRejectReason := ""
+				if target.role == "headset" {
+					headsetRejectReason = "optional in normal mode on headset"
+				}
+				_, _ = d.readWithPolicy(target.role, target.address, op, "sound prompts", true, headsetRejectReason, decode)
 			}
 		}
 	}

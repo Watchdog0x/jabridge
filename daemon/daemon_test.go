@@ -369,3 +369,52 @@ func TestPublishDeviceChangesEmitsAttachDetachAndBattery(t *testing.T) {
 		t.Fatalf("missing notifications: %v", want)
 	}
 }
+
+func TestDaemonBusylightStatusAndShutdownTurnsLightOff(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	sender := &mockSender{}
+	cfg := DefaultConfig()
+	cfg.DisablePipeWire = true
+	cfg.BusylightSender = sender
+	cfg.SocketPath = filepath.Join(t.TempDir(), "busylight.sock")
+	cfg.PIDPath = cfg.SocketPath + ".pid"
+
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, cfg, func(ctx context.Context) { <-ctx.Done() }, &nilAPI{})
+	}()
+
+	dialCtx, stopDial := context.WithTimeout(context.Background(), 2*time.Second)
+	client, err := ipc.DialWithRetry(dialCtx, cfg.SocketPath)
+	stopDial()
+	if err != nil {
+		t.Fatalf("dial daemon: %v", err)
+	}
+
+	callCtx, stopCall := context.WithTimeout(context.Background(), 2*time.Second)
+	var status ipc.BusylightStatus
+	err = client.Call(callCtx, "device.busylight", map[string]string{"mode": "on"}, &status)
+	stopCall()
+	if err != nil {
+		t.Fatalf("device.busylight on failed: %v", err)
+	}
+	if status.Mode != "on" || !status.Active || !status.On || status.InCall {
+		t.Fatalf("unexpected busylight status: %+v", status)
+	}
+	_ = client.Close()
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("daemon run returned error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("daemon did not shut down")
+	}
+	if len(sender.calls) != 2 || !sender.calls[0] || sender.calls[1] {
+		t.Fatalf("busylight sender calls = %v, want [true false] (turn off on graceful shutdown)", sender.calls)
+	}
+}

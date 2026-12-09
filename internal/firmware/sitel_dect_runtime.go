@@ -17,6 +17,14 @@ type sitelDECTIdentity struct {
 }
 
 func (r *sitelRuntime) identifyDECT(ctx context.Context, device USBDevice, archive *sitelDECTArchive) (sitelDECTIdentity, error) {
+	return r.identifyDECTWithPolicy(ctx, device, archive, false)
+}
+
+func (r *sitelRuntime) identifyDECTStrict(ctx context.Context, device USBDevice, archive *sitelDECTArchive) (sitelDECTIdentity, error) {
+	return r.identifyDECTWithPolicy(ctx, device, archive, true)
+}
+
+func (r *sitelRuntime) identifyDECTWithPolicy(ctx context.Context, device USBDevice, archive *sitelDECTArchive, strictChildIdentity bool) (sitelDECTIdentity, error) {
 	var identity sitelDECTIdentity
 	profile := archive.Profile
 	if !profile.runtime(device.ProductID) || device.VendorID != JabraVendorID || device.ViaDongle || device.attachment == nil {
@@ -52,15 +60,24 @@ func (r *sitelRuntime) identifyDECT(ctx context.Context, device USBDevice, archi
 		case engage75RadioAddress:
 			role = "USB controller"
 		}
+		// Official jfwu (SitelHidUpdater::handleAdd) only validates base identity
+		// in runtime mode and verifies child DeviceIds (headset, display, USB) in
+		// bootloader mode via op 0x00 GetInfo before erasing. When strictChildIdentity
+		// is false, child NAKs on 0x11/0x01/0x02/0x13 are deferred to bootloader
+		// verification; non-NAK faults and contradictory replies still fail.
+		allowChildReject := !usb && !strictChildIdentity
 		fail := func(op byte, err error) error { return dectFailure(role, address, op, err) }
 		id := sitelIdentity{Address: address, Port: device.SysPath, Instance: device.attachment.fingerprint}
 		pid, err := r.query(ctx, address, 0x11)
 		if err != nil {
-			return id, fail(0x11, err)
-		}
-		id.PID, err = decodeDECTProductID(pid)
-		if err != nil {
-			return id, fail(0x11, err)
+			if !allowChildReject || !errors.Is(err, errSitelRejected) {
+				return id, fail(0x11, err)
+			}
+		} else {
+			id.PID, err = decodeDECTProductID(pid)
+			if err != nil {
+				return id, fail(0x11, err)
+			}
 		}
 		if usb {
 			id.PID = device.ProductID
@@ -81,7 +98,7 @@ func (r *sitelRuntime) identifyDECT(ctx context.Context, device USBDevice, archi
 				}
 			}
 		}
-		if id.Serial == "" && !profile.Legacy {
+		if id.Serial == "" && !profile.Legacy && !allowChildReject {
 			if serialRejected {
 				return id, fail(1, errSitelRejected)
 			}
@@ -89,11 +106,14 @@ func (r *sitelRuntime) identifyDECT(ctx context.Context, device USBDevice, archi
 		}
 		variant, err := r.query(ctx, address, 2)
 		if err != nil {
-			return id, fail(2, err)
-		}
-		id.Variant, err = decodeDECTVariant(variant)
-		if err != nil {
-			return id, fail(2, err)
+			if !allowChildReject || !errors.Is(err, errSitelRejected) {
+				return id, fail(2, err)
+			}
+		} else {
+			id.Variant, err = decodeDECTVariant(variant)
+			if err != nil {
+				return id, fail(2, err)
+			}
 		}
 		id.Version, err = r.text(ctx, address, 3)
 		if err != nil {
@@ -103,8 +123,10 @@ func (r *sitelRuntime) identifyDECT(ctx context.Context, device USBDevice, archi
 			return id, fail(3, err)
 		}
 		boot, err := r.query(ctx, address, 0x13)
-		if profile.Legacy && errors.Is(err, errSitelRejected) {
-			id.BootPID = expectedBoot
+		if (profile.Legacy || allowChildReject) && errors.Is(err, errSitelRejected) {
+			if profile.Legacy {
+				id.BootPID = expectedBoot
+			}
 		} else {
 			if err != nil {
 				return id, fail(0x13, err)
@@ -193,6 +215,9 @@ func (r *sitelRuntime) identifyDECT(ctx context.Context, device USBDevice, archi
 			role = "headset"
 		}
 		if err != nil {
+			if component == dectHeadsetAddress && !strictChildIdentity && errors.Is(err, errSitelRejected) {
+				continue
+			}
 			return identity, dectFailure(role, component, 0x22, err)
 		}
 		observedRegion, err := decodeDECTRegion(region)
@@ -205,6 +230,10 @@ func (r *sitelRuntime) identifyDECT(ctx context.Context, device USBDevice, archi
 		}
 		version, err := r.text(ctx, component, 0x21)
 		if err != nil {
+			if component == dectHeadsetAddress && !strictChildIdentity && errors.Is(err, errSitelRejected) {
+				identity.HeadsetRegion = observedRegion
+				continue
+			}
 			return identity, dectFailure(role, component, 0x21, err)
 		}
 		if err := validateDECTVersion(version); err != nil {
@@ -232,13 +261,22 @@ func (nativeSitelDECTBackend) runtime(ctx context.Context, device USBDevice, arc
 	ready, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	return retryDECTIdentity(ready, func(ctx context.Context) (sitelDECTIdentity, error) {
+		if err := validateUSBDevice(device); err != nil {
+			return sitelDECTIdentity{}, ErrDECTInspectionChanged
+		}
 		r, closeConnection, err := openSitelRuntime(device)
 		if err != nil {
 			return sitelDECTIdentity{}, err
 		}
 		defer func() { _ = closeConnection() }()
-		assessment, err := r.assessDECTRuntime(ctx, device, archive, func() error { return validateUSBDevice(device) })
-		return assessment.Identity, err
+		identity, err := r.identifyDECT(ctx, device, archive)
+		if err != nil {
+			return identity, err
+		}
+		if err := validateUSBDevice(device); err != nil {
+			return sitelDECTIdentity{}, ErrDECTInspectionChanged
+		}
+		return identity, nil
 	}, func(ctx context.Context) error { return waitDFU(ctx, 100*time.Millisecond) })
 }
 
@@ -297,7 +335,36 @@ func (nativeSitelDECTBackend) enter(ctx context.Context, device USBDevice, addre
 	return err
 }
 func (nativeSitelDECTBackend) wait(ctx context.Context, device USBDevice, pid uint16) (USBDevice, error) {
-	return waitSitelDevice(ctx, nativeSitelBackend{}, device, pid)
+	if pid != 0 {
+		return waitSitelDevice(ctx, nativeSitelBackend{}, device, pid)
+	}
+	profile, ok := sitelDECTProfileForPID(device.ProductID)
+	if !ok {
+		return USBDevice{}, errors.New("unknown DECT profile for runtime reconnect")
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return USBDevice{}, err
+		}
+		if validateUSBDevice(device) != nil {
+			devices, err := enumerateBoundUSB()
+			if err != nil {
+				return USBDevice{}, err
+			}
+			for _, candidate := range devices {
+				if candidate.SysPath != device.SysPath || candidate.VendorID != JabraVendorID || !profile.runtime(candidate.ProductID) {
+					continue
+				}
+				if device.Serial != "" && candidate.Serial != "" && device.Serial != candidate.Serial {
+					return USBDevice{}, errors.New("USB serial changed during DECT update")
+				}
+				return candidate, nil
+			}
+		}
+		if err := waitDFU(ctx, 100*time.Millisecond); err != nil {
+			return USBDevice{}, err
+		}
+	}
 }
 func (nativeSitelDECTBackend) sleep(ctx context.Context, d time.Duration) error {
 	return waitDFU(ctx, d)

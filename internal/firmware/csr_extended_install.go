@@ -49,7 +49,12 @@ func validateExtendedCSRArchive(path string) error {
 	seen := map[string]bool{}
 	for _, file := range manifest.Files {
 		ext := strings.ToLower(filepath.Ext(file.Name))
-		if (ext != ".bin" && ext != ".gnv") || filepath.Base(file.Name) != file.Name || seen[file.Name] || file.SitelHidTargetID != "" || file.Partition < 0 || file.Partition > 255 || file.Version != manifest.Version || (file.Target != "headset" && file.Target != "dongle") {
+		versionOK := file.Version == manifest.Version
+		if isCSRLanguageFile(file) {
+			_, verErr := parseVersionTriplet(file.Version)
+			versionOK = verErr == nil
+		}
+		if (ext != ".bin" && ext != ".gnv") || filepath.Base(file.Name) != file.Name || seen[file.Name] || file.SitelHidTargetID != "" || file.Partition < 0 || file.Partition > 255 || !versionOK || (file.Target != "headset" && file.Target != "dongle") {
 			return errors.New("invalid extended CSR image metadata")
 		}
 		seen[file.Name] = true
@@ -122,7 +127,7 @@ func flashBoundExtendedCSR(snapshot *firmwareSnapshot, device USBDevice, protoco
 			_ = backend.initial.Close()
 		}
 	}()
-	plan, err := prepareExtendedCSRPlan(manifest, contents, protocol, connection.Identity.Language, connection.Identity.Version != manifest.Version, false)
+	plan, err := prepareExtendedCSRPlanWithTunes(manifest, contents, protocol, connection.Identity.Language, connection.Identity.Version != manifest.Version, false, connection.Identity.TunesVersion)
 	if err != nil {
 		return err
 	}

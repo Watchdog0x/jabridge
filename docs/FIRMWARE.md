@@ -327,10 +327,18 @@ physical results separately.
 ## Engage 75 and 75 SE
 
 Issue [#62](https://github.com/Watchdog0x/jabridge/issues/62) supplies matching
-docked reports for USB `1113` on firmware `4.4.1`. The headset answers its version
-and serial but rejects product-ID and boot-ID queries. The display also rejects
-its product ID, serial and boot ID. These required checks stop the installer
-before any transfer. No working update from this firmware is established.
+docked reports for USB `1113` on firmware `4.4.1`, and issue
+[#68](https://github.com/Watchdog0x/jabridge/issues/68) reports similar older
+Engage 65 firmware. On those older firmware versions, the headset answers its
+version and serial but rejects product ID and boot ID queries, and the display
+also rejects its product ID, serial, and boot ID. Normal builds now match
+Jabra's updater behavior by validating the base in normal mode and deferring
+child identity rejections (`0x11`, `0x01`, `0x02`, `0x13`, `0x22`) to bootloader
+mode, where every component's 32 bit device ID and HEX header metadata are
+checked before any erase or write runs. Direct bootloader flashing is also
+supported when a Sitel DECT base (`0x1111`, `0x1119`, `0x1125`, `0x1020`, or
+`0x1015`) is already connected in update mode, after verifying every component
+device ID and archive metadata in the bootloader.
 
 The official package routes base DECT and resources to address 1, the display
 to 3, the Bluetooth radio to 2 and the docked headset to 10. Candidate builds
@@ -353,9 +361,10 @@ display before switching a child or selecting a target area. Missing or
 mismatched information stops preparation. This is a validation barrier, not a
 qualified fix for updating the reporter's old firmware.
 
-Native planning recognizes the measured old-firmware rejection pattern
-without inventing a runtime PID, boot ID or display serial. Normal builds still
-stop before changing modes.
+Native planning also recognizes the measured old firmware rejection pattern
+without inventing a runtime PID, boot ID, or display serial. Normal builds defer
+those child identity rejections to bootloader mode and still verify every
+component image ID before erasing or writing.
 
 A separate compatibility preview now enters the known base loader, reads the
 actual display ID there and checks all three image IDs before writing. It verifies that the headset has

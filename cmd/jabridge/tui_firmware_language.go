@@ -33,8 +33,8 @@ func startFirmwareLanguageSelection(results chan<- actionResult) {
 		return
 	}
 	target, exists := selectedFirmwareTarget()
-	if !exists || target.Device.productID != 0x2549 || target.Device.deviceConnection != deviceConnectionType_USB {
-		setStatus("Connect Evolve3 65 directly by USB to change its voice language", true)
+	if !exists || !firmware.VoiceLanguageSupported(target.Device.productID) || target.Device.deviceConnection != deviceConnectionType_USB {
+		setStatus("Connect the headset directly by USB to change its voice language", true)
 		return
 	}
 	if os.Getenv(firmware.CSRLanguageEnv) != firmware.CSRLanguageAcknowledgement {

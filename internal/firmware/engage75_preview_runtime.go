@@ -54,7 +54,9 @@ func (r *sitelRuntime) verifyEngage75SelectedRuntime(ctx context.Context, device
 		}
 		return validate()
 	}
-	image := observeDECT(ctx, r, func() error { return validateIfPresent(validate) }, 10, 15, 0, decodeSitelInfo)
+	image := observeDECT(ctx, r, func() error { return validateIfPresent(validate) }, 10, 15, 0, func(data []byte) (sitelDeviceInfo, error) {
+		return decodeSitelInfoForEndpoint(data, false)
+	})
 	if image.State != dectMeasured || image.Value.ID != 0x0b0e1116 || image.Value.Mode != 1 {
 		err := fmt.Errorf("engage 75 final headset image/Main mode did not verify: %w", errors.Join(errors.New("missing or contradictory image observation"), image.cause))
 		if (image.State == dectTimedOut || image.State == dectRejected || image.State == dectTransportFailed) &&
@@ -335,7 +337,7 @@ func verifyEngage75HeadMain(ctx context.Context, peer sitelRequest, validate fun
 			}
 			return fmt.Errorf("engage 75 headset Main check (address 10, op 0x00): %w", err)
 		}
-		info, err := decodeSitelInfo(raw)
+		info, err := decodeSitelInfoForEndpoint(raw, false)
 		if err != nil || info.ID != 0x0b0e1116 || info.Mode > 1 {
 			return errors.New("engage 75 headset did not verify in Main after return; base return was not sent")
 		}

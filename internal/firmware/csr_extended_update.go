@@ -16,14 +16,17 @@ import (
 const extendedCSRChunkBytes = 52
 
 type csrExtendedImage struct {
-	Partition byte
-	Data      []byte
+	Partition     byte
+	Data          []byte
+	Version       [3]byte
+	SplitLanguage bool
 }
 
 type csrExtendedInstallStage struct {
-	Kind       string
-	Images     []csrExtendedImage
-	ConfigExit bool
+	Kind         string
+	Images       []csrExtendedImage
+	ConfigExit   bool
+	TunesVersion string
 }
 
 type csrExtendedPlan struct {
@@ -37,6 +40,10 @@ type csrExtendedPlan struct {
 // Select the requested language exactly. Updating must not silently change a
 // headset's language or choose the first of several ambiguous partition images.
 func prepareExtendedCSRPlan(manifest *BuildVector, contents map[string][]byte, protocol int, language uint16, firmwareChanged, languageChanged bool) (csrExtendedPlan, error) {
+	return prepareExtendedCSRPlanWithTunes(manifest, contents, protocol, language, firmwareChanged, languageChanged, "")
+}
+
+func prepareExtendedCSRPlanWithTunes(manifest *BuildVector, contents map[string][]byte, protocol int, language uint16, firmwareChanged, languageChanged bool, currentTunesVersion string) (csrExtendedPlan, error) {
 	if manifest == nil || (protocol != 16 && protocol != 17) || language == 0 || manifest.MaxPreloadCount < 1 || manifest.MaxPreloadCount > 10 {
 		return csrExtendedPlan{}, errors.New("incomplete extended CSR update metadata")
 	}
@@ -44,15 +51,28 @@ func prepareExtendedCSRPlan(manifest *BuildVector, contents map[string][]byte, p
 	if err != nil {
 		return csrExtendedPlan{}, err
 	}
-	byPartition := map[int][]GnVFile{}
+	type partitionBucket struct {
+		isLanguage bool
+		partition  int
+	}
+	buckets := map[partitionBucket][]GnVFile{}
+	var bucketOrder []partitionBucket
 	for _, file := range manifest.Files {
 		if file.Partition < 0 || file.Partition > 255 || file.SitelHidTargetID != "" || (file.Target != "headset" && file.Target != "dongle") {
 			return csrExtendedPlan{}, errors.New("invalid extended CSR image target")
 		}
-		byPartition[file.Partition] = append(byPartition[file.Partition], file)
+		// On Protocol 17 split-image bundles (e.g. Evolve3 45 / 65), the main
+		// firmware and language tunepack both target partition 0. Group them
+		// separately so each role selects its exact image cleanly.
+		key := partitionBucket{isLanguage: protocol == 17 && isCSRLanguageFile(file), partition: file.Partition}
+		if _, exists := buckets[key]; !exists {
+			bucketOrder = append(bucketOrder, key)
+		}
+		buckets[key] = append(buckets[key], file)
 	}
 	var selected []GnVFile
-	for partition, candidates := range byPartition {
+	for _, key := range bucketOrder {
+		candidates := buckets[key]
 		var matches []GnVFile
 		for _, file := range candidates {
 			if file.Language.ID == "" || strings.EqualFold(file.Language.ID, fmt.Sprintf("0x%04x", language)) {
@@ -60,7 +80,7 @@ func prepareExtendedCSRPlan(manifest *BuildVector, contents map[string][]byte, p
 			}
 		}
 		if len(matches) != 1 {
-			return csrExtendedPlan{}, fmt.Errorf("partition %d needs exactly one image for language 0x%04x", partition, language)
+			return csrExtendedPlan{}, fmt.Errorf("partition %d needs exactly one image for language 0x%04x", key.partition, language)
 		}
 		selected = append(selected, matches[0])
 	}
@@ -68,11 +88,33 @@ func prepareExtendedCSRPlan(manifest *BuildVector, contents map[string][]byte, p
 		if selected[i].UpdateOrder != selected[j].UpdateOrder {
 			return selected[i].UpdateOrder < selected[j].UpdateOrder
 		}
-		return selected[i].Partition < selected[j].Partition
+		if selected[i].Partition != selected[j].Partition {
+			return selected[i].Partition < selected[j].Partition
+		}
+		return isCSRLanguageFile(selected[i]) && !isCSRLanguageFile(selected[j])
 	})
-	planned, err := planCSRStages(protocol, selected, firmwareChanged, languageChanged)
+	planned, err := planCSRStagesWithTunes(protocol, selected, firmwareChanged, languageChanged, currentTunesVersion)
 	if err != nil {
 		return csrExtendedPlan{}, err
+	}
+	// On Protocol 17 explicit reinstalls, a "combined" stage that mixes
+	// language tunepacks and main firmware on the same partition must be split
+	// into separate language and firmware stages so each reboots cleanly.
+	if protocol == 17 && len(planned) == 1 && planned[0].Kind == "combined" {
+		var langFiles, fwFiles []GnVFile
+		for _, file := range planned[0].Files {
+			if isCSRLanguageFile(file) {
+				langFiles = append(langFiles, file)
+			} else {
+				fwFiles = append(fwFiles, file)
+			}
+		}
+		if len(langFiles) > 0 && len(fwFiles) > 0 {
+			planned = []csrPlannedStage{
+				{Kind: "language", Files: langFiles, RequiresConfigExit: true},
+				{Kind: "firmware", Files: fwFiles, RequiresConfigExit: true},
+			}
+		}
 	}
 	result := csrExtendedPlan{Protocol: protocol, Version: version, Language: language, Preload: uint16(manifest.MaxPreloadCount)}
 	var total int64
@@ -81,7 +123,19 @@ func prepareExtendedCSRPlan(manifest *BuildVector, contents map[string][]byte, p
 		for _, file := range stage.Files {
 			data := contents[file.Name]
 			total += int64(len(data))
-			if len(data) == 0 || total > MaxExpandedArchiveSize || file.Version != manifest.Version {
+			langFile := isCSRLanguageFile(file)
+			fileVersion := version
+			if langFile {
+				parsed, verErr := parseVersionTriplet(file.Version)
+				if verErr != nil {
+					return csrExtendedPlan{}, fmt.Errorf("invalid version for language image %q: %w", file.Name, verErr)
+				}
+				fileVersion = parsed
+				output.TunesVersion = file.Version
+			} else if file.Version != manifest.Version {
+				return csrExtendedPlan{}, fmt.Errorf("missing, oversized or mismatched image %q", file.Name)
+			}
+			if len(data) == 0 || total > MaxExpandedArchiveSize {
 				return csrExtendedPlan{}, fmt.Errorf("missing, oversized or mismatched image %q", file.Name)
 			}
 			if file.CRC != "" {
@@ -90,7 +144,12 @@ func prepareExtendedCSRPlan(manifest *BuildVector, contents map[string][]byte, p
 					return csrExtendedPlan{}, errors.New("extended CSR image CRC mismatch")
 				}
 			}
-			output.Images = append(output.Images, csrExtendedImage{Partition: byte(file.Partition), Data: append([]byte(nil), data...)})
+			output.Images = append(output.Images, csrExtendedImage{
+				Partition:     byte(file.Partition),
+				Data:          append([]byte(nil), data...),
+				Version:       fileVersion,
+				SplitLanguage: protocol == 17 && langFile && file.Language.ID != "",
+			})
 		}
 		result.Stages = append(result.Stages, output)
 	}
@@ -102,6 +161,7 @@ type csrExtendedIdentity struct {
 	Port, Attachment, Serial string
 	Variant, Version         string
 	Language                 uint16
+	TunesVersion             string
 	FirmwareProtocols        []byte
 }
 
@@ -189,7 +249,11 @@ func runExtendedCSRUpdate(ctx context.Context, backend csrExtendedBackend, plan 
 		}
 		session := &csrStageTransfer{io: connection.IO}
 		for _, image := range stage.Images {
-			transfer := csrExtendedStage{Partition: image.Partition, Image: image.Data, Version: plan.Version, Address: connection.Address, ReportSize: connection.ReportSize, ChunkBytes: extendedCSRChunkBytes, Preload: plan.Preload, Timeout: 30 * time.Second}
+			imgVersion := image.Version
+			if imgVersion == ([3]byte{}) {
+				imgVersion = plan.Version
+			}
+			transfer := csrExtendedStage{Partition: image.Partition, Image: image.Data, Version: imgVersion, Address: connection.Address, ReportSize: connection.ReportSize, ChunkBytes: extendedCSRChunkBytes, Preload: plan.Preload, Timeout: 30 * time.Second, SplitLanguage: image.SplitLanguage, Language: plan.Language}
 			if err := session.transfer(ctx, transfer, func(sent, total uint32) {
 				if progress != nil {
 					progress(index, sent, total)
@@ -240,6 +304,9 @@ func runExtendedCSRUpdate(ctx context.Context, backend csrExtendedBackend, plan 
 		}
 		if after.Version != wanted || after.Language != plan.Language {
 			return fmt.Errorf("stage %d readback does not match expected firmware %s and language 0x%04x", index+1, wanted, plan.Language)
+		}
+		if stage.Kind == "language" && stage.TunesVersion != "" && (after.TunesVersion != "" || before.TunesVersion != "") && after.TunesVersion != stage.TunesVersion {
+			return fmt.Errorf("stage %d readback tunes version %s does not match expected %s", index+1, after.TunesVersion, stage.TunesVersion)
 		}
 	}
 	return nil

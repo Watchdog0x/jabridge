@@ -57,8 +57,8 @@ func matchingDongleSettingModel(device *jabra_DeviceInfo, capabilities *modelcat
 }
 
 func choiceDeviceWriteAllowed(device *jabra_DeviceInfo, definition choiceSettingDefinition) bool {
-	if definition.DongleExactProfile || device != nil && device.isDongle {
-		return definition.DongleExactProfile && exactDongleSettingProfile(device)
+	if definition.Scope == settingScopeDongle {
+		return device != nil && device.isDongle
 	}
 	return true
 }
@@ -66,9 +66,6 @@ func choiceDeviceWriteAllowed(device *jabra_DeviceInfo, definition choiceSetting
 func modelSettingWriteReason(property modelcatalog.Property, capabilities *modelcatalog.Capabilities, requiresExact bool) string {
 	if !catalogAllowsSettingWrite(property) {
 		return "Jabra's model data marks this control read-only."
-	}
-	if requiresExact && !exactSettingProfile(capabilities) {
-		return "Editing needs Jabra's model data for this exact firmware."
 	}
 	return ""
 }

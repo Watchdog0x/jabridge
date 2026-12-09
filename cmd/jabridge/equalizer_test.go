@@ -312,9 +312,9 @@ func TestEqualizerCatalogBoundsAndIncompleteProfiles(t *testing.T) {
 		if !supported || len(definition.Choices) != count || !definition.Writable {
 			t.Fatal("incorrect model-specific gain choices", band, count, supported)
 		}
-		readonly, supported := choiceSettingForCatalog(equalizerDefinitions()[band], property, false)
-		if !supported || readonly.Writable {
-			t.Fatal("fallback firmware profile permitted an equalizer write")
+		fallback, supported := choiceSettingForCatalog(equalizerDefinitions()[band], property, false)
+		if !supported || !fallback.Writable {
+			t.Fatal("fallback firmware profile blocked an equalizer write")
 		}
 	}
 	property.Access = "ReadOnly"

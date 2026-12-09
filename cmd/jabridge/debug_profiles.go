@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Watchdog0x/jabridge/internal/modelcatalog"
+	"github.com/Watchdog0x/jabridge/internal/propdefs"
 )
 
 func writeProfileEvidence(out *bytes.Buffer, pids []uint16) {
@@ -94,10 +95,12 @@ func writeCandidateProfile(out *bytes.Buffer, profile modelcatalog.ProfileEviden
 
 func knownDiagnosticMappings(properties []string) []string {
 	var result []string
+	matchedProps := map[string]bool{}
 	match := func(key string, names []string, class, op byte) {
 		for _, name := range names {
 			for _, property := range properties {
 				if name == property {
+					matchedProps[property] = true
 					result = append(result, fmt.Sprintf("%s(query=%02x/%02x)", key, class, op))
 					return
 				}
@@ -116,5 +119,31 @@ func knownDiagnosticMappings(properties []string) []string {
 		match(definition.Key, definition.CatalogProperties, definition.Class, definition.Op)
 	}
 	match("voice-language", []string{"currentVoiceLanguage"}, gnpClassConfig, 0x74)
+	for _, name := range properties {
+		if matchedProps[name] || propdefs.Sensitive(name) {
+			continue
+		}
+		def, ok := propdefs.Lookup(name)
+		if !ok || def.Kind() == propdefs.KindOther || propdefs.Eligible(def) != nil {
+			continue
+		}
+		first, ok := propdefs.FirstQuery(def)
+		if !ok {
+			continue
+		}
+		mode := "ro"
+		if propdefs.WriteEligibleWithOptions(def, propdefs.WriteOptions{AllowWireIntBounds: true}) == nil {
+			if def.NeedsConfigMode {
+				mode = "rw,config-mode"
+			} else {
+				mode = "rw"
+			}
+		}
+		addr := ""
+		if first.Address != 0 {
+			addr = fmt.Sprintf("addr=%d ", first.Address)
+		}
+		result = append(result, fmt.Sprintf("propdefs:%s(%s %squery=%02x/%02x)", definitionSettingKey(name), mode, addr, first.Class, first.Op))
+	}
 	return result
 }

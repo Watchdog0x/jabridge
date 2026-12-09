@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -292,6 +293,16 @@ func (c ByteConverter) encode(value any) ([]byte, error) {
 		if !ok {
 			return nil, fmt.Errorf("%w: %v is not a string", ErrValue, value)
 		}
+		if !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
+			return nil, fmt.Errorf("%w: string contains invalid UTF-8 or NUL byte", ErrValue)
+		}
+		if c.String.Encoding == "ascii" {
+			for i := 0; i < len(text); i++ {
+				if text[i] >= 0x80 {
+					return nil, fmt.Errorf("%w: string contains non-ASCII byte", ErrValue)
+				}
+			}
+		}
 		out := []byte(text)
 		if c.String.LengthPrefixed {
 			if len(out) > 0xff {
@@ -355,8 +366,16 @@ type JSONConverter struct {
 	Constant  any
 	Scale     float64
 	Bitmask   *Bitmask
+	Join      *JoinConverter
 	MapList   []JSONConverter
 	MapFields map[string][]JSONConverter
+}
+
+// JoinConverter joins list elements into a string with Separator and optional
+// .NET-style Format ("" / "{0}" / "{0:X2}" / "{0:x2}").
+type JoinConverter struct {
+	Separator string
+	Format    string
 }
 
 // Translate maps names to device numbers. Direction is toValue (number to
@@ -380,6 +399,8 @@ type rawJSONConverter struct {
 	By        float64         `json:"by"`
 	Offset    int             `json:"offset"`
 	BitCount  int             `json:"bitCount"`
+	Separator string          `json:"separator"`
+	Format    string          `json:"format"`
 	Convert   json.RawMessage `json:"convert"`
 }
 
@@ -409,6 +430,8 @@ func (c *JSONConverter) UnmarshalJSON(data []byte) error {
 		c.Scale = raw.By
 	case "bitmaskExtract":
 		c.Bitmask = &Bitmask{Offset: raw.Offset, BitCount: raw.BitCount}
+	case "join":
+		c.Join = &JoinConverter{Separator: raw.Separator, Format: raw.Format}
 	case "map":
 		trimmed := bytes.TrimSpace(raw.Convert)
 		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
@@ -438,6 +461,15 @@ func (c JSONConverter) supported() error {
 		}
 		if c.Bitmask.BitCount < 1 || c.Bitmask.BitCount > 63 || c.Bitmask.Offset < 0 || c.Bitmask.Offset+c.Bitmask.BitCount > 64 {
 			return errors.New("bitmask out of range")
+		}
+	case "join":
+		if c.Join == nil {
+			return errors.New("join converter missing configuration")
+		}
+		switch c.Join.Format {
+		case "", "{0}", "{0:X2}", "{0:x2}":
+		default:
+			return fmt.Errorf("join format %q", c.Join.Format)
 		}
 	case "map":
 		if c.MapList == nil && c.MapFields == nil {
@@ -487,6 +519,36 @@ func (c JSONConverter) apply(value any) (any, error) {
 		}
 		mask := int64(1)<<c.Bitmask.BitCount - 1
 		return (number >> c.Bitmask.Offset) & mask, nil
+	case "join":
+		if c.Join == nil {
+			return nil, fmt.Errorf("%w: join converter missing configuration", ErrUnsupported)
+		}
+		items, ok := value.([]any)
+		if !ok {
+			return nil, fmt.Errorf("%w: join expects list, got %T", ErrValue, value)
+		}
+		parts := make([]string, len(items))
+		for i, item := range items {
+			switch c.Join.Format {
+			case "", "{0}":
+				parts[i] = fmt.Sprint(item)
+			case "{0:X2}":
+				n, ok := asInt(item)
+				if !ok {
+					return nil, fmt.Errorf("%w: join {0:X2} expects integer, got %T", ErrValue, item)
+				}
+				parts[i] = fmt.Sprintf("%02X", uint64(n))
+			case "{0:x2}":
+				n, ok := asInt(item)
+				if !ok {
+					return nil, fmt.Errorf("%w: join {0:x2} expects integer, got %T", ErrValue, item)
+				}
+				parts[i] = fmt.Sprintf("%02x", uint64(n))
+			default:
+				return nil, fmt.Errorf("%w: join format %q", ErrUnsupported, c.Join.Format)
+			}
+		}
+		return strings.Join(parts, c.Join.Separator), nil
 	case "map":
 		// The list form converts every element; the field form converts the
 		// named members of an object, or of every object in a list.

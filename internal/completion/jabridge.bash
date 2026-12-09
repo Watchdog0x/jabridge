@@ -23,11 +23,18 @@ _jabridge_completion() {
     COMPREPLY=()
 
     if (( COMP_CWORD == 1 )); then
-        mapfile -t COMPREPLY < <(compgen -W 'status battery clock diagnose debug history buttons settings model models headset sound use firmware update setup service ipc completion daemon --version --licenses --help' -- "$current")
+        mapfile -t COMPREPLY < <(compgen -W 'status battery busylight clock diagnose debug history buttons settings model models headset sound use firmware update setup service ipc completion daemon --version --licenses --help' -- "$current")
         return
     fi
 
     case "${COMP_WORDS[1]}" in
+        busylight)
+            if (( COMP_CWORD == 2 )); then
+                mapfile -t COMPREPLY < <(compgen -W 'auto on off status --json --help' -- "$current")
+            elif (( COMP_CWORD == 3 )); then
+                mapfile -t COMPREPLY < <(compgen -W '--json --help' -- "$current")
+            fi
+            ;;
         clock)
             if (( COMP_CWORD == 2 )); then
                 mapfile -t COMPREPLY < <(compgen -W 'sync --json --help' -- "$current")
@@ -49,7 +56,7 @@ _jabridge_completion() {
             if [[ "${COMP_WORDS[COMP_CWORD-1]}" == "--output" ]]; then
                 mapfile -t COMPREPLY < <(compgen -f -- "$current")
             else
-                mapfile -t COMPREPLY < <(compgen -W '--output --buttons --guided --help' -- "$current")
+                mapfile -t COMPREPLY < <(compgen -W '--output --buttons --guided --dect-image-info --help' -- "$current")
             fi
             ;;
         buttons)
@@ -63,7 +70,11 @@ _jabridge_completion() {
             ;;
         ipc)
             if (( COMP_CWORD == 2 )); then
-                mapfile -t COMPREPLY < <(compgen -W 'ping devices battery sound buttons settings set select watch capabilities --help' -- "$current")
+                mapfile -t COMPREPLY < <(compgen -W 'ping devices battery busylight sound buttons settings set select watch capabilities --help' -- "$current")
+                return
+            fi
+            if [[ "${COMP_WORDS[2]}" == "busylight" && $COMP_CWORD -eq 3 ]]; then
+                mapfile -t COMPREPLY < <(compgen -W 'auto on off' -- "$current")
                 return
             fi
             if [[ ("${COMP_WORDS[2]}" == "settings" || "${COMP_WORDS[2]}" == "set") && $COMP_CWORD -eq 3 ]]; then
@@ -128,7 +139,7 @@ _jabridge_completion() {
                         _jabridge_equalizer_completion "$current"
                         ;;
                     noise-cycle)
-                        mapfile -t COMPREPLY < <(compgen -W 'off,hearthrough,anc' -- "$current")
+                        mapfile -t COMPREPLY < <(compgen -W 'off,hearthrough off,anc hearthrough,anc off,hearthrough,anc' -- "$current")
                         ;;
                     auto-sleep)
                         mapfile -t COMPREPLY < <(compgen -W 'never 15-min 30-min 1-hour 2-hours 4-hours 6-hours 8-hours' -- "$current")
@@ -222,7 +233,7 @@ _jabridge_completion() {
                         _jabridge_equalizer_completion "$current"
                         ;;
                     headset.noise-cycle)
-                        mapfile -t COMPREPLY < <(compgen -W 'off,hearthrough,anc' -- "$current")
+                        mapfile -t COMPREPLY < <(compgen -W 'off,hearthrough off,anc hearthrough,anc off,hearthrough,anc' -- "$current")
                         ;;
                     headset.auto-sleep)
                         mapfile -t COMPREPLY < <(compgen -W 'never 15-min 30-min 1-hour 2-hours 4-hours 6-hours 8-hours' -- "$current")

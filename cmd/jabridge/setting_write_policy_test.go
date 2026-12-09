@@ -92,8 +92,6 @@ func TestReadOnlyReasonsAndExactFirmwareStayRequired(t *testing.T) {
 		name, reason string
 		change       func(*modelcatalog.Capabilities, *modelcatalog.Property)
 	}{
-		{"fallback", "exact firmware", func(p *modelcatalog.Capabilities, _ *modelcatalog.Property) { p.ExactFirmwareProfile = false }},
-		{"unread firmware", "exact firmware", func(p *modelcatalog.Capabilities, _ *modelcatalog.Property) { p.DeviceFirmware = "" }},
 		{"vendor read only", "marks this control read-only", func(_ *modelcatalog.Capabilities, p *modelcatalog.Property) { p.Access = "ReadOnly" }},
 		{"unknown access", "marks this control read-only", func(_ *modelcatalog.Capabilities, p *modelcatalog.Property) { p.Access = "Unknown" }},
 		{"not boolean", "on/off", func(_ *modelcatalog.Capabilities, p *modelcatalog.Property) { p.PossibleValues = []string{"yes", "no"} }},
@@ -109,11 +107,24 @@ func TestReadOnlyReasonsAndExactFirmwareStayRequired(t *testing.T) {
 			}
 		})
 	}
+	for _, name := range []string{"fallback", "unread firmware"} {
+		t.Run(name+" allows power saving", func(t *testing.T) {
+			p := *profile
+			if name == "fallback" {
+				p.ExactFirmwareProfile = false
+			} else {
+				p.DeviceFirmware = ""
+			}
+			if !catalogAllowsBoolSettingWrite(power, &p, property) {
+				t.Fatal("non-exact profile blocked power saving")
+			}
+		})
+	}
 	definition := equalizerDefinitionForTest(t, 0)
 	definition.Writable = false
-	reason := choiceSettingWriteReason(definition, true, &modelcatalog.Capabilities{ExactFirmwareProfile: true}, modelcatalog.Property{})
-	if !strings.Contains(reason, "exact firmware") {
-		t.Fatal("unread structured firmware had no reason", reason)
+	reason := choiceSettingWriteReason(definition, true, &modelcatalog.Capabilities{ExactFirmwareProfile: true}, modelcatalog.Property{Access: "ReadOnly"})
+	if !strings.Contains(reason, "marks this control read-only") {
+		t.Fatal("read-only structured control had no reason", reason)
 	}
 	loaded, err := decodeChoiceSettingPayload(definition, equalizerBytes(t, equalizerFlatReply))
 	if err != nil {
@@ -122,7 +133,7 @@ func TestReadOnlyReasonsAndExactFirmwareStayRequired(t *testing.T) {
 	loaded.Definition.Help = ""
 	loaded.Provenance = observedSetting(true, false, false, reason)
 	info := ipcSettingInfo("headset", deviceSettingValue{Choice: &loaded})
-	if info.Editable || strings.Contains(info.Help, "Adjust") || !strings.Contains(info.Help, "exact firmware") {
+	if info.Editable || strings.Contains(info.Help, "Adjust") || !strings.Contains(info.Help, "marks this control read-only") {
 		t.Fatal("read-only row advertised an adjustment", info)
 	}
 }

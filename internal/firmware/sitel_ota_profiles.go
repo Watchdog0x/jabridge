@@ -142,7 +142,7 @@ func prepareSitelOTATransfer(ctx context.Context, peer sitelRequest, archive *si
 	if err != nil {
 		return sitelDeviceInfo{}, nil, err
 	}
-	info, err := decodeSitelInfo(data)
+	info, err := decodeSitelInfoForEndpoint(data, false)
 	if err != nil {
 		return info, nil, err
 	}

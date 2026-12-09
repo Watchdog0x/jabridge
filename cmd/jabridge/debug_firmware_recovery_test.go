@@ -56,3 +56,26 @@ func TestFirmwareDebugExplainsUpdateModeAndSavedStage(t *testing.T) {
 		t.Fatal(steps)
 	}
 }
+
+func TestFirmwareDebugRecognizesSitelDECTDirectBootMode(t *testing.T) {
+	t.Setenv("JABRIDGE_FIRMWARE_STATE_DIR", t.TempDir())
+	oldCheck := checkSitelBootAccess
+	checkSitelBootAccess = func(uint16) error { return nil }
+	t.Cleanup(func() { checkSitelBootAccess = oldCheck })
+	oldDiag := diagnoseFirmwareFile
+	diagnoseFirmwareFile = func(context.Context, uint16, string) (firmware.FirmwareDiagnostic, error) {
+		t.Fatal("DECT direct bootloader PID should not trigger online catalog lookup")
+		return firmware.FirmwareDiagnostic{}, nil
+	}
+	t.Cleanup(func() { diagnoseFirmwareFile = oldDiag })
+	for _, bootPID := range []uint16{0x1111, 0x1119, 0x1125} {
+		var report bytes.Buffer
+		writeFirmwareDiagnostic(&report, []uint16{bootPID})
+		text := report.String()
+		for _, want := range []string{"is in firmware update mode", "Native update interface check: ready", "Direct bootloader flashing: supported for this Sitel DECT base"} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("boot PID %04x missing %q in:\n%s", bootPID, want, text)
+			}
+		}
+	}
+}

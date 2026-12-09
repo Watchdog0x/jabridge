@@ -17,8 +17,8 @@ func (backend *nativeCSRLanguageBackend) Open(ctx context.Context) (csrLanguageC
 }
 
 func openCSRLanguageConnection(ctx context.Context, device USBDevice) (csrLanguageConnection, error) {
-	if device.ProductID != 0x2549 || device.ViaDongle {
-		return csrLanguageConnection{}, errors.New("connect the Evolve3 65 directly by USB to change its voice language")
+	if !VoiceLanguageSupported(device.ProductID) || device.ViaDongle {
+		return csrLanguageConnection{}, errors.New("connect a supported Protocol 17 headset directly by USB to change its voice language")
 	}
 	transport, err := openBoundCSR(device)
 	if err != nil {

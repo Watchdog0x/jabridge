@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -238,6 +239,12 @@ func TestDiagnoseDeviceEmptyCatalogVideoProbe(t *testing.T) {
 	controlUSBParent = func(string) (string, error) { return port, nil }
 	findHidrawPathsForDevice = func(*jabra_DeviceInfo) []string { return []string{"fixture-panacast20"} }
 	openHidrawRaw = func(path string, _ *controlPermit) (*hidrawConn, error) {
+		mu.Lock()
+		transportKO := probeAllKO
+		mu.Unlock()
+		if transportKO {
+			return nil, errors.New("hidraw read: no such device")
+		}
 		sockets, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_NONBLOCK, 0)
 		if err != nil {
 			return nil, err
@@ -259,7 +266,6 @@ func TestDiagnoseDeviceEmptyCatalogVideoProbe(t *testing.T) {
 				if flags == gnpFlagCmd {
 					writeSeen = true
 				}
-				allKO := probeAllKO
 				mu.Unlock()
 				reply := make([]byte, 64)
 				reply[0], reply[1], reply[2], reply[3] = gnpReportID, 0, dst, seq
@@ -268,15 +274,18 @@ func TestDiagnoseDeviceEmptyCatalogVideoProbe(t *testing.T) {
 					ver := "4.2.9"
 					reply[4], reply[5], reply[6], reply[7] = byte(0xc0|(7+len(ver))), class, op, byte(len(ver))
 					copy(reply[8:], ver)
-				case !allKO && class == 0x26 && op == 0x0b && (dst == 8 || dst == 2):
+				case class == 0x26 && op == 0x0b && (dst == 8 || dst == 2):
 					// runtimeZoomMode (addr 8) / runtimeZoomMode2 (addr 2) -> intelligentZoom (1)
 					reply[4], reply[5], reply[6], reply[7] = 0xc7, class, op, 1
-				case !allKO && class == gnpClassConfig && op == 0xa6 && dst == 8:
+				case class == gnpClassConfig && op == 0xa6 && dst == 8:
 					// zoomMode (addr 8) -> intelligentZoom (1)
 					reply[4], reply[5], reply[6], reply[7] = 0xc7, class, op, 1
-				case !allKO && class == 0x26 && op == 0x0a && dst == 2:
+				case class == 0x26 && op == 0x0a && dst == 2:
 					// hdrEnabled (addr 2) -> On (1)
 					reply[4], reply[5], reply[6], reply[7] = 0xc7, class, op, 1
+				case class == 0x26 && op == 0x03 && dst == 2:
+					// imageBrightness (addr 2) -> 128 (proves >3 consecutive clean GNP NAKs do NOT trip breaker)
+					reply[4], reply[5], reply[6], reply[7], reply[8] = 0xc8, class, op, 0x80, 0x00
 				default:
 					reply[4], reply[5], reply[6] = 0xc6, 0xfe, 0x01
 				}
@@ -322,9 +331,10 @@ func TestDiagnoseDeviceEmptyCatalogVideoProbe(t *testing.T) {
 		substrs []string
 	}{
 		{"setting runtime-zoom-mode", []string{"intelligentZoom", "query=26/0b address=8"}},
-		{"setting zoom-mode", []string{"intelligentZoom", "query=13/a6 address=8"}},
+		{"setting zoom-mode-in-config-mode", []string{"intelligentZoom", "query=13/a6 address=8"}},
 		{"setting hdr-enabled", []string{"On", "query=26/0a address=2"}},
 		{"setting runtime-zoom-mode2", []string{"intelligentZoom", "query=26/0b address=2"}},
+		{"setting image-brightness", []string{"128", "query=26/03 address=2"}},
 	} {
 		check, ok := byFeature[want.feature]
 		if !ok || check.State != "PASS" {

@@ -88,22 +88,28 @@ func TestDECTReporterDockedAndUndockedReplies(t *testing.T) {
 			w, peer, device := newReporterDECT(undocked)
 			transcript := &dectTranscriptIO{next: peer}
 			report, err := inspectDECTComponents(context.Background(), device, transcript, func() error { return nil }, time.Second, time.Second)
-			if err != nil || report.IdentityPassed {
-				t.Fatalf("identity must remain blocked: %+v %v", report, err)
-			}
-			if !strings.Contains(report.InstallerIdentity, "headset (address 10) product ID (0x11): rejected") {
-				t.Fatal("wrong first blocker", report.InstallerIdentity)
+			if err != nil {
+				t.Fatalf("unexpected inspection error: %+v %v", report, err)
 			}
 			text := fmt.Sprintf("%+v", report)
 			if undocked {
+				if report.IdentityPassed {
+					t.Fatalf("undocked headset must remain blocked: %+v", report)
+				}
+				if !strings.Contains(report.InstallerIdentity, "headset (address 10) version (0x03): rejected") {
+					t.Fatal("wrong first blocker", report.InstallerIdentity)
+				}
 				if report.HeadsetPresenceState != "BLOCKED" || !strings.Contains(text, "no successful headset identity read at address 10; check docking and connection") {
 					t.Fatal("undocked report needs qualified dock advice", text)
 				}
 			} else {
-				if report.HeadsetPresenceState != "INFO" {
-					t.Error("version evidence must not authorize installation", report.HeadsetPresenceState)
+				if !report.IdentityPassed {
+					t.Fatalf("docked Engage 75 with deferred child NAKs should pass normal identity: %+v", report)
 				}
-				for _, want := range []string{"answered its version (4.4.1)", "docked per its version reply", "measured", "headset 10 boot ID (0x13), display 3 product ID (0x11), display 3 serial (0x01), display 3 boot ID (0x13)"} {
+				if report.HeadsetPresenceState != "INFO" {
+					t.Error("unexpected headset presence state", report.HeadsetPresenceState)
+				}
+				for _, want := range []string{"docked per its version reply", "deferred to bootloader verification before flashing"} {
 					if !strings.Contains(text, want) {
 						t.Errorf("missing %q from report: %s", want, text)
 					}
@@ -159,11 +165,13 @@ func TestDECTReporterLaterBlockersAfterBaseProbeFailure(t *testing.T) {
 	_, peer, device := newReporterDECT(false)
 	peer.rejected[[2]byte{1, 0x11}] = true
 	peer.rejected[[2]byte{8, 0x11}] = true
+	peer.rejected[[2]byte{10, 3}] = true
+	peer.rejected[[2]byte{3, 3}] = true
 	report, err := inspectDECTComponents(context.Background(), device, peer, func() error { return nil }, time.Second, time.Second)
 	if err != nil || report.IdentityPassed || !strings.Contains(report.InstallerIdentity, "base identity does not match USB") {
 		t.Fatalf("failed base must remain blocked: %+v %v", report, err)
 	}
-	for _, want := range []string{"headset 10 product ID (0x11)", "display 3 serial (0x01)"} {
+	for _, want := range []string{"headset 10 version (0x03)", "display 3 version (0x03)"} {
 		if !strings.Contains(report.LaterIdentityBlockers, want) {
 			t.Errorf("later blocker missing after INFO base probes: %s", want)
 		}
@@ -197,10 +205,11 @@ func TestDECTReporterPublicResultFixture(t *testing.T) {
 
 type reporterDECTBackend struct {
 	*sitelDECTWorld
+	undocked bool
 }
 
 func (b reporterDECTBackend) runtime(ctx context.Context, _ USBDevice, archive *sitelDECTArchive) (sitelDECTIdentity, error) {
-	_, peer, device := newReporterDECT(false)
+	_, peer, device := newReporterDECT(b.undocked)
 	return retryDECTIdentity(ctx, func(ctx context.Context) (sitelDECTIdentity, error) {
 		return (&sitelRuntime{io: peer}).identifyDECT(ctx, device, archive)
 	}, func(context.Context) error {
@@ -209,21 +218,30 @@ func (b reporterDECTBackend) runtime(ctx context.Context, _ USBDevice, archive *
 }
 
 func TestDECTReporterInstallerStillStopsBeforeWrites(t *testing.T) {
-	w, peer, device := newReporterDECT(false)
-	_, err := (&sitelRuntime{io: peer}).identifyDECT(context.Background(), device, w.archive)
-	var failure *dectIdentityError
-	if !errors.As(err, &failure) || failure.role != "headset" || failure.address != 10 || failure.op != 0x11 || !errors.Is(err, errSitelRejected) {
-		t.Fatal("installer guard changed", err)
+	// Docked Engage 75 (issue #62) with child 0x11/0x01/0x13 NAKs passes normal
+	// identity; child DeviceIds are verified in bootloader mode before erasing.
+	wDocked, peerDocked, deviceDocked := newReporterDECT(false)
+	identity, err := (&sitelRuntime{io: peerDocked}).identifyDECT(context.Background(), deviceDocked, wDocked.archive)
+	if err != nil {
+		t.Fatalf("docked reporter Engage 75 should pass normal identity: %v", err)
 	}
-	if strings.Contains(err.Error(), "dock") {
-		t.Error("per-query error gives false docking advice", err)
+	if identity.Headset.Version != "4.4.1" || identity.MMI.Version != "4.4.1" || identity.Headset.BootPID != 0 || identity.MMI.BootPID != 0 {
+		t.Fatalf("unexpected deferred child identity: %+v", identity)
+	}
+
+	// Undocked Engage 75 still stops before entering bootloader or writing.
+	w, peer, device := newReporterDECT(true)
+	_, err = (&sitelRuntime{io: peer}).identifyDECT(context.Background(), device, w.archive)
+	var failure *dectIdentityError
+	if !errors.As(err, &failure) || failure.role != "headset" || failure.address != 10 || failure.op != 3 || !errors.Is(err, errSitelRejected) {
+		t.Fatal("undocked installer guard changed", err)
 	}
 	state := dectTestState(w.sitelDECTWorld)
-	err = runSitelDECTInstall(context.Background(), reporterDECTBackend{w.sitelDECTWorld}, device, w.archive, &state, func() error {
+	err = runSitelDECTInstall(context.Background(), reporterDECTBackend{sitelDECTWorld: w.sitelDECTWorld, undocked: true}, device, w.archive, &state, func() error {
 		t.Error("unexpected recovery save")
 		return nil
 	}, nil)
-	if err == nil || !strings.Contains(err.Error(), "Run jabridge debug for a read-only component check.") || strings.Contains(err.Error(), "dock") || !errors.Is(err, context.DeadlineExceeded) {
+	if err == nil || !strings.Contains(err.Error(), "Run jabridge debug for a read-only component check.") || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal("missing actionable identity failure", err)
 	}
 	if w.entries != 0 || w.saved != nil || len(w.boots) != 0 || w.base.erases+w.head.erases+w.mmi.erases != 0 {

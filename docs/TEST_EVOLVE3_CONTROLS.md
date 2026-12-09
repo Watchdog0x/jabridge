@@ -1,7 +1,7 @@
 # Evolve3 65 controls preview
 
-Testing is optional. Implemented controls can be edited on matching exact
-firmware profiles without a setting-test option. Power-saving and equalizer
+Testing is optional. Implemented controls can be edited when model data and live
+device reads match, without a setting test option. Power saving and equalizer
 writes still need physical testing. Use the extracted binary in a separate
 folder; do not run setup or replace your normal installation for this test.
 Stop the normal service and close other device-control apps:
@@ -28,7 +28,7 @@ On Evolve3 65 firmware 1.0.1, please try these in the headset Settings menu:
    Evolve3 65 firmware 1.0.1 through Link 390 PID 2e56 firmware 3.2.0:
    HearThrough + ANC + Off, HearThrough + ANC, and HearThrough + Off.
    Check Jabra Plus and the headset button follow each chosen cycle.
-   Other setups show the full cycle and the current value only.
+   Other setups allow any multi mode cycle of two or more supported modes.
 3. Change one equalizer band to +3 dB, then -6 dB, then 0 dB. Check Jabra Plus
    shows the same values and sound changes. Other bands should stay put.
    Arrows move 1 dB; Shift+arrows move 0.5 dB. Enter saves, Esc cancels.

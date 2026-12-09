@@ -141,6 +141,19 @@ type DECTImageInfoAPI interface {
 	DECTImageInfo(ctx context.Context, id uint16) ([]DiagnosticCheck, error)
 }
 
+// BusylightStatus reports the busylight mode, active LED state, and live call state.
+type BusylightStatus struct {
+	Mode   string `json:"mode"`
+	Active bool   `json:"active"`
+	On     bool   `json:"on"`
+	InCall bool   `json:"inCall"`
+	App    string `json:"app,omitempty"`
+}
+
+type BusylightStatusAPI interface {
+	GetBusylightStatus() BusylightStatus
+}
+
 // API is the interface the handler calls to interact with the device layer.
 // This decouples the IPC handler from jabraApi.go globals, making it testable.
 type API interface {
@@ -646,7 +659,13 @@ func dispatchContext(ctx context.Context, req Request, api API) (response Respon
 			if err := api.SetBusylightMode(params.Mode); err != nil {
 				return ErrorResponse(req.ID, ErrCodeInternal, err.Error())
 			}
+			if statusAPI, ok := api.(BusylightStatusAPI); ok {
+				return SuccessResponse(req.ID, statusAPI.GetBusylightStatus())
+			}
 			return SuccessResponse(req.ID, map[string]string{"mode": params.Mode})
+		}
+		if statusAPI, ok := api.(BusylightStatusAPI); ok {
+			return SuccessResponse(req.ID, statusAPI.GetBusylightStatus())
 		}
 		return SuccessResponse(req.ID, map[string]string{"mode": api.GetBusylightMode()})
 

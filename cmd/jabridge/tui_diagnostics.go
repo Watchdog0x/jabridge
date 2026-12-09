@@ -198,7 +198,7 @@ func buildDiagnosticsRows(load *diagnosticsLoadResult) []diagnosticRow {
 				diagnosticRow{
 					label:  "Editability",
 					value:  "Exact match",
-					detail: "Exact match: validated controls can be edited; unverified controls stay view-only.",
+					detail: "Exact match: supported controls and catalog settings edit with live readback.",
 					style:  styleHomeMuted,
 				},
 			)
@@ -212,8 +212,8 @@ func buildDiagnosticsRows(load *diagnosticsLoadResult) []diagnosticRow {
 				},
 				diagnosticRow{
 					label:  "Editability",
-					value:  "View-only fallback",
-					detail: "Fallback profile keeps firmware-specific controls view-only to prevent wrong writes.",
+					value:  "Fallback (live checks)",
+					detail: "Fallback profile: supported controls edit with live pre-write and readback.",
 					style:  styleWarn,
 				},
 			)
@@ -227,8 +227,8 @@ func buildDiagnosticsRows(load *diagnosticsLoadResult) []diagnosticRow {
 				},
 				diagnosticRow{
 					label:  "Editability",
-					value:  "View-only (fw unknown)",
-					detail: "Controls stay view-only until installed firmware version is confirmed.",
+					value:  "Live checks (fw unknown)",
+					detail: "Firmware unknown: supported controls edit with live pre-write and readback.",
 					style:  styleHomeMuted,
 				},
 			)
@@ -257,8 +257,8 @@ func buildDiagnosticsRows(load *diagnosticsLoadResult) []diagnosticRow {
 			},
 			diagnosticRow{
 				label:  "Editability",
-				value:  "Built-in controls only",
-				detail: "Only built-in validated controls are editable; unverified properties stay view-only.",
+				value:  "Built-in & live controls",
+				detail: "Catalog unavailable: built-in toggles/dongle controls edit; choices view-only.",
 				style:  styleHomeMuted,
 			},
 		)

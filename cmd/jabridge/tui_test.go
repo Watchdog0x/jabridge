@@ -41,6 +41,7 @@ func withMenuState(t *testing.T) {
 	oldHeadsetLines := headsetSettingsLines
 	oldHeadsetValues := headsetSettingsValues
 	oldButtonsView := buttonsView
+	oldBusylightView := busylightView
 	oldDiagnosticsView := diagnosticsView
 	oldAppUpdateView := appUpdateView
 	oldAppUpdateGen := appUpdateGeneration
@@ -74,6 +75,7 @@ func withMenuState(t *testing.T) {
 		headsetSettingsLines = oldHeadsetLines
 		headsetSettingsValues = oldHeadsetValues
 		buttonsView = oldButtonsView
+		busylightView = oldBusylightView
 		diagnosticsView = oldDiagnosticsView
 		appUpdateView = oldAppUpdateView
 		appUpdateGeneration = oldAppUpdateGen
