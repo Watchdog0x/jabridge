@@ -165,9 +165,9 @@ func soundRecoverAction(results chan<- actionResult) {
 
 func soundVolumeStep(event keyEvent) (int, bool) {
 	switch event {
-	case keyFineUp:
+	case keyFineUp, keyPageUp:
 		return 5, true
-	case keyFineDown:
+	case keyFineDown, keyPageDown:
 		return -5, true
 	}
 	if event >= keyRuneBase && event < keyPasteBase {

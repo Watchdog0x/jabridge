@@ -49,6 +49,15 @@ func settingNumericSpec(setting deviceSettingValue) settingNumericMeta {
 			max:       def.Max,
 		}
 	}
+	if setting.Remote != nil && setting.Remote.Numeric {
+		remote := setting.Remote
+		return settingNumericMeta{
+			numeric:   true,
+			hasBounds: remote.HasBounds && remote.Min <= remote.Max,
+			min:       int64(remote.Min),
+			max:       int64(remote.Max),
+		}
+	}
 	return settingNumericMeta{}
 }
 
@@ -365,11 +374,11 @@ func handleSettingEditorKey(event keyEvent, results chan<- actionResult) {
 			if editor.numericMode {
 				editor.stepNumeric(-1)
 			}
-		case keyFineUp:
+		case keyFineUp, keyPageUp:
 			if editor.numericMode {
 				editor.stepNumeric(5)
 			}
-		case keyFineDown:
+		case keyFineDown, keyPageDown:
 			if editor.numericMode {
 				editor.stepNumeric(-5)
 			}

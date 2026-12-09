@@ -258,3 +258,176 @@ func TestTUIIPCBackendRecoverSound(t *testing.T) {
 		t.Fatalf("calls=%d target=%+v, want 1 / %+v", api.calls, api.target, wantTarget)
 	}
 }
+
+type numericSettingIPCTestAPI struct {
+	jabraAPIBridge
+	mu        sync.Mutex
+	listCalls int
+	setCalls  int
+	lastValue string
+	setting   ipc.SettingInfo
+}
+
+func (a *numericSettingIPCTestAPI) ListSettings(string) ([]ipc.SettingInfo, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.listCalls++
+	return []ipc.SettingInfo{a.setting}, nil
+}
+
+func (a *numericSettingIPCTestAPI) SetSettingTarget(_, _, value string, _ ipc.SettingTarget, _ string) (ipc.SettingInfo, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.setCalls++
+	a.lastValue = value
+	a.setting.Value = value
+	return a.setting, nil
+}
+
+func TestIPCNumericSettingBoundsFlowThroughEditorAndInPlaceUpdate(t *testing.T) {
+	withMenuState(t)
+	instance := strings.Repeat("a", 32)
+	target := &ipc.SettingTarget{ID: 1, Instance: instance}
+	api := &numericSettingIPCTestAPI{
+		setting: ipc.SettingInfo{
+			Device:    "headset",
+			Key:       "sidetone-gain",
+			Label:     "Sidetone gain",
+			Value:     "3",
+			Editable:  true,
+			Kind:      "text",
+			MaxBytes:  4,
+			Numeric:   true,
+			HasBounds: true,
+			Min:       -12,
+			Max:       12,
+			Target:    target,
+		},
+	}
+	backend := newTUIServiceTestBackend(t, api)
+	oldBackend := currentTUIBackend()
+	setTUIBackend(backend)
+	t.Cleanup(func() { setTUIBackend(oldBackend) })
+
+	headset := &jabra_DeviceInfo{
+		deviceID: 1, productID: 0x24b9, deviceName: "Jabra Evolve2 85",
+		deviceConnection: deviceConnectionType_USB, firmwareVersion: "2.1.0", instance: instance,
+	}
+	withDeviceState(t, devices{1: headset}, 1, -1)
+
+	lines, values, err := loadIPCSettings(settingScopeHeadset)
+	if err != nil {
+		t.Fatalf("loadIPCSettings failed: %v", err)
+	}
+	if len(values) != 1 || values[0].Remote == nil {
+		t.Fatalf("loaded values = %#v", values)
+	}
+	remote := values[0].Remote
+	if !remote.Numeric || !remote.HasBounds || remote.Min != -12 || remote.Max != 12 {
+		t.Fatalf("numeric metadata lost in loadIPCSettings: %+v", remote)
+	}
+
+	menuState = screenHeadsetSettings
+	headsetSettingsScope = settingScopeHeadset
+	headsetSettingsLines = lines
+	headsetSettingsValues = values
+	currentSelection = 0
+	newRenderTarget(t, 80, 24)
+
+	if err := openSettingEditor(settingScopeHeadset, values[0], headset); err != nil {
+		t.Fatalf("openSettingEditor failed: %v", err)
+	}
+	t.Cleanup(func() { activeSettingEditor = nil })
+	if !activeSettingEditor.numericMode || !activeSettingEditor.hasBounds || activeSettingEditor.minValue != -12 || activeSettingEditor.maxValue != 12 {
+		t.Fatalf("editor lost IPC numeric bounds: %+v", activeSettingEditor)
+	}
+
+	results := make(chan actionResult, 4)
+	// PgUp steps +5 from 3 -> 8.
+	handleSettingEditorKey(keyPageUp, results)
+	if activeSettingEditor.text != "8" {
+		t.Fatalf("text after PgUp = %q, want 8", activeSettingEditor.text)
+	}
+	// Out-of-range value rejected inline without saving.
+	handleSettingEditorKey(keyClearText, results)
+	handleSettingEditorKey(keyRuneBase+'9', results)
+	handleSettingEditorKey(keyRuneBase+'9', results)
+	handleSettingEditorKey(keyEnter, results)
+	if activeSettingEditor == nil || !strings.Contains(activeSettingEditor.validationErr, "Out of range") {
+		t.Fatalf("expected inline range error, editor=%+v", activeSettingEditor)
+	}
+	// Step back into bounds via keyDown (clamps from original 3 -> 2) then PgUp -> 7, then save.
+	handleSettingEditorKey(keyClearText, results)
+	handleSettingEditorKey(keyRuneBase+'7', results)
+	handleSettingEditorKey(keyEnter, results)
+	res := waitActionResult(t, results)
+	if res.err != nil {
+		t.Fatalf("saving numeric setting over IPC failed: %v", res.err)
+	}
+	applyActionResult(res, results)
+
+	if headsetSettingsValues[0].Remote.Value != "7" {
+		t.Fatalf("in-place updated value = %q, want 7", headsetSettingsValues[0].Remote.Value)
+	}
+	if !headsetSettingsValues[0].Remote.Numeric || !headsetSettingsValues[0].Remote.HasBounds || headsetSettingsValues[0].Remote.Min != -12 || headsetSettingsValues[0].Remote.Max != 12 {
+		t.Fatalf("numeric bounds lost after in-place update: %+v", headsetSettingsValues[0].Remote)
+	}
+	api.mu.Lock()
+	defer api.mu.Unlock()
+	if api.setCalls != 1 || api.lastValue != "7" || api.listCalls != 1 {
+		t.Fatalf("setCalls=%d lastValue=%q listCalls=%d, want 1 / 7 / 1", api.setCalls, api.lastValue, api.listCalls)
+	}
+}
+
+func TestTUISoundRecoverScreenUsesIPCBackend(t *testing.T) {
+	withMenuState(t)
+	vol := 55
+	muted := false
+	target := pipewire.SoundTarget{ID: 42, Token: strings.Repeat("b", 64)}
+	node := pipewire.SoundNode{
+		Target:     target,
+		Kind:       "output",
+		Name:       "Jabra Evolve2 30 SE",
+		Connection: "usb",
+		Editable:   true,
+		Volume:     &vol,
+		Muted:      &muted,
+	}
+	api := &soundRecoverTestAPI{}
+	backend := newTUIServiceTestBackend(t, api)
+	oldBackend := currentTUIBackend()
+	oldOverride := soundRecovererOverride
+	setTUIBackend(backend)
+	soundRecovererOverride = nil
+	t.Cleanup(func() {
+		setTUIBackend(oldBackend)
+		soundRecovererOverride = oldOverride
+	})
+
+	updateSoundView(pipewire.SoundState{Available: true, Nodes: []pipewire.SoundNode{node}})
+	soundDetailTarget = target
+	menuState = screenSoundDetail
+	entries := soundDetailEntries(node)
+	recoverIdx := -1
+	for i, entry := range entries {
+		if entry.action == soundDetailRecover {
+			recoverIdx = i
+			break
+		}
+	}
+	if recoverIdx < 0 {
+		t.Fatalf("Recover audio entry missing with real IPC backend: %#v", entries)
+	}
+	currentSelection = recoverIdx
+	results := make(chan actionResult, 4)
+	handleSoundEnter(results)
+	res := waitActionResult(t, results)
+	if res.err != nil {
+		t.Fatalf("soundRecoverAction via IPC backend failed: %v", res.err)
+	}
+	api.mu.Lock()
+	defer api.mu.Unlock()
+	if api.calls != 1 || api.target != target {
+		t.Fatalf("RecoverSound calls=%d target=%+v, want 1 / %+v", api.calls, api.target, target)
+	}
+}

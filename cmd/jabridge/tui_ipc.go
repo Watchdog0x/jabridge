@@ -600,7 +600,10 @@ func loadIPCSettings(scope settingScope) ([]menuItem, []deviceSettingValue, erro
 			Help:    setting.Help,
 			Group:   setting.Group, RequiresRestart: setting.RequiresRestart,
 			Support: setting.Support,
-			Kind:    setting.Kind, MaxBytes: setting.MaxBytes, Target: setting.Target,
+			Kind:    setting.Kind, MaxBytes: setting.MaxBytes,
+			Numeric: setting.Numeric, HasBounds: setting.HasBounds,
+			Min: setting.Min, Max: setting.Max,
+			Target:     setting.Target,
 			MayRestart: setting.MayRestart,
 			Component:  setting.Component,
 		}

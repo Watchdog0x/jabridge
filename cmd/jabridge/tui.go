@@ -1501,11 +1501,12 @@ func applySettingRowUpdate(update *settingRowUpdate) bool {
 		return false
 	}
 	var values []deviceSettingValue
-	if update.scope == settingScopeDongle {
+	switch update.scope {
+	case settingScopeDongle:
 		values = dongleSettingsValues
-	} else if update.scope == headsetSettingsScope {
+	case headsetSettingsScope:
 		values = headsetSettingsValues
-	} else {
+	default:
 		return false
 	}
 	for i := range values {
@@ -1535,6 +1536,15 @@ func applySettingRowUpdate(update *settingRowUpdate) bool {
 		}
 		if update.updated.Support != nil {
 			remote.Support = update.updated.Support
+		}
+		if update.updated.Key != "" {
+			if update.updated.MaxBytes > 0 {
+				remote.MaxBytes = update.updated.MaxBytes
+			}
+			remote.Numeric = update.updated.Numeric
+			remote.HasBounds = update.updated.HasBounds
+			remote.Min = update.updated.Min
+			remote.Max = update.updated.Max
 		}
 		return true
 	}
@@ -2709,7 +2719,7 @@ func tuiDeviceShortKind(device *jabra_DeviceInfo) string {
 	if device == nil {
 		return "Device"
 	}
-	if !device.isDongle && device.deviceConnection == deviceConnectionType_USB && firmware.IsEngageDECTBase(device.productID) {
+	if isDECTBaseDevice(device) || !device.isDongle && device.deviceConnection == deviceConnectionType_USB && firmware.IsEngageDECTBase(device.productID) {
 		return "Base"
 	}
 	kind := deviceKindLabel(device)
