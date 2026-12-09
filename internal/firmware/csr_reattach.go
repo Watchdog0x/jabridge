@@ -61,8 +61,11 @@ func awaitCSRReattach(ctx context.Context, original USBDevice, wanted string, st
 					return errors.New("reconnected firmware target has a different serial identity")
 				}
 				returned = true
-				remaining, _ := ctx.Deadline()
-				version, err := steps.readVersion(device, min(time.Second, time.Until(remaining)))
+				readTimeout := time.Second
+				if deadline, hasDeadline := ctx.Deadline(); hasDeadline {
+					readTimeout = min(readTimeout, max(time.Millisecond, time.Until(deadline)))
+				}
+				version, err := steps.readVersion(device, readTimeout)
 				if err != nil {
 					// udev may still be applying the access rule to the new
 					// node, so keep trying, but report the cause at the deadline.
@@ -108,6 +111,9 @@ func readBoundFirmwareVersion(device USBDevice, address byte, timeout time.Durat
 // the wanted version, and false when it reconnected with other firmware, where
 // replaying the archive repeats the first attempt.
 func confirmCSRCommitRecord(previous firmwareRecoveryState, attachment string, readVersion func() (string, error), wanted string) (bool, error) {
+	if attachment == "" {
+		return false, fmt.Errorf("%w: firmware target has no captured attachment", errCSRCommitUnconfirmed)
+	}
 	if attachment == previous.TargetIdentitySHA256 {
 		return false, fmt.Errorf("%w and the device has not reconnected since; no commands were repeated; reconnect USB and run the same install again", errCSRCommitUnconfirmed)
 	}

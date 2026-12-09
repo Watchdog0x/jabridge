@@ -1876,7 +1876,12 @@ func cmdInstallForSelection(args []string, validateTarget func() error, expected
 	if previousErr == nil && previous.USBPort != "" && previous.USBPort != port {
 		die("reconnect the device to its original USB port for recovery")
 	}
-	if transfer.Recovery && previousErr == nil && previous.Phase == csrOTACommitting && protocol == 7 {
+	if transfer.Recovery && previousErr == nil && previous.Phase == csrOTACommitting && protocol == 7 && !isLink390BinaryManifest(manifest) {
+		if validateTarget != nil {
+			if err := validateTarget(); err != nil {
+				die("firmware target changed: %v", err)
+			}
+		}
 		// A commit may already have taken effect. Check before replaying it.
 		fingerprint := ""
 		if device.attachment != nil {
