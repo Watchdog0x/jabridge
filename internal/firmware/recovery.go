@@ -192,6 +192,11 @@ func loadFirmwareRecoveryState() (firmwareRecoveryState, error) {
 			return firmwareRecoveryState{}, err
 		}
 	}
+	if state.Phase == csrOTACommitting {
+		if err := validCSROTACommitRecovery(state); err != nil {
+			return firmwareRecoveryState{}, err
+		}
+	}
 	if state.CSRLanguage != nil {
 		if err := validCSRLanguageRecovery(state); err != nil {
 			return firmwareRecoveryState{}, err

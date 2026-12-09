@@ -111,13 +111,19 @@ func boundManagementPath(device USBDevice) (string, error) {
 		return "", err
 	}
 	var selected string
+	var denied error
 	for _, node := range nodes {
 		resolved, err := filepath.EvalSymlinks(filepath.Join("/sys/class/hidraw", node.Name(), "device"))
 		if err != nil || !strings.HasPrefix(resolved, device.attachment.realPath+string(filepath.Separator)) {
 			continue
 		}
 		path := filepath.Join("/dev", node.Name())
-		if !HasControlLayout(path) {
+		if _, err := InspectControlLayout(path); err != nil {
+			// Keep a permission failure so callers can tell an unreadable
+			// node apart from a device without a management interface.
+			if denied == nil && errors.Is(err, os.ErrPermission) {
+				denied = err
+			}
 			continue
 		}
 		if selected != "" {
@@ -126,6 +132,9 @@ func boundManagementPath(device USBDevice) (string, error) {
 		selected = path
 	}
 	if selected == "" {
+		if denied != nil {
+			return "", fmt.Errorf("selected USB device has no readable management interface: %w", denied)
+		}
 		return "", errors.New("selected USB device has no management interface")
 	}
 	return selected, validateUSBDevice(device)

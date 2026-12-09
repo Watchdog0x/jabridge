@@ -1876,6 +1876,32 @@ func cmdInstallForSelection(args []string, validateTarget func() error, expected
 	if previousErr == nil && previous.USBPort != "" && previous.USBPort != port {
 		die("reconnect the device to its original USB port for recovery")
 	}
+	if transfer.Recovery && previousErr == nil && previous.Phase == csrOTACommitting && protocol == 7 && !isLink390BinaryManifest(manifest) {
+		if validateTarget != nil {
+			if err := validateTarget(); err != nil {
+				die("firmware target changed: %v", err)
+			}
+		}
+		// A commit may already have taken effect. Check before replaying it.
+		fingerprint := ""
+		if device.attachment != nil {
+			fingerprint = device.attachment.fingerprint
+		}
+		installed, err := confirmCSRCommitRecord(previous, fingerprint, func() (string, error) {
+			return readBoundFirmwareVersion(device, csrOTAAddress(device), 2*time.Second)
+		}, manifest.Version)
+		if err != nil {
+			die("firmware check: %v", err)
+		}
+		if installed {
+			if err := clearFirmwareRecoveryState(); err != nil {
+				die("firmware %s is installed but recovery state cleanup failed: %v", manifest.Version, err)
+			}
+			fmt.Printf("Firmware %s is installed. The earlier commit is confirmed and nothing was rewritten.\n", manifest.Version)
+			return
+		}
+		fmt.Fprintln(os.Stderr, "The earlier commit did not take effect. Recovery will replay the same archive.")
+	}
 	transfer.State.USBPort = port
 	confirmation := "INSTALL"
 	if transfer.Recovery {
@@ -1907,7 +1933,11 @@ func cmdInstallForSelection(args []string, validateTarget func() error, expected
 	if protocol == 7 && isLink390BinaryManifest(manifest) {
 		err = flashBoundLink390CSR7(snapshot, device, transfer, previous)
 	} else if protocol == 7 {
-		err = flashBoundCSR(snapshot, device, begin)
+		err = flashBoundCSR(snapshot, device, begin, func(attachment string) error {
+			transfer.State.Phase = csrOTACommitting
+			transfer.State.TargetIdentitySHA256 = attachment
+			return saveFirmwareRecoveryState(transfer.State)
+		})
 	} else {
 		err = flashBoundExtendedCSR(snapshot, device, protocol, func(identity csrExtendedIdentity) error {
 			fingerprint := extendedRecoveryIdentity(identity)
@@ -1921,6 +1951,9 @@ func cmdInstallForSelection(args []string, validateTarget func() error, expected
 		})
 	}
 	if err != nil {
+		if errors.Is(err, errCSRCommitUnconfirmed) {
+			die("firmware %s was written and committed but is not confirmed: %v; the recovery record is kept, so run the same install command again to check the version without rewriting", manifest.Version, err)
+		}
 		die("firmware transfer stopped: %v", err)
 	}
 	if err := clearFirmwareRecoveryState(); err != nil {
@@ -2092,7 +2125,7 @@ func die(format string, args ...any) {
 
 // flashBoundCSR consumes only sealed bytes and the captured USB attachment.
 // It never rediscovers a target by PID after the user's confirmation.
-func flashBoundCSR(snapshot *firmwareSnapshot, device USBDevice, begin func() error) error {
+func flashBoundCSR(snapshot *firmwareSnapshot, device USBDevice, begin func() error, commit func(attachment string) error) error {
 	if err := requireHardwareWrites(); err != nil {
 		return err
 	}
@@ -2119,13 +2152,25 @@ func flashBoundCSR(snapshot *firmwareSnapshot, device USBDevice, begin func() er
 	if err := begin(); err != nil {
 		return err
 	}
-	address := byte(8)
-	if isDonglePID(device.ProductID) {
-		address = 1
-	}
+	address := csrOTAAddress(device)
 	updater := NewCsrOtaUpdater(transport, DefaultCsrOtaOptions(), transport.reportSize, address, device.ProductID)
+	updater.recordCommit = func() error {
+		if device.attachment == nil {
+			return errors.New("firmware target has no captured attachment")
+		}
+		return commit(device.attachment.fingerprint)
+	}
 	updater.verifyReattach = func() error {
 		return verifyCSRReattach(device, address, unpacked.Manifest.Version, updater.opts.ReattachWait)
 	}
 	return updater.FlashAll(partitions, version)
+}
+
+// csrOTAAddress is the GNP address that protocol-7 updates and their version
+// readback use: the headset itself, or the dongle for Link products.
+func csrOTAAddress(device USBDevice) byte {
+	if isDonglePID(device.ProductID) {
+		return 1
+	}
+	return 8
 }
