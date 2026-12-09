@@ -328,6 +328,9 @@ type CsrOtaUpdater struct {
 	pendingEvents  []OtaResponse
 	eventPhase     byte // 0: idle, 1: erasing, 2: sending chunks, 3: awaiting verification
 	verifyReattach func() error
+	// recordCommit runs after every partition verified and before the commit
+	// is sent. An error stops the update while the old firmware is active.
+	recordCommit func() error
 }
 
 // CsrOtaOptions are timeouts + tunables. Defaults match what jfwu uses.
@@ -722,6 +725,11 @@ func (u *CsrOtaUpdater) FlashAll(partitions []OtaPartition, version [3]byte) err
 		err := u.flashPartition(p, version)
 		if err != nil {
 			return err
+		}
+	}
+	if u.recordCommit != nil {
+		if err := u.recordCommit(); err != nil {
+			return fmt.Errorf("record firmware commit: %w", err)
 		}
 	}
 
