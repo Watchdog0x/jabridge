@@ -848,6 +848,10 @@ func handleRememberedDeviceAction(event keyEvent, results chan<- actionResult) {
 			return connectRememberedDevice(selection)
 		})
 	case keyAction2:
+		if !canForgetRememberedDevices() {
+			setStatus("Forgetting remembered devices is not enabled for this dongle", true)
+			return
+		}
 		confirmationKey := fmt.Sprintf("%d:%s", currentSelection, device.deviceName)
 		if !confirmForgetRememberedDevice(time.Now(), confirmationKey) {
 			setStatus("WARNING: press 2 again within 10 seconds to forget "+device.deviceName, true)
@@ -2155,9 +2159,12 @@ func menuPairedDevices() {
 	if device, err := rememberedDeviceAt(currentSelection); err == nil && device.isConnected {
 		primaryAction = "Enter Disconnect"
 	}
-	actions := []string{"Q Back", "↑/↓ Select", primaryAction, "2 Forget"}
-	if !forgetConfirmUntil.IsZero() && time.Now().Before(forgetConfirmUntil) {
-		actions = []string{"Q Cancel", "2 CONFIRM forget"}
+	actions := []string{"Q Back", "↑/↓ Select", primaryAction}
+	if canForgetRememberedDevices() {
+		actions = append(actions, "2 Forget")
+		if !forgetConfirmUntil.IsZero() && time.Now().Before(forgetConfirmUntil) {
+			actions = []string{"Q Cancel", "2 CONFIRM forget"}
+		}
 	}
 	drawSplitActionBar(actions[:1], actions[1:])
 }

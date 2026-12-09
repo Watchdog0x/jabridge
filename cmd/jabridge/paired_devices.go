@@ -103,6 +103,9 @@ func forgetRememberedDevice(index int) error {
 	if err != nil {
 		return err
 	}
+	if !supportsRememberedForget(dongle.productID) {
+		return fmt.Errorf("forgetting remembered devices is not enabled for PID 0x%04x: %w", dongle.productID, ErrNotSupported)
+	}
 	device, err := rememberedDeviceAt(index)
 	if err != nil {
 		return err

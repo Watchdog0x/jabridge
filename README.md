@@ -43,11 +43,14 @@ Equalizer, noise button cycle and power saving can be changed when your device
 answers those controls and matches Jabra model data. These controls have not
 been fully tested on hardware. See the [control test steps](docs/TEST_EVOLVE3_CONTROLS.md).
 
-Link 380c `24c9` ([pairing guide](docs/TEST_LINK380C.md)) and Link 390 `2e56`
+Link 370 `245e` supports Find headset, fresh pairing, and remembered device
+connect and disconnect after hardware testing with Evolve2 65 Flex and Evolve
+75 (forgetting remembered devices and factory reset remain off). Link 380c
+`24c9` ([pairing guide](docs/TEST_LINK380C.md)) and Link 390 `2e56`
 ([Link 390 2e56 pairing guide](docs/TEST_LINK390_2E56.md)) support Find headset
 and fresh pairing without a test option after users reported successful pairing
 with Evolve2 85. Remembered device changes and factory reset remain limited on
-both dongles, while supported dongle settings can be edited with read before
+those dongles, while supported dongle settings can be edited with read before
 write and readback checks.
 
 Supported catalog settings and discovered camera controls can be edited through
@@ -74,7 +77,7 @@ Package maintainers can [let their package manager handle updates and setup](doc
 
 ## Thank you
 
-Thanks to [am4c130d](https://github.com/am4c130d), [delacor](https://github.com/delacor), [Danfro](https://github.com/Danfro), [keydon](https://github.com/keydon), [zetneteork](https://github.com/zetneteork), [Atem18](https://github.com/Atem18) and everyone helping.
+Thanks to [am4c130d](https://github.com/am4c130d), [delacor](https://github.com/delacor), [Danfro](https://github.com/Danfro), [keydon](https://github.com/keydon), [zetneteork](https://github.com/zetneteork), [Atem18](https://github.com/Atem18), [tiagoslucas](https://github.com/tiagoslucas) and everyone helping.
 
 ## More help
 

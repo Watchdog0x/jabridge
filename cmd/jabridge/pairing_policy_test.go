@@ -16,10 +16,12 @@ func TestPairingPolicyKeepsPermissionsSeparate(t *testing.T) {
 		pid  uint16
 		want pairingPolicy
 	}{
-		{0x24c7, pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true}},
-		{0x24c8, pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true}},
+		{0x245e, pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true}},
+		{0x245d, pairingPolicy{}}, {0x24ae, pairingPolicy{}},
+		{0x24c7, pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true, ForgetWrites: true}},
+		{0x24c8, pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true, ForgetWrites: true}},
 		{0x24c9, pairingPolicy{Reads: true, SearchConnect: true, BoundSearch: true}},
-		{0x2e57, pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true, BoundSearch: true, Wire: searchWireDualMode}},
+		{0x2e57, pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true, ForgetWrites: true, BoundSearch: true, Wire: searchWireDualMode}},
 		{0x2e56, pairingPolicy{Reads: true, SearchConnect: true, BoundSearch: true, Wire: searchWireDualMode}},
 		{0x24ca, pairingPolicy{}}, {0x24e9, pairingPolicy{}},
 		{0x2e50, pairingPolicy{}}, {0x2e51, pairingPolicy{}}, {0xffff, pairingPolicy{}},
@@ -32,7 +34,9 @@ func TestPairingPolicyKeepsPermissionsSeparate(t *testing.T) {
 			if got != test.want {
 				t.Fatalf("wrong policy for %04x and retired option %q: %+v, want %+v", test.pid, value, got, test.want)
 			}
-			if supportsExperimentalDongleWrites(test.pid) != test.want.RememberedWrites || supportsValidatedFactoryReset(test.pid) != (test.pid == 0x24c7 || test.pid == 0x24c8) {
+			if supportsExperimentalDongleWrites(test.pid) != test.want.RememberedWrites ||
+				supportsRememberedForget(test.pid) != test.want.ForgetWrites ||
+				supportsValidatedFactoryReset(test.pid) != (test.pid == 0x24c7 || test.pid == 0x24c8) {
 				t.Fatal("pairing enabled unrelated writes", test.pid)
 			}
 		}
@@ -45,6 +49,14 @@ func TestPairingPolicyKeepsPermissionsSeparate(t *testing.T) {
 	}
 	if pairingPolicyFor(nil) != (pairingPolicy{}) || pairingPolicyFor(&jabra_DeviceInfo{productID: 0x24c9}) != (pairingPolicy{}) || pairingPolicyFor(&jabra_DeviceInfo{productID: 0x2e56}) != (pairingPolicy{}) {
 		t.Fatal("a non-dongle was granted dongle permissions")
+	}
+	// Link 370 0x245e allows connect/disconnect on remembered devices, while forget stays blocked.
+	withDeviceState(t, devices{0: {deviceID: 0, instance: "link370", productID: 0x245e, isDongle: true, hidrawPath: "synthetic-no-device"}}, -1, 0)
+	if err := forgetRememberedDevice(0); err == nil || !strings.Contains(err.Error(), "not enabled") {
+		t.Fatalf("Link 370 0x245e allowed forgetRememberedDevice: %v", err)
+	}
+	if canForgetRememberedDevices() {
+		t.Fatal("Link 370 0x245e should not offer Forget in the TUI")
 	}
 }
 

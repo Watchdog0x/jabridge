@@ -209,6 +209,12 @@ func TestSettingEditPolicy(t *testing.T) {
 			t.Fatalf("Link 390 setting %q is not editable", key)
 		}
 	}
+	if !canEditBoolSetting(&jabra_DeviceInfo{isDongle: true, productID: 0x245e}, definition) || !definition.validatedForDongle(0x245e) {
+		t.Fatal("validated Link 370 0x245e auto-pairing setting is not marked validated")
+	}
+	if definition.validatedForDongle(0x245d) || definition.validatedForDongle(0x24ae) {
+		t.Fatal("untested Link 370 variant marked hardware validated")
+	}
 	if !canEditBoolSetting(&jabra_DeviceInfo{isDongle: true, productID: 0x0a17}, definition) {
 		t.Fatal("Link 370 setting is not editable")
 	}

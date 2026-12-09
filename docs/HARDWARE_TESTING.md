@@ -84,11 +84,15 @@ Testing a device does not mean every feature or firmware update has been tested.
 
 | Device |
 | --- |
+| [Jabra Link 370 (`0b0e:245e`)](#jabra-link-370-evolve-75-and-evolve2-65-flex-test) |
+| [Jabra Link 380c (`0b0e:24c9`)](#jabra-link-370-evolve-75-and-evolve2-65-flex-test) |
 | [Jabra Link 380](#link-380-with-evolve2-65) |
 | [Jabra Link 390](#link-390-pairing-and-dongle-write-test) |
 | [Jabra Link 390 (`0b0e:2e56`, with Evolve2 85)](#link-390-2e56-pairing) |
 | [Jabra Evolve2 55 (through Link 390)](#link-390-pairing-and-dongle-write-test) |
 | [Jabra Evolve2 65 (through Link 380)](#link-380-with-evolve2-65) |
+| [Jabra Evolve2 65 Flex (Link dongles, USB, Bluetooth)](#jabra-link-370-evolve-75-and-evolve2-65-flex-test) |
+| [Jabra Evolve 75 (Link dongles, USB, Bluetooth)](#jabra-link-370-evolve-75-and-evolve2-65-flex-test) |
 | [Jabra Evolve2 85](#evolve2-85-noise-control-test) |
 | Jabra Evolve3 85 |
 | Jabra Speak 510 |
@@ -98,6 +102,42 @@ Testing a device does not mean every feature or firmware update has been tested.
 
 Tested another device? [Open an issue](https://github.com/Watchdog0x/jabridge/issues/new)
 with its name, what worked and your debug report so we can add it to this list.
+
+## Jabra Link 370, Evolve 75 and Evolve2 65 Flex test
+
+On 2026-12-09, [@tiagoslucas reported](https://github.com/Watchdog0x/jabridge/pull/77)
+local hardware test results on a Link 370 (`0b0e:245e`, variant `04-0A`,
+firmware `1.87.0`) and a Link 380c (`0b0e:24c9`, variant `04-0C`, firmware
+`1.16.0`) with an Evolve2 65 Flex (`0b0e:2517`, variant `01-82`, firmware
+`1.4.8`) and an Evolve 75 (`0b0e:2465`, variant `01-3D`, firmware `2.38.0`).
+
+Through the Link 370, pairing list reads, headset search, fresh pairing, and
+remembered device connect and disconnect worked with both headsets, including
+switching the connected headset in both directions. The connected headset
+appeared as its own device row with its battery level, and the auto pairing
+setting accepted writes with readback. Through the Link 380c, pairing list
+reads, headset search, and fresh pairing with both headsets worked. The
+connected headset did not appear as a separate device row with battery on that
+dongle, and after one pairing attempt whose completion could not be read back,
+the dongle stopped returning search results until it was unplugged and
+replugged.
+
+Over direct USB, both headsets were detected with battery, variant, and
+firmware; their headset settings read back and a setting write read back;
+button fields were mapped; and their USB audio devices showed output and
+microphone sound controls. The Flex enumerates for control and charging
+without an audio interface while powered off (USB ID `2518` instead of
+`2517`), and the Evolve 75 needs a data USB cable to enumerate at all.
+
+Paired directly with the computer's Bluetooth without a dongle, both headsets
+appeared in the sound controls with output and microphone and readable volumes.
+Those controls stay read only because the device identity cannot be verified
+over plain Bluetooth; headset settings and firmware need USB or a Jabra Link.
+
+Not tested in that report: forgetting remembered devices, factory reset, dongle
+settings writes other than auto pairing on the Link 370, text setting writes,
+physical button presses during calls, firmware updates, audio quality, and
+reconnect behaviour across power cycles.
 
 ## Engage 75 SE USB test
 
