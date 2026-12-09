@@ -63,6 +63,8 @@ func header() {
 		connection = "Scanning devices..."
 	} else if headsetExists && headset.deviceConnection == deviceConnectionType_USB {
 		connection = "Connection: USB"
+	} else if base := wirelessBaseParent(headset); base != nil {
+		connection = "Base: " + base.deviceName
 	} else if dongleExists {
 		connection = "Dongle: " + dongle.deviceName
 	}
@@ -96,14 +98,18 @@ func drawHeadsetStatus(left, right int) {
 	available := max(0, right-left)
 	headset, exists := selectedHeadsetSnapshot()
 	if !exists || controllerWithoutHeadset(headset) {
-		label := "Headset: not detected"
+		label := "Device: not detected"
 		if !firstScanComplete.Load() {
-			label = "Headset: scanning"
+			label = "Device: scanning"
+		} else if exists && controllerWithoutHeadset(headset) {
+			label = "Headset: not detected"
+		} else if _, dongleExists := selectedDongleSnapshot(); dongleExists {
+			label = "Headset: not detected"
 		}
 		screen.setText(row, left, trimToWidth(label, available), styleText)
 		return
 	}
-	label := "Headset: " + headset.deviceName
+	label := displayDeviceKindLabel(headset) + ": " + headset.deviceName
 	battery := headset.batteryStatus
 	if battery == nil || battery.levelInPercent > 100 {
 		screen.setText(row, left, trimToWidth(label, available), styleText)
