@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.10.2 (2026-12-09)
+
+Fix real hardware firmware updates for the Jabra Engage 75 Stereo MS
+(`0b0e:1113`) and the Jabra Evolve2 85 Charging Deskstand (`0b0e:c0df`),
+contributed by `@DigitalCyberSoft` (#80, #81, #82).
+
+Fix Engage 75 firmware updates on real hardware (#80, #82). Jabridge now runs
+the Engage 75 vendor update handshake, removes the wrong `5.7.1` minimum base
+version floor, and compares both base and headset versions before saying there
+is nothing to update. Extra protocol safety guards keep the 64 KB sector
+override on the base only, check USB serial identity after restart, tighten HP
+frame and ACK validation, guard sector ownership across nested flash areas, and
+add 11 new unit test suites.
+
+Fix Evolve2 85 Charging Deskstand firmware updates (#81). The Deskstand
+firmware `.hex` package contains a full flash image including the bootloader
+and trailing words outside the writable area. Jabridge now writes only the
+segments inside the loader's advertised area for the Evolve2 Deskstand
+(`0b0e:c0de`), refuses any segment that crosses an area boundary or overflows
+32 bit address space, keeps all other devices untouched, and adds 6 new unit
+test suites.
+
 ## 1.10.1 (2026-12-09)
 
 Fix a false error message after USB firmware updates on CSR headsets like the
