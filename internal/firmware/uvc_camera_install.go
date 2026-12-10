@@ -155,7 +155,20 @@ func (nativeUVCCameraBackend) Reset(ctx context.Context, device USBDevice, expec
 	if id.hash() != expected.hash() {
 		return cameraCommandNotStarted(errors.New("camera changed before restart"))
 	}
-	_, err = r.exchange(ctx, id.Address, 13, 0x80, []byte{0x12})
+	return restartUVCCamera(ctx, r, id.Address)
+}
+
+// restartUVCCamera restarts the camera the way Jabra's UVC controller does.
+// Its reboot first reads 0x0d/0x11 at the camera's address and then at
+// address 1 (EnterConfigMode), and sends 0x0d/0x12 whatever those reads
+// return. A read that fails stops it before the restart.
+func restartUVCCamera(ctx context.Context, r *sitelRuntime, address byte) error {
+	for _, read := range []byte{address, 1} {
+		if _, err := r.exchange(ctx, read, 13, 0x40, []byte{0x11}); err != nil {
+			return cameraCommandNotStarted(err)
+		}
+	}
+	_, err := r.exchange(ctx, address, 13, 0x80, []byte{0x12})
 	if errors.Is(err, errSitelRejected) || errors.Is(err, errManagementNotSent) {
 		return cameraCommandNotStarted(err)
 	}
