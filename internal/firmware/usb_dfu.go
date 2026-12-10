@@ -225,7 +225,12 @@ func waitDFUBlock(parent context.Context, t dfuControl, intf dfuInterface, final
 // When recovery has already read a busy status, consume its poll interval
 // before issuing another GETSTATUS, just as during an uninterrupted transfer.
 func waitDFUBlockFromStatus(parent context.Context, t dfuControl, intf dfuInterface, final bool, initial *dfuStatus) error {
-	ctx, cancel := context.WithTimeout(parent, 60*time.Second)
+	// Jabra's updater waits up to 120 s for each status reply.
+	budget := 60 * time.Second
+	if final {
+		budget = 120 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 	for {
 		var status dfuStatus
@@ -237,10 +242,11 @@ func waitDFUBlockFromStatus(parent context.Context, t dfuControl, intf dfuInterf
 		}
 		if err != nil {
 			// Link 370 can stop answering GETSTATUS for longer than the USB
-			// request timeout while committing the complete image. Retry only
-			// the final status read, within the existing deadline. A timeout
-			// alone is never success and must never replay DNLOAD or reset.
-			if final && errors.Is(err, unix.ETIMEDOUT) {
+			// request timeout while committing the complete image, and a busy
+			// device can do the same while erasing during a data block. Retry
+			// the status read within the block's deadline. A timeout alone is
+			// never success and must never replay DNLOAD or reset.
+			if errors.Is(err, unix.ETIMEDOUT) {
 				if waitErr := waitDFU(ctx, 100*time.Millisecond); waitErr != nil {
 					return errors.Join(err, waitErr)
 				}
