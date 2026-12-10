@@ -21,6 +21,8 @@ const (
 	sitelIdentityFieldMask    uint8 = sitelIdentityFieldPID | sitelIdentityFieldSerial | sitelIdentityFieldVariant
 )
 
+var errDECTNothingToUpdate = errors.New("nothing to update")
+
 type sitelDECTRecovery struct {
 	HeadsetIdentitySHA256 string `json:"headsetIdentitySha256"`
 	HeadsetImagePID       uint16 `json:"headsetImagePid"`
@@ -522,10 +524,11 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 			return errors.New("engage 75 radio is newer than this archive; refusing a downgrade")
 		}
 		if archive.Engage75 != nil && fresh && dectVersionsMatch(identity, archive) {
-			// Jabra's updater stops as soon as the base runs the archive
-			// version. Checking every component keeps that stop without
-			// leaving a headset that is behind its base stuck there.
-			return fmt.Errorf("engage 75 already runs %s on every component; nothing to update", archive.Manifest.Version)
+			// Jabra's command-line updater stops once the base runs the
+			// archive version, but Jabra Direct always passes -alltargets,
+			// which skips that stop. Jabridge keeps it only when every
+			// component is current, so a headset behind its base still updates.
+			return fmt.Errorf("engage 75 already runs %s on every component; %w", archive.Manifest.Version, errDECTNothingToUpdate)
 		}
 		*state = candidate
 		if err := checkpoint("entering-bootloader"); err != nil {
@@ -793,6 +796,10 @@ func installSitelDECTChecked(snapshot *firmwareSnapshot, accepted bool, validate
 			}
 		}
 	})
+	if errors.Is(err, errDECTNothingToUpdate) {
+		// Nothing was entered or saved, so there is nothing to recover.
+		return err
+	}
 	if err != nil {
 		return fmt.Errorf("DECT update stopped; keep this archive, base and headset for recovery: %w", err)
 	}
