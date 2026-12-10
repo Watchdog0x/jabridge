@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.10.3 (2026-12-10)
+
+Improve PanaCast 20 camera control discovery (Discussion #69, thanks to
+`@Frupla`) and land 11 firmware updater fixes and 5 protocol fixes across
+Engage, Evolve2, Evolve3, Speak2, PanaCast, and USB DFU models (#84, #85, #86,
+#87, #88, #89, #90, #91, #93, #94, #95, #96, contributed by
+`@DigitalCyberSoft`).
+
+Fix PanaCast 20 camera control scanning and CLI access (Discussion #69). Probe
+all default address camera controls before secondary lens address 2 controls,
+isolate transport failure breakers per address so dead address 2 timeouts stop
+after 1 attempt instead of hiding four remaining PanaCast 20 settings, apply
+the same per address breaker in `jabridge debug`, and accept `camera.` as a
+CLI selector prefix alongside `headset.`.
+
+Ship 11 hardened firmware fixes with new unit tests (#84, #85, #86, #87, #88,
+#89, #91, #93, #94, #95, #96): show the Evolve2 Deskstand in `firmware status`,
+`download`, and `verify`; drop the scary recovery wording when Engage 75 is
+already up to date; allow Engage 40 and 50 II sound prompts with older
+versions; send computed image CRCs on Speak2 40 and 55 with strict normal vs
+half swapped order validation; honor package `maxPreloadCount` (`1..10`) on
+Evolve2 75; retry slow USB DFU `GETSTATUS` timeouts after every block; give
+Evolve3 flash erase 60s; drop the 30 minute total timeout on wireless Engage
+55 updates while keeping every step bounded; resend DECT headset mode switch
+up to 60s (10s per request, keeping legacy Pro models single send); read
+`0x0d/0x11` safely before PanaCast 20 restart; and allow PanaCast 40 VBS and
+U30 packages over 2 GiB with a memory headroom check before snapshotting.
+
+Fix five protocol mismatches flagged in #90: stream 52 byte blocks on 64 byte
+HID reports for Protocol 7 CSR updates, query wireless Engage 55 headset
+firmware in mode 3 and sound prompts in mode 1, accept full or 16 bit wrapped
+Evolve3 progress indexes past block 65,540, include the 2 byte language ID in
+Evolve3 `OtaOpWriteFwVersion` writes, and stop waiting for an extra final
+progress event on Protocol 17 voice packs.
+
 ## 1.10.2 (2026-12-09)
 
 Fix real hardware firmware updates for the Jabra Engage 75 Stereo MS
