@@ -1697,8 +1697,11 @@ func usableFirmwareDevices(devices []USBDevice) []USBDevice {
 	result := make([]USBDevice, 0, len(devices))
 	for _, device := range devices {
 		name := strings.ToLower(device.Product)
-		if strings.Contains(name, "deskstand") || strings.Contains(name, "desk stand") ||
-			strings.Contains(name, "charger") || strings.Contains(name, "cradle") {
+		accessory := strings.Contains(name, "deskstand") || strings.Contains(name, "desk stand") ||
+			strings.Contains(name, "charger") || strings.Contains(name, "cradle")
+		// The Evolve2 Deskstand has its own Sitel firmware profile, so keep
+		// accessories that a native installer can update.
+		if _, updatable := sitelProfileForPID(device.ProductID); accessory && (device.VendorID != JabraVendorID || !updatable) {
 			continue
 		}
 		result = append(result, device)
