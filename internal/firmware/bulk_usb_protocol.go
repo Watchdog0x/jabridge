@@ -187,7 +187,9 @@ func transferBulkCamera(ctx context.Context, transport bulkCameraIO, source io.R
 	if err := send(4, nil); err != nil {
 		return err
 	}
-	staged, err := waitFor(22, 20*time.Second)
+	// Jabra's updater gives the camera 60 s to hash a staged file of up to
+	// a few GiB and 20 s to accept the start command.
+	staged, err := waitFor(22, 60*time.Second)
 	if err != nil {
 		return err
 	}
@@ -202,7 +204,7 @@ func transferBulkCamera(ctx context.Context, transport bulkCameraIO, source io.R
 	if err := send(1, fileSize[:]); err != nil {
 		return err
 	}
-	if _, err := waitFor(23, 5*time.Second); err != nil {
+	if _, err := waitFor(23, 20*time.Second); err != nil {
 		return err
 	}
 	data := make([]byte, bulkDataSize)
@@ -253,7 +255,7 @@ func transferBulkCamera(ctx context.Context, transport bulkCameraIO, source io.R
 	if err := send(4, nil); err != nil {
 		return err
 	}
-	staged, err = waitFor(22, 20*time.Second)
+	staged, err = waitFor(22, 60*time.Second)
 	if err != nil {
 		return err
 	}

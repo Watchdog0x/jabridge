@@ -15,7 +15,9 @@ import (
 	"strings"
 )
 
-const maxCameraArchive = int64(2 << 30)
+// The camera's start command carries a 32-bit size (transferBulkCamera), and
+// the 5.12 and 5.14 PanaCast 40 VBS packages are already past 2 GiB.
+const maxCameraArchive = int64(1<<32 - 1)
 
 type bulkCameraProfile struct {
 	Name        string

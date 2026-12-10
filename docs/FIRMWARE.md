@@ -79,7 +79,8 @@ current release checksum for the attached runtime model.
 
 These archives exceed one gigabyte. Payload validation and transfer stream the
 data. The existing 256 MiB limit remains for headset archives; only known bulk
-camera manifests may use a snapshot up to 2 GiB. Nested readers reuse the same
+camera manifests may use a snapshot up to 4 GiB, the largest size the camera's
+transfer command can carry. Nested readers reuse the same
 sealed file, and the menu rechecks the source hash without making another copy.
 The Android payload size, header, full SHA-256 and metadata SHA-256 are checked.
 These checks do not claim to authenticate the embedded vendor signature; the
