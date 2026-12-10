@@ -84,11 +84,27 @@ func (p sitelProfile) validateImages(images []sitelPlannedImage, wanted string) 
 	}
 	for i, image := range images {
 		target, err := strconv.ParseUint(image.File.SitelHidTargetID, 10, 8)
-		if err != nil || byte(target) != p.ImageTargets[i] || image.File.GNPAddress != "1" || image.File.Version != wanted || len(image.Segments) == 0 || image.File.UpdateOrder < 0 || (i > 0 && image.File.UpdateOrder <= images[i-1].File.UpdateOrder) {
+		if err != nil || byte(target) != p.ImageTargets[i] || image.File.GNPAddress != "1" || !sitelImageVersionAllowed(byte(target), image.File.Version, wanted) || len(image.Segments) == 0 || image.File.UpdateOrder < 0 || (i > 0 && image.File.UpdateOrder <= images[i-1].File.UpdateOrder) {
 			return fmt.Errorf("unsupported image order or metadata for %s", p.Name)
 		}
 	}
 	return nil
+}
+
+// Sound prompts can lag the release: the Engage 40 and 50 II 4.2.7 packages
+// ship the 4.1.3 prompts. Each image is still checked against its own manifest
+// version before anything is erased. Firmware and controller images must match
+// the release, because the controller and final checks compare against it.
+func sitelImageVersionAllowed(target byte, version, release string) bool {
+	if version == release {
+		return true
+	}
+	kind, err := sitelAreaKind(target)
+	if err != nil || kind != 3 {
+		return false
+	}
+	_, err = parseVersionTriplet(version)
+	return err == nil
 }
 
 func loadSitelImages(path string) (*BuildVector, []sitelPlannedImage, error) {
