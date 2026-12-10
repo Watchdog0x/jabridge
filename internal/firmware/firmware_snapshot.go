@@ -1,6 +1,7 @@
 package firmware
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -17,6 +18,58 @@ import (
 // bulk-camera manifests may use the larger streamed-archive budget.
 const maxNativeArchive = MaxExpandedArchiveSize
 const firmwareSeals = unix.F_SEAL_WRITE | unix.F_SEAL_GROW | unix.F_SEAL_SHRINK | unix.F_SEAL_SEAL
+const snapshotMemoryReserve = int64(256 << 20)
+
+var snapshotAvailableMemory = readLinuxAvailableMemory
+
+func readLinuxAvailableMemory() (int64, bool) {
+	file, err := os.Open("/proc/meminfo")
+	if err != nil {
+		return 0, false
+	}
+	defer func() { _ = file.Close() }()
+	var memAvail, swapFree int64
+	haveAvail := false
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) < 2 {
+			continue
+		}
+		val, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil || val < 0 {
+			continue
+		}
+		switch fields[0] {
+		case "MemAvailable:":
+			memAvail = val * 1024
+			haveAvail = true
+		case "SwapFree:":
+			swapFree = val * 1024
+		}
+	}
+	if !haveAvail {
+		return 0, false
+	}
+	return memAvail + swapFree, true
+}
+
+// ensureSnapshotMemoryHeadroom checks available RAM plus swap before freezing a
+// multi-gigabyte camera archive into a kernel-sealed memfd so small-RAM hosts
+// fail cleanly instead of triggering the OOM killer.
+func ensureSnapshotMemoryHeadroom(size int64) error {
+	if size <= maxNativeArchive {
+		return nil
+	}
+	avail, ok := snapshotAvailableMemory()
+	if !ok {
+		return nil
+	}
+	if avail < size+snapshotMemoryReserve {
+		return fmt.Errorf("not enough available memory to snapshot %.2f GiB camera archive", float64(size)/float64(1<<30))
+	}
+	return nil
+}
 
 type firmwareSnapshot struct {
 	file   *os.File
@@ -56,6 +109,9 @@ func freezeFirmwareFile(path string) (*firmwareSnapshot, error) {
 		}
 		input = nil
 		return snapshot, nil
+	}
+	if err := ensureSnapshotMemoryHeadroom(info.Size()); err != nil {
+		return nil, err
 	}
 	fd, err := unix.MemfdCreate("jabridge-firmware", unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING)
 	if err != nil {
