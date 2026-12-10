@@ -55,7 +55,7 @@ func (session *csrStageTransfer) transfer(ctx context.Context, stage csrExtended
 	if session.io == nil || (stage.Address != 1 && stage.Address != 4 && stage.Address != 8) || (stage.ReportSize != 63 && stage.ReportSize != 64) || stage.ChunkBytes < 1 || stage.ChunkBytes > stage.ReportSize-11 || stage.Preload == 0 || stage.Preload > 10 || stage.Timeout <= 0 || int64(len(stage.Image)) > MaxExpandedArchiveSize {
 		return errors.New("invalid extended CSR stage configuration")
 	}
-	if stage.Protocol7 && (stage.Address != 1 || stage.ChunkBytes != 52 || stage.Language == 0) {
+	if stage.Protocol7 && (stage.Address != 1 && stage.Address != 8 || stage.ChunkBytes != 52 || stage.Language == 0) {
 		return errors.New("invalid monolithic protocol-7 stage")
 	}
 	if stage.SplitLanguage && (stage.Protocol7 || stage.ChunkBytes != 52 || stage.Language == 0) {

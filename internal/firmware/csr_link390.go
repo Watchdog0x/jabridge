@@ -59,9 +59,15 @@ func loadLink390CSR7Archive(path string) (link390CSR7Image, error) {
 			return link390CSR7Image{}, errors.New("the Link 390 package names an unrelated USB target")
 		}
 	}
+	return csr7SingleImage(manifest, contents, "Link 390")
+}
+
+// csr7SingleImage checks the one-file protocol-7 container shared by the Link
+// 390 and the single-file headsets, and returns its image.
+func csr7SingleImage(manifest *BuildVector, contents map[string][]byte, label string) (link390CSR7Image, error) {
 	file := manifest.Files[0]
 	if filepath.Base(file.Name) != file.Name || file.Partition != 0 || file.SitelHidTargetID != "" || file.Version != manifest.Version || file.Content != "firmware" || file.Target != "headset" || manifest.MaxPreloadCount < 1 || manifest.MaxPreloadCount > 10 {
-		return link390CSR7Image{}, errors.New("unsupported Link 390 monolithic image metadata")
+		return link390CSR7Image{}, fmt.Errorf("unsupported %s monolithic image metadata", label)
 	}
 	updater := strings.Split(manifest.MinFirmwareUpdaterAppVersion, ".")
 	if len(updater) != 4 {
@@ -75,7 +81,7 @@ func loadLink390CSR7Archive(path string) (link390CSR7Image, error) {
 	}
 	language, err := strconv.ParseUint(file.Language.ID, 0, 16)
 	if err != nil || language != 0x0409 {
-		return link390CSR7Image{}, errors.New("this candidate requires one unambiguous English Link 390 image")
+		return link390CSR7Image{}, fmt.Errorf("this candidate requires one unambiguous English %s image", label)
 	}
 	version, err := parseVersionTriplet(manifest.Version)
 	if err != nil {
@@ -88,7 +94,7 @@ func loadLink390CSR7Archive(path string) (link390CSR7Image, error) {
 	if file.CRC != "" {
 		want, err := parseHexCRC(file.CRC)
 		if err != nil || csrImageCRC(data) != want {
-			return link390CSR7Image{}, errors.New("the Link 390 image CRC mismatch")
+			return link390CSR7Image{}, fmt.Errorf("the %s image CRC mismatch", label)
 		}
 	}
 	return link390CSR7Image{Data: data, Version: version, Language: uint16(language), Preload: uint16(manifest.MaxPreloadCount)}, nil
@@ -102,6 +108,10 @@ func validateCSRInstallArchive(path string, protocol int) error {
 		}
 		if isLink390BinaryManifest(manifest) {
 			_, err := loadLink390CSR7Archive(path)
+			return err
+		}
+		if isCSR7HeadsetBinaryManifest(manifest) {
+			_, err := loadCSR7HeadsetArchive(path)
 			return err
 		}
 		return validateNativeCSRArchive(path)
@@ -130,8 +140,14 @@ func containsProtocol(protocols []byte, want byte) bool {
 // Commit-started recovery only observes runtime metadata. It never erases,
 // replays commit or sends configuration-end to force a restart.
 func runLink390CSR7Update(ctx context.Context, backend csrExtendedBackend, image link390CSR7Image, phase, expectedIdentity string, checkpoint func(csrExtendedIdentity, string) error, progress func(uint32, uint32)) error {
-	if backend == nil || checkpoint == nil || len(image.Data) == 0 || image.Language != 0x409 || image.Preload < 1 || image.Preload > 10 || phase != "" && phase != csr7Transferring && phase != csr7Committing {
-		return errors.New("incomplete Link 390 firmware plan")
+	return runCSR7SingleImageUpdate(ctx, backend, image, phase, expectedIdentity, checkpoint, progress, validateCSR7Connection, "Link 390")
+}
+
+// runCSR7SingleImageUpdate sends a one-file protocol-7 image to the endpoint
+// validate accepts, at that endpoint's own GNP address.
+func runCSR7SingleImageUpdate(ctx context.Context, backend csrExtendedBackend, image link390CSR7Image, phase, expectedIdentity string, checkpoint func(csrExtendedIdentity, string) error, progress func(uint32, uint32), validate func(csrExtendedConnection) error, label string) error {
+	if backend == nil || checkpoint == nil || validate == nil || len(image.Data) == 0 || image.Language != 0x409 || image.Preload < 1 || image.Preload > 10 || phase != "" && phase != csr7Transferring && phase != csr7Committing {
+		return fmt.Errorf("incomplete %s firmware plan", label)
 	}
 	if _, err := otaChunkCountForPayload(len(image.Data), 52, false); err != nil {
 		return err
@@ -151,7 +167,7 @@ func runLink390CSR7Update(ctx context.Context, backend csrExtendedBackend, image
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := validateCSR7Connection(connection); err != nil {
+	if err := validate(connection); err != nil {
 		return err
 	}
 	original := connection.Identity
@@ -160,7 +176,7 @@ func runLink390CSR7Update(ctx context.Context, backend csrExtendedBackend, image
 	}
 	wanted := fmt.Sprintf("%d.%d.%d", image.Version[0], image.Version[1], image.Version[2])
 	if original.Language != 0 && original.Language != image.Language {
-		return errors.New("the Link 390 image does not match the device language")
+		return fmt.Errorf("the %s image does not match the device language", label)
 	}
 	if original.Version == wanted {
 		return nil
@@ -170,9 +186,9 @@ func runLink390CSR7Update(ctx context.Context, backend csrExtendedBackend, image
 			return err
 		}
 		session := &csrStageTransfer{io: connection.IO}
-		stage := csrExtendedStage{Partition: 0, Image: image.Data, Version: image.Version, Address: 1, ReportSize: connection.ReportSize, ChunkBytes: 52, Preload: image.Preload, Timeout: 30 * time.Second, Protocol7: true, Language: image.Language}
+		stage := csrExtendedStage{Partition: 0, Image: image.Data, Version: image.Version, Address: connection.Address, ReportSize: connection.ReportSize, ChunkBytes: 52, Preload: image.Preload, Timeout: 30 * time.Second, Protocol7: true, Language: image.Language}
 		if err := session.transfer(ctx, stage, progress); err != nil {
-			return fmt.Errorf("the Link 390 transfer stopped; recovery record kept: %w", err)
+			return fmt.Errorf("the %s transfer stopped; recovery record kept: %w", label, err)
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -200,7 +216,7 @@ func runLink390CSR7Update(ctx context.Context, backend csrExtendedBackend, image
 	if err := verify.Err(); err != nil {
 		return fmt.Errorf("firmware commit could not be confirmed before the deadline; recovery record kept: %w", err)
 	}
-	if err := validateCSR7Connection(connection); err != nil {
+	if err := validate(connection); err != nil {
 		return err
 	}
 	after := connection.Identity

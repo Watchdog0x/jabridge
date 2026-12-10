@@ -1866,6 +1866,9 @@ func cmdInstallForSelection(args []string, validateTarget func() error, expected
 	if err := checkLink390FirmwareOptIn(protocol, manifest, device.ProductID); err != nil {
 		die("firmware support: %v", err)
 	}
+	if err := checkCSR7HeadsetFirmwareOptIn(protocol, manifest); err != nil {
+		die("firmware support: %v", err)
+	}
 	err = validateCSRInstallArchive(path, protocol)
 	if err != nil {
 		die("firmware image checks: %v", err)
@@ -1879,7 +1882,7 @@ func cmdInstallForSelection(args []string, validateTarget func() error, expected
 	if previousErr == nil && previous.USBPort != "" && previous.USBPort != port {
 		die("reconnect the device to its original USB port for recovery")
 	}
-	if transfer.Recovery && previousErr == nil && previous.Phase == csrOTACommitting && protocol == 7 && !isLink390BinaryManifest(manifest) {
+	if transfer.Recovery && previousErr == nil && previous.Phase == csrOTACommitting && protocol == 7 && !isLink390BinaryManifest(manifest) && !isCSR7HeadsetBinaryManifest(manifest) {
 		if validateTarget != nil {
 			if err := validateTarget(); err != nil {
 				die("firmware target changed: %v", err)
@@ -1935,6 +1938,8 @@ func cmdInstallForSelection(args []string, validateTarget func() error, expected
 	begin := func() error { return saveFirmwareRecoveryState(transfer.State) }
 	if protocol == 7 && isLink390BinaryManifest(manifest) {
 		err = flashBoundLink390CSR7(snapshot, device, transfer, previous)
+	} else if protocol == 7 && isCSR7HeadsetBinaryManifest(manifest) {
+		err = flashBoundCSR7Headset(snapshot, device, transfer, previous)
 	} else if protocol == 7 {
 		err = flashBoundCSR(snapshot, device, begin, func(attachment string) error {
 			transfer.State.Phase = csrOTACommitting
