@@ -62,24 +62,30 @@ var definitionWriteIO = realDefinitionWriteIO
 
 // videoProbePropertyNames is the discovery probe list run for direct USB Video
 // devices whose public Jabra V4 schema declares zero properties (for example
-// PanaCast 20). Supported properties discovered live can be read and written
-// through propdefs with immediate readback verification.
+// PanaCast 20). Default-address (address 0) properties come before sub-address
+// 2 properties so single-endpoint cameras discover all controls without being
+// delayed or starved by sub-address timeouts. Supported properties discovered
+// live can be read and written through propdefs with immediate readback checks.
 var videoProbePropertyNames = []string{
+	// Default-address camera controls (e.g. PanaCast 20 on GNP destination 1).
 	"runtimeZoomMode",
 	"zoomModeInConfigMode",
+	"fieldOfViewInConfigMode",
+	"powerFrequencyInConfigMode",
+	"backgroundEffects",
+	"allow4KEnabled",
+	"cameraStatus",
+	"peopleCount",
+	// Sub-address 2 camera controls (e.g. multi-endpoint video bars).
 	"hdrEnabled",
 	"runtimeZoomMode2",
 	"zoomMode2InConfigMode",
-	"fieldOfViewInConfigMode",
 	"fieldOfView2InConfigMode",
 	"cameraVideoFlicker",
-	"powerFrequencyInConfigMode",
 	"cameraTransitionStyle",
 	"whiteboardZoomEnabled",
 	"intelligentZoomLatency",
 	"contrastEnhancementEnabled",
-	"backgroundEffects",
-	"allow4KEnabled",
 	"imageBrightness",
 	"imageContrast",
 	"imageSaturation",
@@ -472,7 +478,8 @@ func readDefinitionSettingsSnapshotCandidates(device *jabra_DeviceInfo, scope se
 		err     error
 	}
 	cache := map[definitionReadKey]result{}
-	failures := 0
+	addrFailures := map[byte]int{}
+	anySuccess := false
 	cached := propdefs.AddressedQuerierFunc(func(address, class, op byte, request []byte) ([]byte, error) {
 		key := definitionReadKey{address, class, op, string(request)}
 		answer, found := cache[key]
@@ -482,12 +489,13 @@ func readDefinitionSettingsSnapshotCandidates(device *jabra_DeviceInfo, scope se
 			if answer.err != nil {
 				// Clean GNP NAKs mean the device answered and does not support
 				// this optional property; only transport/timeout errors count
-				// toward aborting the remaining scan.
+				// toward skipping that address or aborting a hung scan.
 				if !isGNPNAKError(answer.err) {
-					failures++
+					addrFailures[address]++
 				}
 			} else {
-				failures = 0
+				addrFailures[address] = 0
+				anySuccess = true
 			}
 		}
 		return answer.payload, answer.err
@@ -496,8 +504,22 @@ func readDefinitionSettingsSnapshotCandidates(device *jabra_DeviceInfo, scope se
 	start := time.Now()
 	var rows []deviceSettingValue
 	for _, candidate := range candidates {
-		if failures >= definitionSnapshotFailures || time.Since(start) > definitionSnapshotBudget {
+		if time.Since(start) > definitionSnapshotBudget {
 			break
+		}
+		if !anySuccess && addrFailures[0] >= definitionSnapshotFailures {
+			break
+		}
+		addr := byte(0)
+		if first, ok := propdefs.FirstQuery(candidate.property); ok {
+			addr = first.Address
+		}
+		limit := definitionSnapshotFailures
+		if candidate.probed && addr != 0 {
+			limit = 1
+		}
+		if addrFailures[addr] >= limit {
+			continue
 		}
 		value, err := propdefs.Read(cached, candidate.property)
 		if err != nil {

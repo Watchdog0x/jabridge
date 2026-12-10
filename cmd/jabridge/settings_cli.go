@@ -243,12 +243,12 @@ func parseSettingSelector(selector string) (settingScope, string, error) {
 	switch prefix {
 	case "dongle":
 		return settingScopeDongle, key, nil
-	case "headset":
+	case "headset", "camera":
 		return settingScopeHeadset, key, nil
 	case "controller":
 		return settingScopeController, key, nil
 	default:
-		return 0, "", fmt.Errorf("unknown settings device %q; use dongle or headset", prefix)
+		return 0, "", fmt.Errorf("unknown settings device %q; use dongle, headset, or camera", prefix)
 	}
 }
 

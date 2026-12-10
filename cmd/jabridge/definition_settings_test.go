@@ -789,6 +789,39 @@ func TestDefinitionEmptyCatalogVideoReadOnlyProbe(t *testing.T) {
 	if got := readDefinitionSettingsSnapshotWithAddress(headset, settingScopeHeadset, emptyHeadset, addressedQueryForTest(replies, &calls)); len(got) != 0 || calls != 0 {
 		t.Fatalf("empty non-video device ran probe: rows=%d calls=%d", len(got), calls)
 	}
+
+	// Real PanaCast 20 behavior (Discussion #69): default address 0 answers while
+	// sub-address 2 times out. All default-address controls must still be
+	// discovered, and dead sub-address 2 must stop after a single timeout.
+	p20Replies := map[string][]byte{
+		"0:26/0b/": {1}, // runtimeZoomMode = intelligentZoom
+		"0:13/a6/": {1}, // zoomModeInConfigMode = intelligentZoom
+		"0:13/ca/": {0}, // fieldOfViewInConfigMode = _90deg
+		"0:13/9e/": {0}, // powerFrequencyInConfigMode = automatic
+		"0:13/dc/": {0}, // backgroundEffects = off
+		"0:13/df/": {1}, // allow4KEnabled = true
+		"0:26/1d/": {0}, // cameraStatus = off
+		"0:26/1e/": {2, 0},
+	}
+	addr2Calls := 0
+	p20Query := func(address, class, op byte, request []byte) ([]byte, error) {
+		if address == 2 {
+			addr2Calls++
+			return nil, errors.New("GNP query timed out")
+		}
+		key := fmt.Sprintf("%d:%02x/%02x/%x", address, class, op, request)
+		if payload, ok := p20Replies[key]; ok {
+			return append([]byte(nil), payload...), nil
+		}
+		return nil, errors.New("GNP NAK: 0x01")
+	}
+	p20Rows := readDefinitionSettingsSnapshotWithAddress(cam, settingScopeHeadset, emptyVideo, p20Query)
+	if len(p20Rows) != len(p20Replies) {
+		t.Fatalf("PanaCast 20 default-address rows = %d, want %d", len(p20Rows), len(p20Replies))
+	}
+	if addr2Calls != 1 {
+		t.Fatalf("dead sub-address 2 probe calls = %d, want 1", addr2Calls)
+	}
 }
 
 func TestDefinitionMultiDeviceControllerAndSecondaryAddresses(t *testing.T) {

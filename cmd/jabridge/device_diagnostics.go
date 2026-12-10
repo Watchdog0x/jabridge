@@ -299,23 +299,31 @@ func diagnoseSettings(device *jabra_DeviceInfo, capabilities *modelcatalog.Capab
 		if role != "" {
 			_, partReady = findControlPart(device, role)
 		}
+		failKey := role
+		failLimit := 3
+		if first.Address != 0 {
+			failKey = fmt.Sprintf("%s#%d", role, first.Address)
+			if candidate.probed {
+				failLimit = 1
+			}
+		}
 		switch {
 		case !partReady:
 			check.State = "BLOCKED"
 			check.Detail = "Management endpoint unavailable."
-		case failures[role] >= 3 || time.Now().After(deadline):
+		case failures[role] >= 3 || failures[failKey] >= failLimit || time.Now().After(deadline):
 			check.State = "NOT TESTED"
 			check.Detail = "Stopped after repeated read failures or the read-time budget."
 		default:
 			value, err := propdefs.Read(addressedQuery, candidate.property)
 			if err != nil {
 				if !isGNPNAKError(err) {
-					failures[role]++
+					failures[failKey]++
 				}
 				check.State = "FAIL"
 				check.Detail = protocolDiagnosticError(err)
 			} else {
-				failures[role] = 0
+				failures[failKey] = 0
 				row, ok := definitionSettingRowForCandidate(device, scope, candidate, capabilities, value)
 				if !ok {
 					check.State = "FAIL"

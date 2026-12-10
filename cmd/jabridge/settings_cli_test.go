@@ -11,6 +11,10 @@ func TestParseSettingSelector(t *testing.T) {
 	if err != nil || scope != settingScopeHeadset || key != "sidetone" {
 		t.Fatalf("headset selector = %v, %q, %v", scope, key, err)
 	}
+	scope, key, err = parseSettingSelector("camera.runtime-zoom-mode")
+	if err != nil || scope != settingScopeHeadset || key != "runtime-zoom-mode" {
+		t.Fatalf("camera selector = %v, %q, %v", scope, key, err)
+	}
 	if _, _, err := parseSettingSelector("sidetone"); err == nil {
 		t.Fatal("selector without device was accepted")
 	}
