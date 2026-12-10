@@ -317,10 +317,11 @@ type sitelDECTPrepared struct {
 }
 
 var (
-	sitelDECTModeSwitchTimeout     = 30 * time.Second
-	sitelDECTModeSwitchSettle      = time.Second
-	sitelDECTModeSwitchPollTimeout = 3 * time.Second
-	sitelDECTModeSwitchPollGap     = 100 * time.Millisecond
+	sitelDECTModeSwitchTimeout        = 60 * time.Second
+	sitelDECTModeSwitchRequestTimeout = 10 * time.Second
+	sitelDECTModeSwitchSettle         = time.Second
+	sitelDECTModeSwitchPollTimeout    = 3 * time.Second
+	sitelDECTModeSwitchPollGap        = 100 * time.Millisecond
 )
 
 func dectInstallPhase(phase string) string {
@@ -430,9 +431,16 @@ func prepareSitelDECTTransferPolicy(ctx context.Context, backend sitelDECTBacken
 					cancel()
 					return nil, fmt.Errorf("prepare DECT endpoint (address %d, op 0x00): DECT base is still in application mode", address)
 				}
+				// Like Jabra's updater and the Engage 75 path, re-send the
+				// switch for non-legacy DECT headsets while they still report
+				// Main mode. Legacy Pro models and preview stay single-send.
+				resend := !preview && address == dectHeadsetAddress && !archive.Profile.Legacy
 				delay := sitelDECTModeSwitchPollGap
-				if !switched {
-					if _, err := peer.request(ready, 5, []byte{3}); err != nil {
+				if !switched || resend {
+					switchCtx, stopSwitch := context.WithTimeout(ready, sitelDECTModeSwitchRequestTimeout)
+					_, err = peer.request(switchCtx, 5, []byte{3})
+					stopSwitch()
+					if err != nil && (!switched || (!errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, errSitelRejected)) || ready.Err() != nil || ctx.Err() != nil) {
 						cancel()
 						return nil, fmt.Errorf("prepare DECT endpoint (address %d, mode switch, op 0x05): %w", address, err)
 					}
