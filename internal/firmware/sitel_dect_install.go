@@ -315,7 +315,7 @@ type sitelDECTPrepared struct {
 }
 
 var (
-	sitelDECTModeSwitchTimeout     = 30 * time.Second
+	sitelDECTModeSwitchTimeout     = 60 * time.Second
 	sitelDECTModeSwitchSettle      = time.Second
 	sitelDECTModeSwitchPollTimeout = 3 * time.Second
 	sitelDECTModeSwitchPollGap     = 100 * time.Millisecond
@@ -428,16 +428,16 @@ func prepareSitelDECTTransferPolicy(ctx context.Context, backend sitelDECTBacken
 					cancel()
 					return nil, fmt.Errorf("prepare DECT endpoint (address %d, op 0x00): DECT base is still in application mode", address)
 				}
-				delay := sitelDECTModeSwitchPollGap
-				if !switched {
-					if _, err := peer.request(ready, 5, []byte{3}); err != nil {
-						cancel()
-						return nil, fmt.Errorf("prepare DECT endpoint (address %d, mode switch, op 0x05): %w", address, err)
-					}
-					switched = true
-					delay = sitelDECTModeSwitchSettle
+				// Like Jabra's updater and the Engage 75 path, send the switch
+				// again while the headset still reports Main mode. A repeated
+				// switch that gets no reply is followed by another poll.
+				_, err = peer.request(ready, 5, []byte{3})
+				if err != nil && (!switched || !errors.Is(err, context.DeadlineExceeded) || ready.Err() != nil) {
+					cancel()
+					return nil, fmt.Errorf("prepare DECT endpoint (address %d, mode switch, op 0x05): %w", address, err)
 				}
-				if err := backend.sleep(ready, delay); err != nil {
+				switched = true
+				if err := backend.sleep(ready, sitelDECTModeSwitchSettle); err != nil {
 					cancel()
 					return nil, fmt.Errorf("prepare DECT endpoint (address %d, wait for bootloader mode): %w", address, err)
 				}
