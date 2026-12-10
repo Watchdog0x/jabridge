@@ -2001,10 +2001,26 @@ func validateNativeCSRArchive(path string) error {
 	if len(partitions) == 0 {
 		return errors.New("archive has no usable CSR/GNP partitions")
 	}
+	// The manifest CRCs only catch a corrupt image here; Jabra's updater never
+	// reads them. The Speak2 40/55 packages list them with the 16-bit halves
+	// swapped, and their footer value matches neither order, so the footer may
+	// differ only when every other partition uses the swapped order. Installs
+	// still need the official catalog checksum for the whole archive.
+	swapped, footerOdd := 0, false
 	for _, partition := range partitions {
-		if csrImageCRC(partition.Data) != partition.CRC32 {
+		crc := csrImageCRC(partition.Data)
+		switch {
+		case partition.CRC32 == crc<<16|crc>>16:
+			swapped++
+		case partition.CRC32 == crc:
+		case partition.ID == 254:
+			footerOdd = true
+		default:
 			return fmt.Errorf("partition %d image CRC does not match the manifest", partition.ID)
 		}
+	}
+	if footerOdd && (swapped == 0 || swapped != len(partitions)-1) {
+		return errors.New("partition 254 image CRC does not match the manifest")
 	}
 	return nil
 }
