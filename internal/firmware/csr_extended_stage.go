@@ -254,6 +254,12 @@ func (s *csrStageTransfer) query(ctx context.Context, class, opcode byte) ([]byt
 
 func (s *csrStageTransfer) waitEvent(ctx context.Context, opcode byte, matches func([]byte) bool) error {
 	timeout := s.stage.Timeout
+	if opcode == OtaEventFlashEraseDone {
+		// Jabra's OTA updaters allow 60 s for the erase on protocols 16 and
+		// 17 too, and Evolve3 images are several times the size of any CSR
+		// image flashed so far.
+		timeout = max(timeout, 60*time.Second)
+	}
 	if s.stage.Protocol7 || s.stage.SplitLanguage {
 		// Vendor ProtocolConfiguration defaults for this new path. Existing
 		// extended paths retain their previous timeout policy.
