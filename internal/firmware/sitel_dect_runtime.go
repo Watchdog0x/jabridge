@@ -256,7 +256,7 @@ type sitelDECTBackend interface {
 	sleep(context.Context, time.Duration) error
 }
 
-// vendor selects Jabra's own Engage 75 and 65 sequence (engage75_vendor.go).
+// vendor selects Jabra's own Engage 75, 65 and 45 SE sequence (engage75_vendor.go).
 // Only the ordinary installer sets it; the compatibility preview keeps its own.
 type nativeSitelDECTBackend struct{ vendor bool }
 

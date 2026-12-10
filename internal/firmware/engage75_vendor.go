@@ -19,20 +19,32 @@ import (
 // its device table gives every Engage 65 PID the same update entries as the
 // Engage 75 (gnp_write entry, dockable headset). The Engage 65 has no display
 // and no Bluetooth radio, so only the base and headset steps apply to it.
+//
+// The Engage 45 SE (update-mode PID 0x1125) gets the same treatment. Jabra's
+// target builder sends it down its generic branch rather than the 0x1111 and
+// 0x1119 one, but that ends with the same four targets at the same addresses,
+// its device table entry matches the Engage 65's, and nothing else in the
+// sequence checks its PID.
 
 // engage65BootPID is the Engage 65 / 65 SE update-mode PID.
 const engage65BootPID uint16 = 0x1119
 
+// engage45SEBootPID is the Engage 45 SE update-mode PID.
+const engage45SEBootPID uint16 = 0x1125
+
 // vendorSequence reports whether Jabra's updater runs this model through the
 // sequence below.
 func (p sitelDECTProfile) vendorSequence() bool {
-	return p.BootPID == engage75Profile.BootPID || p.BootPID == engage65BootPID
+	return p.BootPID == engage75Profile.BootPID || p.BootPID == engage65BootPID || p.BootPID == engage45SEBootPID
 }
 
 // vendorModel names a model on that sequence in its errors.
 func (p sitelDECTProfile) vendorModel() string {
-	if p.BootPID == engage65BootPID {
+	switch p.BootPID {
+	case engage65BootPID:
 		return "engage 65"
+	case engage45SEBootPID:
+		return "engage 45 se"
 	}
 	return "engage 75"
 }

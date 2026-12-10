@@ -673,7 +673,7 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 	identity, err := post.runtime(ctx, device, archive)
 	// The headset and radio re-register with the base after both restart; give
 	// them a few identity windows before calling the restart a failure. The
-	// Engage 65 has no radio to wait for.
+	// Engage 65 and 45 SE have no radio to wait for.
 	for attempt := 1; archive.Profile.vendorSequence() && attempt < engage75PostRestartAttempts && ctx.Err() == nil; attempt++ {
 		if err != nil {
 			if errors.Is(err, ErrDECTInspectionChanged) {
