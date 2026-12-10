@@ -628,14 +628,17 @@ func (u *CsrOtaUpdater) flashPartition(p OtaPartition, version [3]byte) error {
 	if err != nil {
 		return fmt.Errorf("partition %d: %w", p.ID, err)
 	}
-	crcPayload, err := otaCRCHeader(p.CRC32, count, uint16(u.preloadCount()), false)
+	// Jabra's updater sends the CRC of the bytes it streams and never reads the
+	// manifest value, which some packages list with its 16-bit halves swapped.
+	crc := csrImageCRC(p.Data)
+	crcPayload, err := otaCRCHeader(crc, count, uint16(u.preloadCount()), false)
 	if err != nil {
 		return fmt.Errorf("partition %d: %w", p.ID, err)
 	}
 	maxChunk := u.reportSize - 11 // 11-byte header, rest is data
 	chunks := splitChunksSized(p.Data, maxChunk)
 	fmt.Fprintf(os.Stderr, "[csr-ota] partition %d: %d bytes in %d chunks, crc=0x%08x\n",
-		p.ID, len(p.Data), len(chunks), p.CRC32)
+		p.ID, len(p.Data), len(chunks), crc)
 
 	sz := u.reportSize
 	src := u.srcAddr
