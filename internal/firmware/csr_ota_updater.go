@@ -339,6 +339,7 @@ type CsrOtaOptions struct {
 	EraseTimeout  time.Duration // wait for flashEraseDone after sendOtaStart
 	VerifyTimeout time.Duration // wait for verifyStatus at end of partition
 	ReattachWait  time.Duration // wait for device to come back after flash
+	Preload       int           // package maxPreloadCount; 0 = OtaPreloadCount
 }
 
 // DefaultCsrOtaOptions returns timeouts calibrated from the live capture —
@@ -603,13 +604,23 @@ func (u *CsrOtaUpdater) initQuery(address, class, op byte, timeout time.Duration
 	return OtaResponse{}, errors.New("device identity query timed out")
 }
 
+// preloadCount is the package's maxPreloadCount when it is 1-10, as Jabra's
+// OTA controller batches by it (the Evolve2 75 packages say 6), and
+// OtaPreloadCount otherwise.
+func (u *CsrOtaUpdater) preloadCount() int {
+	if u.opts.Preload >= 1 && u.opts.Preload <= OtaPreloadCount {
+		return u.opts.Preload
+	}
+	return OtaPreloadCount
+}
+
 // flashPartition runs the full 10-step sequence for a single partition.
 // Sequence from the capture, reproduced exactly:
 //
 //  1. selectPartition(id)         → wait ACK
 //  2. sendOtaStart                → wait ACK + flashEraseDone event
-//  3. writeCrc(crc, chunks, 10)   → wait ACK
-//  4. stream chunks bulk          → respect preload (pause after 10)
+//  3. writeCrc(crc, chunks, P)    → wait ACK (P = preloadCount())
+//  4. stream chunks bulk          → respect preload (pause after P)
 //  5. wait verifyStatus event
 //  6. writeSoftwareVersion        → wait ACK
 func (u *CsrOtaUpdater) flashPartition(p OtaPartition, version [3]byte) error {
@@ -617,7 +628,7 @@ func (u *CsrOtaUpdater) flashPartition(p OtaPartition, version [3]byte) error {
 	if err != nil {
 		return fmt.Errorf("partition %d: %w", p.ID, err)
 	}
-	crcPayload, err := otaCRCHeader(p.CRC32, count, uint16(OtaPreloadCount), false)
+	crcPayload, err := otaCRCHeader(p.CRC32, count, uint16(u.preloadCount()), false)
 	if err != nil {
 		return fmt.Errorf("partition %d: %w", p.ID, err)
 	}
@@ -653,7 +664,7 @@ func (u *CsrOtaUpdater) flashPartition(p OtaPartition, version [3]byte) error {
 	// waits for preloadProgress whenever chunkIndex % preload == 0, including
 	// chunk 0. A missing preload event is fatal in jfwu, so fail here too instead
 	// of silently overrunning the dongle's small OTA buffer.
-	preload := OtaPreloadCount // 10
+	preload := u.preloadCount()
 	for i, chunk := range chunks {
 		if err := u.tr.Write(buildWriteBlockFull(src, uint16(i), chunk, sz)); err != nil {
 			return fmt.Errorf("partition %d chunk %d: %w", p.ID, i, err)

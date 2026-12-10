@@ -2153,7 +2153,9 @@ func flashBoundCSR(snapshot *firmwareSnapshot, device USBDevice, begin func() er
 		return err
 	}
 	address := csrOTAAddress(device)
-	updater := NewCsrOtaUpdater(transport, DefaultCsrOtaOptions(), transport.reportSize, address, device.ProductID)
+	opts := DefaultCsrOtaOptions()
+	opts.Preload = unpacked.Manifest.MaxPreloadCount
+	updater := NewCsrOtaUpdater(transport, opts, transport.reportSize, address, device.ProductID)
 	updater.recordCommit = func() error {
 		if device.attachment == nil {
 			return errors.New("firmware target has no captured attachment")
