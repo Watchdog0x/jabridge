@@ -56,10 +56,10 @@ func TestOTAChunkCountBoundaries(t *testing.T) {
 		want         uint32
 	}{
 		{1, 63, false, 1}, {52, 63, false, 1}, {53, 63, false, 2},
-		{53, 64, false, 1}, {54, 64, false, 2},
+		{52, 64, false, 1}, {53, 64, false, 2},
 		{65535 * 52, 63, false, 65535}, {65535*52 + 1, 63, false, 0},
 		{65535*52 + 1, 63, true, 65536},
-		{3700072, 63, true, 71156}, {3700072, 64, true, 69813},
+		{3700072, 63, true, 71156}, {3700072, 64, true, 71156},
 		{0, 63, false, 0}, {-1, 63, true, 0}, {1, 11, false, 0}, {1, 65, true, 0},
 	} {
 		t.Run(fmt.Sprintf("%d/%d/%t", test.size, test.report, test.extended), func(t *testing.T) {

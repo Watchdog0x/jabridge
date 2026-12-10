@@ -97,10 +97,10 @@ func (session *csrStageTransfer) transfer(ctx context.Context, stage csrExtended
 			return fmt.Errorf("CSR block %d: %w", logical, err)
 		}
 		session.sent++
-		if logical%uint32(stage.Preload) == 0 || (stage.Protocol7 || stage.SplitLanguage) && logical+1 == count {
+		if logical%uint32(stage.Preload) == 0 || stage.Protocol7 && logical+1 == count {
 			match := func(body []byte) bool {
-				got, bits, err := decodeOTAPreload(body)
-				return err == nil && (bits == 32 && got == logical || bits == 16 && got == uint32(uint16(logical)))
+				got, _, err := decodeOTAPreload(body)
+				return err == nil && (got == logical || got == uint32(uint16(logical)))
 			}
 			if err := session.waitEvent(ctx, OtaEventPreloadProgress, match); err != nil {
 				return fmt.Errorf("CSR progress at block %d: %w", logical, err)
@@ -114,7 +114,7 @@ func (session *csrStageTransfer) transfer(ctx context.Context, stage csrExtended
 		return err
 	}
 	version := append([]byte(nil), stage.Version[:]...)
-	if stage.Protocol7 || stage.SplitLanguage {
+	if stage.Language != 0 || stage.Protocol7 || stage.SplitLanguage {
 		version = append(version, byte(stage.Language), byte(stage.Language>>8))
 	}
 	return session.command(ctx, OtaOpWriteFwVersion, version)

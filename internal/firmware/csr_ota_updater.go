@@ -635,7 +635,7 @@ func (u *CsrOtaUpdater) flashPartition(p OtaPartition, version [3]byte) error {
 	if err != nil {
 		return fmt.Errorf("partition %d: %w", p.ID, err)
 	}
-	maxChunk := u.reportSize - 11 // 11-byte header, rest is data
+	maxChunk := extendedCSRChunkBytes // 52 data bytes on both 63- and 64-byte HID reports
 	chunks := splitChunksSized(p.Data, maxChunk)
 	fmt.Fprintf(os.Stderr, "[csr-ota] partition %d: %d bytes in %d chunks, crc=0x%08x\n",
 		p.ID, len(p.Data), len(chunks), crc)

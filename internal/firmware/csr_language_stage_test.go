@@ -22,7 +22,7 @@ func (peer *languageStagePeer) Write(ctx context.Context, raw []byte) error {
 	if len(raw) > 6 && raw[5] == 0x0f && raw[6] == OtaOpWriteFwVersion {
 		peer.versionWrites++
 		wanted := []byte{0, 2, 1, byte(peer.language), byte(peer.language >> 8)}
-		if peer.withholdFinal || peer.state != 3 || uint32(peer.next) != peer.count || int(raw[4]&0x3f) != 11 || !bytes.Equal(raw[7:12], wanted) {
+		if peer.state != 3 || uint32(peer.next) != peer.count || int(raw[4]&0x3f) != 11 || !bytes.Equal(raw[7:12], wanted) {
 			return errors.New("wrong voice-pack version, LCID, or ordering")
 		}
 		peer.finished = true
@@ -36,26 +36,23 @@ func (peer *languageStagePeer) Write(ctx context.Context, raw []byte) error {
 	if len(raw) > 6 && raw[6] == OtaOpWriteBlock && uint32(peer.next) == peer.count && !peer.withholdFinal && (peer.next-1)%10 != 0 {
 		index := make([]byte, 4)
 		binary.LittleEndian.PutUint32(index, uint32(peer.next-1))
-		// Verification may already be queued. The transfer must still wait for
-		// this final progress event before it can write a version.
 		peer.queue = append(peer.queue, peer.event(OtaEventPreloadProgress, index...))
 	}
 	return nil
 }
 
-func TestCSR17LanguageRequiresFinalBatchACKAndPerFileVersion(t *testing.T) {
+func TestCSR17LanguageSkipsFinalPartialProgressAndWritesPerFileVersion(t *testing.T) {
+	// Protocol 17 voice packs verify all blocks via OtaEventVerifyStatus (0x1c);
+	// real Evolve3 firmware does not emit an extra 0x1b after a final partial
+	// batch, while an extra 0x1b queued ahead of 0x1c is also safely skipped.
 	for _, withheld := range []bool{false, true} {
 		image := bytes.Repeat([]byte{0x51}, 105)
 		peer := &languageStagePeer{csrStagePeer: csrStagePeer{image: image, reportSize: 64, chunkBytes: 52}, language: 0x407, withholdFinal: withheld}
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 		err := transferExtendedCSRStage(ctx, peer, csrExtendedStage{Image: image, Version: [3]byte{0, 2, 1}, Address: 8, ReportSize: 64, ChunkBytes: 52, Preload: 10, Timeout: time.Second, SplitLanguage: true, Language: 0x407}, nil)
 		cancel()
-		if withheld {
-			if err == nil || peer.versionWrites != 0 {
-				t.Fatal("missing last ACK allowed version or success", err, peer.versionWrites)
-			}
-		} else if err != nil || peer.versionWrites != 1 || !peer.finished {
-			t.Fatal("correct language stage failed", err, peer.versionWrites)
+		if err != nil || peer.versionWrites != 1 || !peer.finished {
+			t.Fatalf("withholdFinal=%t: language stage failed: err=%v versionWrites=%d finished=%t", withheld, err, peer.versionWrites, peer.finished)
 		}
 	}
 }

@@ -149,6 +149,13 @@ func prepareSitelOTATransfer(ctx context.Context, peer sitelRequest, archive *si
 	if info.ID != uint32(JabraVendorID)<<16|uint32(sitelOTAImagePID) || info.Mode != 1 {
 		return info, nil, errors.New("wireless Engage endpoint identity or update mode does not match")
 	}
-	images, err := prepareSitelTargets(ctx, peer, archive.Images, info, 1, "4")
+	// Jabra's wireless Engage controller queries headset firmware (target 1)
+	// in mode 3 and sound prompts (target 28) in mode 1.
+	images, err := prepareSitelTargetsWithMode(ctx, peer, archive.Images, info, func(target byte) byte {
+		if target == 1 {
+			return 3
+		}
+		return 1
+	}, "4", false)
 	return info, images, err
 }

@@ -35,9 +35,9 @@ func TestCsrOtaPreloadCountBounds(t *testing.T) {
 }
 
 func TestCsrOtaFlashPartitionHonorsPackagePreload(t *testing.T) {
-	// 13 chunks on a 64-byte report (53 bytes per chunk): preload=6 pauses on
+	// 13 chunks on a 64-byte report (52 bytes per chunk): preload=6 pauses on
 	// chunk indices 0, 6, and 12 (3 preloadProgress events, not 2 as with 10).
-	data := bytes.Repeat([]byte{0x5a}, 13*53)
+	data := bytes.Repeat([]byte{0x5a}, 13*52)
 	crc := csrImageCRC(data)
 	ft := &fakeTransport{
 		replies: [][]byte{

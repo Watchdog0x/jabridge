@@ -66,7 +66,7 @@ func TestExtendedCSRWireTranscript(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := fmt.Sprintf("%x", digest.Sum(nil))
-		want := map[bool]string{false: "ae6e1bcffeda313f85fe5ea6aa76e4043aa76c9324a7db885e9d7c37f1336cbe", true: "c9f3030bd01e5a97474feea28ffc8c9041b1ca709d8fa9bdc333dfd9904a986b"}[split]
+		want := map[bool]string{false: "25da4b67a00922a408986b6994b35b0f8a40e28c3be2047c2c7d6ad3fff972a8", true: "297168e527a78d1ba914843c871ded0da80361bdfd0d58025749e554b7c5c504"}[split]
 		if got != want {
 			t.Fatalf("protocol=%d transcript=%s want=%s", plan.Protocol, got, want)
 		}

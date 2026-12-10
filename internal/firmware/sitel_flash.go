@@ -66,6 +66,10 @@ func prepareSitelTargets(ctx context.Context, peer sitelRequest, images []sitelP
 // advertised area are left out; one that crosses the boundary is refused, and
 // the identity and version checks read the data that is written.
 func prepareSitelTargetsInArea(ctx context.Context, peer sitelRequest, images []sitelPlannedImage, info sitelDeviceInfo, mode byte, address string, areaOnly bool) ([]sitelPreparedImage, error) {
+	return prepareSitelTargetsWithMode(ctx, peer, images, info, func(byte) byte { return mode }, address, areaOnly)
+}
+
+func prepareSitelTargetsWithMode(ctx context.Context, peer sitelRequest, images []sitelPlannedImage, info sitelDeviceInfo, modeForTarget func(byte) byte, address string, areaOnly bool) ([]sitelPreparedImage, error) {
 	var prepared []sitelPreparedImage
 	seen := map[byte]bool{}
 	owners := map[uint32]byte{}
@@ -82,7 +86,7 @@ func prepareSitelTargetsInArea(ctx context.Context, peer sitelRequest, images []
 		if err != nil {
 			return nil, err
 		}
-		body, err := peer.request(ctx, 1, []byte{mode, kind})
+		body, err := peer.request(ctx, 1, []byte{modeForTarget(target), kind})
 		if err != nil {
 			return nil, fmt.Errorf("sitel target %d (address %s, area %d, op 0x01): %w", target, address, kind, err)
 		}

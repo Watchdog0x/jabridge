@@ -53,16 +53,16 @@ func referenceStageCRC(image []byte) uint32 {
 }
 
 type csrStagePeer struct {
-	image, received                           []byte
-	queue                                     [][]byte
-	writes, next                              int
-	reportSize                                int
-	chunkBytes                                int
-	count                                     uint32
-	state                                     byte
-	bad, early, missing, stale, legacy, flood bool
-	finished                                  bool
-	cancel                                    context.CancelFunc
+	image, received                                   []byte
+	queue                                             [][]byte
+	writes, next                                      int
+	reportSize                                        int
+	chunkBytes                                        int
+	count                                             uint32
+	state                                             byte
+	bad, early, missing, stale, legacy, wrap16, flood bool
+	finished                                          bool
+	cancel                                            context.CancelFunc
 }
 
 func (p *csrStagePeer) event(op byte, data ...byte) []byte {
@@ -147,7 +147,11 @@ func (p *csrStagePeer) Write(ctx context.Context, raw []byte) error {
 		p.received = append(p.received, raw[11:11+n]...)
 		if p.next%10 == 0 && !p.missing {
 			data := make([]byte, 4)
-			binary.LittleEndian.PutUint32(data, uint32(p.next))
+			if p.wrap16 {
+				binary.LittleEndian.PutUint32(data, uint32(uint16(p.next)))
+			} else {
+				binary.LittleEndian.PutUint32(data, uint32(p.next))
+			}
 			if p.stale {
 				p.queue = append(p.queue, p.event(0x1b, 0xfe, 0xff, 0xff, 0xff))
 			}
@@ -192,13 +196,21 @@ func (p *csrStagePeer) Read(ctx context.Context) ([]byte, error) {
 func TestCSRExtendedStageTransfersLargeImage(t *testing.T) {
 	for _, layout := range []struct{ report, chunk int }{{63, 52}, {64, 52}, {64, 53}} {
 		reportSize, chunkBytes := layout.report, layout.chunk
-		for _, legacy := range []bool{false, true} {
-			t.Run(fmt.Sprintf("report=%d/chunk=%d/legacy-progress=%t", reportSize, chunkBytes, legacy), func(t *testing.T) {
+		for _, mode := range []struct {
+			name   string
+			legacy bool
+			wrap16 bool
+		}{
+			{"32bit", false, false},
+			{"16bit-2byte", true, false},
+			{"16bit-4byte", false, true},
+		} {
+			t.Run(fmt.Sprintf("report=%d/chunk=%d/progress=%s", reportSize, chunkBytes, mode.name), func(t *testing.T) {
 				image := make([]byte, 3700072)
 				for i := range image {
 					image[i] = byte(i*73 + i/257)
 				}
-				peer := &csrStagePeer{image: image, stale: true, legacy: legacy, reportSize: reportSize, chunkBytes: chunkBytes}
+				peer := &csrStagePeer{image: image, stale: true, legacy: mode.legacy, wrap16: mode.wrap16, reportSize: reportSize, chunkBytes: chunkBytes}
 				want := uint32(71156)
 				if chunkBytes == 53 {
 					want = 69813

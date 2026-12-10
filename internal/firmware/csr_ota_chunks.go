@@ -9,11 +9,13 @@ import (
 
 // Wire-format helpers shared by the legacy and extended transfer engines.
 // Official release evidence, not the image size, selects the protocol.
+// Jabra's OTA driver always streams 52-byte blocks on both 63- and 64-byte HID
+// reports (HID report size does not widen the protocol's data block).
 func otaChunkCount(dataBytes, reportBytes int, extended bool) (uint32, error) {
 	if reportBytes != 63 && reportBytes != 64 {
 		return 0, errors.New("unsupported CSR OTA report size")
 	}
-	return otaChunkCountForPayload(dataBytes, reportBytes-11, extended)
+	return otaChunkCountForPayload(dataBytes, extendedCSRChunkBytes, extended)
 }
 
 func otaChunkCountForPayload(dataBytes, payloadBytes int, extended bool) (uint32, error) {

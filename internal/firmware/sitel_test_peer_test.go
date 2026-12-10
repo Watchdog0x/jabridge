@@ -429,7 +429,15 @@ func (p *sitelBootPeer) handle(packet []byte) ([]byte, error) {
 			body[16] = 1
 		}
 	case 1:
-		if len(args) != 2 || args[0] != areaMode {
+		wantMode := areaMode
+		if w.ota {
+			if args[1] == 0 {
+				wantMode = 3
+			} else {
+				wantMode = 1
+			}
+		}
+		if len(args) != 2 || args[0] != wantMode {
 			return nil, errors.New("bad area query")
 		}
 		area := w.areas[args[1]]
