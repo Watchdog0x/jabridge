@@ -205,10 +205,10 @@ func installSitelOTAChecked(snapshot *firmwareSnapshot, accepted bool, validateT
 		previous.Attempt = state.Attempt
 		state = previous
 	}
+	// No total time limit, as in Jabra's updater: every request and wait below
+	// has its own deadline, and a slow radio link can need more than 30 min.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
-	defer cancel()
 	devices, err := enumerateBoundUSB()
 	if err != nil {
 		return err
