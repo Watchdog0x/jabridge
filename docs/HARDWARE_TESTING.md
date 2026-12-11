@@ -306,6 +306,7 @@ transfer runs there when the installing process sets:
 JABRIDGE_ENABLE_CSR7_HEADSET_FIRMWARE=I_ACCEPT_UNTESTED_FIRMWARE
 ```
 
+Only those three models (USB product IDs 2e58, 2e62 and 2e68) are accepted.
 No Perform headset has been updated with this path yet. Official release
 matching, the headset identity at address 8 and the version readback still
 apply.

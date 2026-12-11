@@ -10,16 +10,26 @@ import (
 type nativeLink390CSR7Backend struct {
 	device  USBDevice
 	version string
+	// open identifies the endpoint; nil means the Link 390's. The single-file
+	// headsets reuse this backend with their own.
+	open func(context.Context, USBDevice) (csrExtendedConnection, error)
 }
 
 func (b *nativeLink390CSR7Backend) Open(ctx context.Context) (csrExtendedConnection, error) {
-	return openLink390CSR7Connection(ctx, b.device)
+	return b.connect(ctx, b.device)
+}
+
+func (b *nativeLink390CSR7Backend) connect(ctx context.Context, device USBDevice) (csrExtendedConnection, error) {
+	if b.open != nil {
+		return b.open(ctx, device)
+	}
+	return openLink390CSR7Connection(ctx, device)
 }
 
 // Only read-only IDENT queries are repeated while waiting for active firmware.
 // Commit need not cause USB re-enumeration; a fresh same-attachment version read
 // is allowed. A replaced attachment must retain the bound port/model/identity.
-var errCSR7RuntimeIdentityChanged = errors.New("runtime identity changed during Link 390 update")
+var errCSR7RuntimeIdentityChanged = errors.New("runtime identity changed during the firmware update")
 
 func (b *nativeLink390CSR7Backend) Reconnect(ctx context.Context, before csrExtendedIdentity) (csrExtendedConnection, error) {
 	return waitLink390Runtime(ctx, func(ctx context.Context) (csrExtendedConnection, error) { return b.probeRuntime(ctx, before) }, waitDFU)
@@ -72,9 +82,9 @@ func (b *nativeLink390CSR7Backend) probeRuntime(ctx context.Context, before csrE
 		}
 	}
 	if !present {
-		return csrExtendedConnection{}, errors.New("selected Link 390 is not present")
+		return csrExtendedConnection{}, errors.New("the selected device is not present")
 	}
-	connection, err := openLink390CSR7Connection(ctx, candidate)
+	connection, err := b.connect(ctx, candidate)
 	if err != nil {
 		return csrExtendedConnection{}, err
 	}

@@ -192,6 +192,11 @@ func loadFirmwareRecoveryState() (firmwareRecoveryState, error) {
 			return firmwareRecoveryState{}, err
 		}
 	}
+	if isCSR7HeadsetRecovery(state) {
+		if err := validCSR7HeadsetRecord(state); err != nil {
+			return firmwareRecoveryState{}, err
+		}
+	}
 	if state.Phase == csrOTACommitting {
 		if err := validCSROTACommitRecovery(state); err != nil {
 			return firmwareRecoveryState{}, err

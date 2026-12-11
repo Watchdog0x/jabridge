@@ -166,14 +166,19 @@ func identifyCSRConnectionForLanguage(ctx context.Context, transport csrStageIO,
 	}
 	var matches []csrExtendedConnection
 	var identityFailures []error
-	fail := func(field string, err error) {
-		if protocol7 {
-			identityFailures = append(identityFailures, fmt.Errorf("cannot verify Link 390 %s: %w", field, errors.Join(errors.New("invalid or unavailable response"), err)))
-		}
-	}
-	addresses := []byte{8, 1}
+	label, addresses := "Link 390", []byte{8, 1}
 	if protocol7 {
 		addresses = []byte{1}
+		// The single-file protocol-7 headsets answer at GNP address 8, as
+		// Jabra's DeviceInfo.xml lists them.
+		if isCSR7HeadsetPID(device.ProductID) {
+			label, addresses = "headset", []byte{8}
+		}
+	}
+	fail := func(field string, err error) {
+		if protocol7 {
+			identityFailures = append(identityFailures, fmt.Errorf("cannot verify %s %s: %w", label, field, errors.Join(errors.New("invalid or unavailable response"), err)))
+		}
 	}
 	for _, address := range addresses {
 		if err := ctx.Err(); err != nil {
@@ -268,7 +273,7 @@ func identifyCSRConnectionForLanguage(ctx context.Context, transport csrStageIO,
 	}
 	if len(matches) != 1 {
 		if protocol7 {
-			return csrExtendedConnection{}, fmt.Errorf("cannot identify the Link 390 firmware endpoint: %w", errors.Join(identityFailures...))
+			return csrExtendedConnection{}, fmt.Errorf("cannot identify the %s firmware endpoint: %w", label, errors.Join(identityFailures...))
 		}
 		return csrExtendedConnection{}, fmt.Errorf("need one fully identified extended CSR endpoint; found %d", len(matches))
 	}

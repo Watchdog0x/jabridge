@@ -111,8 +111,7 @@ func validateCSRInstallArchive(path string, protocol int) error {
 			return err
 		}
 		if isCSR7HeadsetBinaryManifest(manifest) {
-			_, err := loadCSR7HeadsetArchive(path)
-			return err
+			return validateCSR7HeadsetArchive(path)
 		}
 		return validateNativeCSRArchive(path)
 	}
@@ -140,14 +139,25 @@ func containsProtocol(protocols []byte, want byte) bool {
 // Commit-started recovery only observes runtime metadata. It never erases,
 // replays commit or sends configuration-end to force a restart.
 func runLink390CSR7Update(ctx context.Context, backend csrExtendedBackend, image link390CSR7Image, phase, expectedIdentity string, checkpoint func(csrExtendedIdentity, string) error, progress func(uint32, uint32)) error {
-	return runCSR7SingleImageUpdate(ctx, backend, image, phase, expectedIdentity, checkpoint, progress, validateCSR7Connection, "Link 390")
+	return runCSR7SingleImageUpdate(ctx, backend, image, phase, expectedIdentity, checkpoint, progress, link390CSR7Target)
 }
 
+// csr7SingleTarget is what differs between the endpoints that take a one-file
+// protocol-7 image: the endpoint check, the name used in errors, and the
+// recovery phases saved before the transfer and before the commit.
+type csr7SingleTarget struct {
+	validate                 func(csrExtendedConnection) error
+	label                    string
+	transferring, committing string
+}
+
+var link390CSR7Target = csr7SingleTarget{validate: validateCSR7Connection, label: "Link 390", transferring: csr7Transferring, committing: csr7Committing}
+
 // runCSR7SingleImageUpdate sends a one-file protocol-7 image to the endpoint
-// validate accepts, at that endpoint's own GNP address.
-func runCSR7SingleImageUpdate(ctx context.Context, backend csrExtendedBackend, image link390CSR7Image, phase, expectedIdentity string, checkpoint func(csrExtendedIdentity, string) error, progress func(uint32, uint32), validate func(csrExtendedConnection) error, label string) error {
-	if backend == nil || checkpoint == nil || validate == nil || len(image.Data) == 0 || image.Language != 0x409 || image.Preload < 1 || image.Preload > 10 || phase != "" && phase != csr7Transferring && phase != csr7Committing {
-		return fmt.Errorf("incomplete %s firmware plan", label)
+// target.validate accepts, at that endpoint's own GNP address.
+func runCSR7SingleImageUpdate(ctx context.Context, backend csrExtendedBackend, image link390CSR7Image, phase, expectedIdentity string, checkpoint func(csrExtendedIdentity, string) error, progress func(uint32, uint32), target csr7SingleTarget) error {
+	if backend == nil || checkpoint == nil || target.validate == nil || target.transferring == "" || target.committing == "" || len(image.Data) == 0 || image.Language != 0x409 || image.Preload < 1 || image.Preload > 10 || phase != "" && phase != target.transferring && phase != target.committing {
+		return fmt.Errorf("incomplete %s firmware plan", target.label)
 	}
 	if _, err := otaChunkCountForPayload(len(image.Data), 52, false); err != nil {
 		return err
@@ -167,7 +177,7 @@ func runCSR7SingleImageUpdate(ctx context.Context, backend csrExtendedBackend, i
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := validate(connection); err != nil {
+	if err := target.validate(connection); err != nil {
 		return err
 	}
 	original := connection.Identity
@@ -176,24 +186,24 @@ func runCSR7SingleImageUpdate(ctx context.Context, backend csrExtendedBackend, i
 	}
 	wanted := fmt.Sprintf("%d.%d.%d", image.Version[0], image.Version[1], image.Version[2])
 	if original.Language != 0 && original.Language != image.Language {
-		return fmt.Errorf("the %s image does not match the device language", label)
+		return fmt.Errorf("the %s image does not match the device language", target.label)
 	}
 	if original.Version == wanted {
 		return nil
 	}
-	if phase != csr7Committing {
-		if err := checkpoint(original, csr7Transferring); err != nil {
+	if phase != target.committing {
+		if err := checkpoint(original, target.transferring); err != nil {
 			return err
 		}
 		session := &csrStageTransfer{io: connection.IO}
 		stage := csrExtendedStage{Partition: 0, Image: image.Data, Version: image.Version, Address: connection.Address, ReportSize: connection.ReportSize, ChunkBytes: 52, Preload: image.Preload, Timeout: 30 * time.Second, Protocol7: true, Language: image.Language}
 		if err := session.transfer(ctx, stage, progress); err != nil {
-			return fmt.Errorf("the %s transfer stopped; recovery record kept: %w", label, err)
+			return fmt.Errorf("the %s transfer stopped; recovery record kept: %w", target.label, err)
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := checkpoint(original, csr7Committing); err != nil {
+		if err := checkpoint(original, target.committing); err != nil {
 			return err
 		}
 		session.events = nil
@@ -216,7 +226,7 @@ func runCSR7SingleImageUpdate(ctx context.Context, backend csrExtendedBackend, i
 	if err := verify.Err(); err != nil {
 		return fmt.Errorf("firmware commit could not be confirmed before the deadline; recovery record kept: %w", err)
 	}
-	if err := validate(connection); err != nil {
+	if err := target.validate(connection); err != nil {
 		return err
 	}
 	after := connection.Identity
