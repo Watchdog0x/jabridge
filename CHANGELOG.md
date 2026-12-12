@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.10.4 (2026-12-12)
+
+Fix PanaCast 20 config mode readback timeouts after camera reboot (Discussion
+#69, thanks to `@Frupla`), add opt in single file firmware support for Perform
+45 SE, 55, and 75 (#92, contributed by `@DigitalCyberSoft`), and finish
+Protocol 17 restart and Pro 920/930 base restart fixes (#90).
+
+Extend dynamic config mode readback to use a shared 55 second elapsed time
+deadline covering both USB reattachment and GNP readback so cameras like the
+PanaCast 20 that reboot internally for 30 to 45 seconds finish saving cleanly
+in both the CLI and TUI.
+
+Add an opt in single file Protocol 7 firmware update path for Perform 45 SE,
+55, and 75 (`0b0e:2e62`, `0b0e:2e68`, `0b0e:2e58`) behind
+`JABRIDGE_ENABLE_CSR7_HEADSET_FIRMWARE=I_ACCEPT_UNTESTED_FIRMWARE`, with
+dedicated recovery phases, address 8 identification, preflight and manifest
+routing, and full unit tests (#92).
+
+Match Jabra's `SendGNPRebootCommand` on Protocol 17 firmware and voice language
+updates so valid 1 byte non 1 or explicit NAK `0x0d/0x11` reads still send
+`0x0d/0x12` while malformed payloads are rejected, and restart Pro 920 and 930
+headset address 10 then base address 1 matching Jabra's `FwuBootNormal`
+sequence (#90).
+
 ## 1.10.3 (2026-12-10)
 
 Improve PanaCast 20 camera control discovery (Discussion #69, thanks to
