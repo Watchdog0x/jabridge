@@ -256,8 +256,9 @@ type sitelDECTBackend interface {
 	sleep(context.Context, time.Duration) error
 }
 
-// vendor selects Jabra's own Engage 75 sequence (engage75_vendor.go). Only
-// the ordinary installer sets it; the compatibility preview keeps its own.
+// vendor selects Jabra's own Engage 75 sequence (engage75_vendor.go), and the
+// Engage 65 and 45 SE one when that is opted in. Only the ordinary installer
+// sets it; the compatibility preview keeps its own.
 type nativeSitelDECTBackend struct{ vendor bool }
 
 func (b nativeSitelDECTBackend) runtime(ctx context.Context, device USBDevice, archive *sitelDECTArchive) (sitelDECTIdentity, error) {
@@ -272,8 +273,8 @@ func (b nativeSitelDECTBackend) runtime(ctx context.Context, device USBDevice, a
 			return sitelDECTIdentity{}, err
 		}
 		defer func() { _ = closeConnection() }()
-		if b.vendor && archive.Engage75 != nil {
-			if err := r.engage75VendorPreflight(ctx); err != nil {
+		if b.vendor && archive.vendorSequence() {
+			if err := r.dectVendorPreflight(ctx, archive.Profile.vendorModel()); err != nil {
 				return sitelDECTIdentity{}, err
 			}
 		}
@@ -328,8 +329,9 @@ func retryDECTIdentity(ctx context.Context, probe func(context.Context) (sitelDE
 	}
 }
 func dectEnterBody(vendor bool, pid uint16) []byte {
-	if vendor && engage75Profile.runtime(pid) {
-		// Jabra's updater sends op 0 explicitly (class 7, length 6).
+	if vendor && (engage75Profile.runtime(pid) || engage65VendorRuntime(pid)) {
+		// Jabra's updater sends op 0 explicitly (class 7, length 6), to the
+		// Engage 65 and 45 SE as well.
 		return []byte{0}
 	}
 	return nil
@@ -428,7 +430,7 @@ func (b nativeSitelDECTBackend) boot(ctx context.Context, device USBDevice) (*si
 	for {
 		raw, err := openSitelFirmwareHID(device)
 		if err == nil {
-			link := &sitelLink{io: raw, in: raw.in, out: raw.out, timeout: 2 * time.Second, vendorDECT: b.vendor && profile.BootPID == engage75Profile.BootPID}
+			link := &sitelLink{io: raw, in: raw.in, out: raw.out, timeout: 2 * time.Second, vendorDECT: b.vendor && profile.vendorLink()}
 			if err := link.start(ready); err != nil {
 				_ = raw.file.Close()
 				return nil, err

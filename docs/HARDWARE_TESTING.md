@@ -502,6 +502,23 @@ Firmware transfers were not tested on a physical Engage 75 or 75 SE. Simulator
 results do not establish physical flash timing or USB reliability. See [firmware coverage](https://github.com/Watchdog0x/jabridge/blob/main/docs/FIRMWARE.md)
 for the other update paths and their test limits.
 
+### Engage 65 and 45 SE
+
+The Engage 65, 65 SE and 45 SE bases use the Engage 75 sequence when the
+installing process sets:
+
+```sh
+JABRIDGE_ENABLE_ENGAGE65_VENDOR_SEQUENCE=I_ACCEPT_UNTESTED_FIRMWARE
+```
+
+The base must then report that it is not busy and that the headset is docked
+before update mode, and a refused dock check stops the update, as in Jabra's
+updater. The update-mode command carries op 0 and is re-sent while the base
+stays in its application, the loader link is handled as on the Engage 75, and
+the identity check after the restart gets a few retries. Without the variable
+these models keep the default sequence. No Engage 65 or 45 SE has been updated
+with this sequence yet.
+
 ## How to test
 
 Use your device normally. Try sound, microphone, buttons and settings. Then save a report:
