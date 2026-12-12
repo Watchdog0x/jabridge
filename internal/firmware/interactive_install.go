@@ -250,7 +250,9 @@ func interactiveInstallBindingForDevices(path string, pid uint16, devices []USBD
 		}
 	} else {
 		check := validateNativeCSRArchive
-		if isExtendedCSRManifest(manifest) {
+		if isCSR7HeadsetBinaryManifest(manifest) {
+			check = validateCSR7HeadsetArchive
+		} else if isExtendedCSRManifest(manifest) {
 			check = validateExtendedCSRArchive
 		}
 		if err := check(path); err != nil {

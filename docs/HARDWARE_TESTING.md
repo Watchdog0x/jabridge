@@ -296,6 +296,21 @@ recovery before this path can be treated as supported.
 The [review-build instructions](TEST_LINK390.md#firmware-package-issue-54)
 describe the opt-in and its recovery risk.
 
+### Experimental single-file headset firmware
+
+The Perform 45 SE, 55 and 75 packages use the same one-file container as the
+Link 390 package, but for a headset at GNP address 8 over direct USB. The same
+transfer runs there when the installing process sets:
+
+```sh
+JABRIDGE_ENABLE_CSR7_HEADSET_FIRMWARE=I_ACCEPT_UNTESTED_FIRMWARE
+```
+
+Only those three models (USB product IDs 2e58, 2e62 and 2e68) are accepted.
+No Perform headset has been updated with this path yet. Official release
+matching, the headset identity at address 8 and the version readback still
+apply.
+
 ## Speak2 75 USB test
 
 [@mj-crabtree reported no issues](https://github.com/Watchdog0x/jabridge/issues/46)

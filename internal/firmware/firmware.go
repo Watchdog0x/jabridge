@@ -1363,6 +1363,15 @@ func cmdManifest(args []string) {
 		fmt.Println("Installation is experimental and off by default. Official release and device checks are still required. No device was changed.")
 		return
 	}
+	if isCSR7HeadsetBinaryManifest(bv) {
+		image, err := loadCSR7HeadsetArchive(args[0])
+		if err != nil {
+			die("headset image validation: %v", err)
+		}
+		fmt.Printf("Single-file headset package: %d bytes; protocol 7 archive layout checked.\n", len(image.Data))
+		fmt.Println("Installation is experimental and off by default. Official release and device checks are still required. No device was changed.")
+		return
+	}
 	if isExtendedCSRManifest(bv) {
 		if err := validateExtendedCSRArchive(args[0]); err != nil {
 			die("extended image validation: %v", err)
@@ -1866,6 +1875,9 @@ func cmdInstallForSelection(args []string, validateTarget func() error, expected
 	if err := checkLink390FirmwareOptIn(protocol, manifest, device.ProductID); err != nil {
 		die("firmware support: %v", err)
 	}
+	if err := checkCSR7HeadsetFirmwareOptIn(protocol, manifest, device.ProductID); err != nil {
+		die("firmware support: %v", err)
+	}
 	err = validateCSRInstallArchive(path, protocol)
 	if err != nil {
 		die("firmware image checks: %v", err)
@@ -1879,7 +1891,7 @@ func cmdInstallForSelection(args []string, validateTarget func() error, expected
 	if previousErr == nil && previous.USBPort != "" && previous.USBPort != port {
 		die("reconnect the device to its original USB port for recovery")
 	}
-	if transfer.Recovery && previousErr == nil && previous.Phase == csrOTACommitting && protocol == 7 && !isLink390BinaryManifest(manifest) {
+	if transfer.Recovery && previousErr == nil && previous.Phase == csrOTACommitting && protocol == 7 && !isLink390BinaryManifest(manifest) && !isCSR7HeadsetBinaryManifest(manifest) {
 		if validateTarget != nil {
 			if err := validateTarget(); err != nil {
 				die("firmware target changed: %v", err)
@@ -1914,7 +1926,7 @@ func cmdInstallForSelection(args []string, validateTarget func() error, expected
 		fmt.Fprintf(os.Stderr, "Firmware: %s %s\n", manifest.ProductName, manifest.Version)
 		fmt.Fprintf(os.Stderr, "Target PID: %s\n", strings.Join(manifest.TargetUSBPIDs, ", "))
 		if transfer.Recovery {
-			if isLink390CSR7Recovery(previous) && previous.Phase == csr7Committing {
+			if (isLink390CSR7Recovery(previous) && previous.Phase == csr7Committing) || previous.Phase == csr7HeadsetCommitting {
 				fmt.Fprintln(os.Stderr, "An earlier firmware commit is unconfirmed. Recovery will only read and check the installed version.")
 			} else {
 				fmt.Fprintln(os.Stderr, "Unfinished transfer found. Recovery will replay the same archive.")
@@ -1935,6 +1947,8 @@ func cmdInstallForSelection(args []string, validateTarget func() error, expected
 	begin := func() error { return saveFirmwareRecoveryState(transfer.State) }
 	if protocol == 7 && isLink390BinaryManifest(manifest) {
 		err = flashBoundLink390CSR7(snapshot, device, transfer, previous)
+	} else if protocol == 7 && isCSR7HeadsetBinaryManifest(manifest) {
+		err = flashBoundCSR7Headset(snapshot, device, transfer, previous)
 	} else if protocol == 7 {
 		err = flashBoundCSR(snapshot, device, begin, func(attachment string) error {
 			transfer.State.Phase = csrOTACommitting

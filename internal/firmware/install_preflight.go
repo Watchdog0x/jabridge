@@ -106,6 +106,9 @@ func ValidateInstallInput(args []string) error {
 		_, _, err := loadSitelImages(path)
 		return err
 	}
+	if isCSR7HeadsetBinaryManifest(manifest) {
+		return validateCSR7HeadsetArchive(path)
+	}
 	if isExtendedCSRManifest(manifest) {
 		return validateExtendedCSRArchive(path)
 	}
