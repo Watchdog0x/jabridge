@@ -20,10 +20,10 @@ type sitelLink struct {
 	ready                            bool
 	timeout                          time.Duration
 	lastWriteComplete                bool
-	// vendorDECT follows Jabra's updater for Engage 75, 65 and 45 SE sessions:
-	// tolerate a peer that does not echo txMessage in HP ACKs while still
-	// rejecting stale retransmit ACKs once the peer proves it echoes distinct
-	// txMessage values.
+	// vendorDECT follows Jabra's updater for Engage 75 sessions and opted-in
+	// Engage 65 and 45 SE ones: tolerate a peer that does not echo txMessage in
+	// HP ACKs while still rejecting stale retransmit ACKs once the peer proves
+	// it echoes distinct txMessage values.
 	vendorDECT     bool
 	matchedZeroAck bool
 	txSeqMatched   bool

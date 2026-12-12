@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 )
 
@@ -25,6 +26,13 @@ import (
 // 0x1119 one, but that ends with the same four targets at the same addresses,
 // its device table entry matches the Engage 65's, and nothing else in the
 // sequence checks its PID.
+//
+// Neither has been updated on hardware with this sequence, so like the
+// single-file Perform path it is off unless the installing process opts in.
+// Without it they keep the default sequence.
+const engage65VendorSequenceEnv = "JABRIDGE_ENABLE_ENGAGE65_VENDOR_SEQUENCE"
+
+var engage65VendorSequenceEnabled = os.Getenv(engage65VendorSequenceEnv) == link390FirmwareAck
 
 // engage65BootPID is the Engage 65 / 65 SE update-mode PID.
 const engage65BootPID uint16 = 0x1119
@@ -32,10 +40,28 @@ const engage65BootPID uint16 = 0x1119
 // engage45SEBootPID is the Engage 45 SE update-mode PID.
 const engage45SEBootPID uint16 = 0x1125
 
-// vendorSequence reports whether Jabra's updater runs this model through the
-// sequence below.
-func (p sitelDECTProfile) vendorSequence() bool {
-	return p.BootPID == engage75Profile.BootPID || p.BootPID == engage65BootPID || p.BootPID == engage45SEBootPID
+// engage65VendorSequence reports whether this is an Engage 65 or 45 SE
+// profile and the opt-in is set.
+func (p sitelDECTProfile) engage65VendorSequence() bool {
+	return engage65VendorSequenceEnabled && (p.BootPID == engage65BootPID || p.BootPID == engage45SEBootPID)
+}
+
+// vendorSequence reports whether this archive runs the sequence below.
+func (a *sitelDECTArchive) vendorSequence() bool {
+	return a.Engage75 != nil || a.Profile.engage65VendorSequence()
+}
+
+// vendorLink reports whether a loader session for this model gets the link
+// handling of Jabra's updater.
+func (p sitelDECTProfile) vendorLink() bool {
+	return p.BootPID == engage75Profile.BootPID || p.engage65VendorSequence()
+}
+
+// engage65VendorRuntime reports whether pid is an opted-in Engage 65 or 45 SE
+// base in its application.
+func engage65VendorRuntime(pid uint16) bool {
+	profile, ok := sitelDECTProfileForPID(pid)
+	return ok && profile.runtime(pid) && profile.engage65VendorSequence()
 }
 
 // vendorModel names a model on that sequence in its errors.
