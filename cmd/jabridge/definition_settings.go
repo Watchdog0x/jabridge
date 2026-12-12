@@ -53,7 +53,12 @@ type definitionReadbackReconnectIO interface {
 	ReconnectForReadback() error
 }
 
-var definitionReadbackRetrySleep = time.Sleep
+var (
+	definitionReadbackRetrySleep       = time.Sleep
+	definitionReadbackNow              = time.Now
+	definitionConfigModeReadbackBudget = 55 * time.Second
+	definitionConfigModeMaxAttempts    = 60
+)
 
 // definitionWriteIO opens a verified transport for a dynamic definition write.
 // Tests override this hook to exercise the full write + readback + evidence
@@ -1023,6 +1028,7 @@ func setDefinitionSetting(device *jabra_DeviceInfo, scope settingScope, key stri
 			}
 		}
 		recordSettingEvidence(device, key, op, "setting-ack", writeErr)
+		retryStart := definitionReadbackNow()
 		if cm != nil {
 			endErr := cm.EndConfigModeAndReconnect(0)
 			if writeErr != nil {
@@ -1036,20 +1042,17 @@ func setDefinitionSetting(device *jabra_DeviceInfo, scope settingScope, key stri
 			return fmt.Errorf("write %s: %w", key, writeErr)
 		}
 
-		attempts := 1
-		if property.NeedsConfigMode {
-			attempts = 12
-		}
 		var readBack any
 		var readErr error
-		for attempt := 0; attempt < attempts; attempt++ {
+		for attempt := 0; ; attempt++ {
 			if attempt > 0 {
 				if reconnector, ok := io.(definitionReadbackReconnectIO); ok {
 					if reconnErr := reconnector.ReconnectForReadback(); reconnErr != nil {
 						readErr = reconnErr
-						if attempt+1 < attempts {
-							definitionReadbackRetrySleep(time.Second)
+						if !property.NeedsConfigMode || attempt+1 >= definitionConfigModeMaxAttempts || definitionReadbackNow().Sub(retryStart) >= definitionConfigModeReadbackBudget {
+							break
 						}
+						definitionReadbackRetrySleep(time.Second)
 						continue
 					}
 				}
@@ -1061,7 +1064,7 @@ func setDefinitionSetting(device *jabra_DeviceInfo, scope settingScope, key stri
 			if readErr == nil {
 				break
 			}
-			if !property.NeedsConfigMode || attempt+1 >= attempts {
+			if !property.NeedsConfigMode || attempt+1 >= definitionConfigModeMaxAttempts || definitionReadbackNow().Sub(retryStart) >= definitionConfigModeReadbackBudget {
 				break
 			}
 			definitionReadbackRetrySleep(time.Second)
@@ -1169,10 +1172,12 @@ func (io *heldDefinitionIO) EndConfigModeAndReconnect(address byte) error {
 	if endErr != nil && !isConfigModeExitDisconnect(endErr) {
 		return endErr
 	}
-	if err := waitForSettingsDeviceReady(io.device, 12*time.Second); err != nil {
-		return err
-	}
-	return io.reopen()
+	// Best-effort initial readiness check; slow-rebooting cameras (e.g. PanaCast 20)
+	// may stay detached or unresponsive longer and are recovered by the shared
+	// config-mode readback deadline loop via ReconnectForReadback.
+	_ = waitForSettingsDeviceReady(io.device, 12*time.Second)
+	_ = io.reopen()
+	return nil
 }
 
 func (io *heldDefinitionIO) ReconnectForReadback() error {

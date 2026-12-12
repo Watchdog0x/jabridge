@@ -127,18 +127,18 @@ func (w *sitelDECTWorld) boot(ctx context.Context, _ USBDevice) (*sitelDECTConne
 			return errors.New("boot before durable verification")
 		}
 		w.boots = append(w.boots, address)
-		if address == 2 {
-			for _, image := range w.base.images {
+		if address == 1 && w.usb != nil {
+			for _, image := range w.usb.images {
 				for _, segment := range image.Segments {
 					for i, value := range segment.Data {
-						if w.base.memory[segment.Address+uint32(i)] != value {
-							return errors.New("USB reboot before DECT image bytes were correct")
+						if w.usb.memory[segment.Address+uint32(i)] != value {
+							return errors.New("base reboot before USB image bytes were correct")
 						}
 					}
 				}
 			}
-			w.base.bootMode = false
-			w.base.version = w.base.wanted
+			w.usb.bootMode = false
+			w.usb.version = w.usb.wanted
 		}
 		return nil
 	}}
@@ -181,7 +181,7 @@ func TestDECTComponentsCompleteInOrderAndResume(t *testing.T) {
 			if err := w.run(ctx, &state); err != nil {
 				t.Fatal(err)
 			}
-			if w.head.writes != headWrites || len(w.boots) != 2 || w.boots[0] != 10 || w.boots[1] != profile.carrier() || w.entries != 1 {
+			if w.head.writes != headWrites || len(w.boots) != 2 || w.boots[0] != 10 || w.boots[1] != 1 || w.entries != 1 {
 				t.Fatal("wrong DECT retry or boot order", w.boots)
 			}
 			baseWrites := w.base.writes

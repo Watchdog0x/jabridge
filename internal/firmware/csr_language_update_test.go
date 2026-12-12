@@ -14,6 +14,8 @@ type languageUpdatePeer struct {
 	languageStagePeer
 	failCommit, failExit                             bool
 	permission                                       byte
+	permissionBody                                   []byte
+	customPermission                                 bool
 	committed, serialRead, permissionRead, restarted bool
 	commands                                         [][2]byte
 }
@@ -145,13 +147,19 @@ func (peer *languageUpdatePeer) Write(ctx context.Context, raw []byte) error {
 		if !peer.serialRead || raw[4]&0xc0 != 0x40 {
 			return errors.New("wrong restart permission order")
 		}
+		if peer.customPermission {
+			reply := append([]byte{5, 0, 8, raw[3], 0xc0 | byte(6+len(peer.permissionBody)), 0x0d, 0x11}, peer.permissionBody...)
+			peer.queue = append(peer.queue, reply)
+			peer.permissionRead = true
+			return nil
+		}
 		peer.queue = append(peer.queue, []byte{5, 0, 8, raw[3], 0xc7, 0x0d, 0x11, peer.permission})
 		peer.permissionRead = true
 		return nil
 	}
 	if raw[5] == 0x0d && raw[6] == 0x12 {
-		if !peer.permissionRead || peer.permission != 1 {
-			return errors.New("configuration exit without permission")
+		if !peer.permissionRead {
+			return errors.New("configuration exit without prior permission read")
 		}
 		if peer.failExit {
 			nack()
@@ -220,14 +228,12 @@ func TestCSRLanguageDriverCommitRestartAndFreshReadback(t *testing.T) {
 }
 
 func TestCSRLanguageDriverFaultsRetainUnconfirmedState(t *testing.T) {
-	for _, fault := range []string{"checkpoint", "commit", "permission", "exit", "reconnect", "language", "tunes", "firmware", "identity", "generation"} {
+	for _, fault := range []string{"checkpoint", "commit", "exit", "reconnect", "language", "tunes", "firmware", "identity", "generation"} {
 		t.Run(fault, func(t *testing.T) {
 			backend, plan := languageDriverFixture()
 			switch fault {
 			case "commit":
 				backend.peer.failCommit = true
-			case "permission":
-				backend.peer.permission = 0
 			case "exit":
 				backend.peer.failExit = true
 			case "reconnect":
@@ -260,6 +266,25 @@ func TestCSRLanguageDriverFaultsRetainUnconfirmedState(t *testing.T) {
 				}
 			} else if phase != csrLanguageCommitting {
 				t.Fatal("unconfirmed commit phase was lost", phase)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		body []byte
+	}{
+		{"malformed-empty-permission", nil},
+		{"malformed-oversized-permission", []byte{1, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend, plan := languageDriverFixture()
+			backend.peer.customPermission = true
+			backend.peer.permissionBody = tc.body
+			if err := runCSRLanguageUpdate(context.Background(), backend, plan, "", "", "", func(string, csrLanguageConnection) error { return nil }, nil); err == nil {
+				t.Fatalf("malformed language permission (%x) accepted", tc.body)
+			}
+			if backend.peer.restarted {
+				t.Fatalf("0x0d/0x12 sent after malformed language permission (%x)", tc.body)
 			}
 		})
 	}

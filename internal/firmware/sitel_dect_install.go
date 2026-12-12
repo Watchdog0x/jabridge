@@ -649,13 +649,14 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 	if err := checkpoint("booting-runtime"); err != nil {
 		return fmt.Errorf("save DECT checkpoint (phase %s): %w", dectInstallPhase(state.Phase), err)
 	}
-	// The original DECT sequence boots the docked headset before its USB base.
+	// Jabra's FwuBootNormal boots the docked headset (address 10) first and
+	// then the DECT base at address 1 (including Pro 920/930 where carrier is 2).
 	if _, err := connection.peer(10).request(ctx, 5, []byte{3}); err != nil {
 		return fmt.Errorf("boot DECT headset to runtime (phase %s, address 10, op 0x05): %w", dectInstallPhase(state.Phase), err)
 	}
-	_, err = connection.peer(carrier).request(ctx, 5, []byte{3})
+	_, err = connection.peer(1).request(ctx, 5, []byte{3})
 	if err != nil && (!connection.Root.link.lastWriteComplete || !sitelDisconnect(err)) {
-		return fmt.Errorf("boot DECT base to runtime (phase %s, address %d, op 0x05): %w", dectInstallPhase(state.Phase), carrier, err)
+		return fmt.Errorf("boot DECT base to runtime (phase %s, address 1, op 0x05): %w", dectInstallPhase(state.Phase), err)
 	}
 	_ = connection.Close()
 	connection = nil

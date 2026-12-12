@@ -181,9 +181,16 @@ func runCSRLanguageUpdate(ctx context.Context, backend csrLanguageBackend, plan 
 	if err != nil || serialText != before.Serial {
 		return errors.New("headset identity changed before restart; recovery record kept")
 	}
+	// Match Jabra's SendGNPRebootCommand: read 0x0d/0x11 first, and still send
+	// 0x0d/0x12 if the permission read is an explicit NAK or valid 1-byte non-1
+	// value after commit, while rejecting malformed successful payloads.
 	permission, err := session.query(restart, 0x0d, 0x11)
-	if err != nil || len(permission) != 1 || permission[0] != 1 {
-		return fmt.Errorf("headset did not grant restart permission: %w", errors.Join(errors.New("restart unconfirmed"), err))
+	if err != nil {
+		if !errors.Is(err, errCSRQueryRejected) {
+			return fmt.Errorf("headset restart permission query failed: %w", errors.Join(errors.New("restart unconfirmed"), err))
+		}
+	} else if len(permission) != 1 {
+		return fmt.Errorf("malformed headset restart permission reply (%d bytes): restart unconfirmed", len(permission))
 	}
 	if err := session.commandClass(restart, 0x0d, 0x12, nil); err != nil {
 		return fmt.Errorf("headset restart is unconfirmed: %w", err)

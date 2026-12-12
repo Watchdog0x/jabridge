@@ -8,6 +8,8 @@ import (
 	"time"
 )
 
+var errCSRQueryRejected = errors.New("CSR query rejected")
+
 // A stage requires an exclusive, already-bound session with cancellation-aware
 // I/O. There is deliberately no device-opening or discovery implementation here.
 // Session setup, commit, identity-checked reconnect and final version verification
@@ -240,7 +242,7 @@ func (s *csrStageTransfer) query(ctx context.Context, class, opcode byte) ([]byt
 		}
 		if reply[3]&0xc0 == 0xc0 && reply[2] == seq {
 			if reply[4] == 0xfe {
-				return nil, fmt.Errorf("query %02x/%02x rejected", class, opcode)
+				return nil, fmt.Errorf("%w: %02x/%02x", errCSRQueryRejected, class, opcode)
 			}
 			if len(reply) >= 6 && reply[4] == class && reply[5] == opcode {
 				return append([]byte(nil), reply[6:]...), nil

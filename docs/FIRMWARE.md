@@ -224,8 +224,9 @@ firmware and generated packet fixtures stay outside this repository.
 Pro 920/930 adds a USB controller at FWU address 2 alongside the DECT base at 1
 and docked headset at 10. Its binary image retains the vendor's fixed load base
 and 512-byte FF padding. All three component areas and versions are checked before
-erase. The headset boots before the USB controller, which restarts the base.
-Recovery binds the USB controller identity as well as the base and headset.
+erase. The headset (address 10) boots before the DECT base (address 1), matching
+Jabra's FwuBootNormal sequence. Recovery binds the USB controller identity as
+well as the base and headset.
 The original package and all three runtime variants passed host checks and an
 independent simulated transfer; physical flashing has not been qualified.
 

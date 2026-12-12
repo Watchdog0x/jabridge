@@ -12,6 +12,8 @@ import (
 type extendedUpdatePeer struct {
 	csrStagePeer
 	permission          byte
+	permissionBody      []byte
+	customPermission    bool
 	failCommit, badEcho bool
 	commands            []string
 }
@@ -40,6 +42,11 @@ func (p *extendedUpdatePeer) Write(ctx context.Context, raw []byte) error {
 	if raw[5] == 13 && raw[6] == 0x11 {
 		if raw[4] != 0x46 {
 			return errors.New("permission must be a query")
+		}
+		if p.customPermission {
+			reply := append([]byte{5, 0, 8, raw[3], 0xc0 | byte(6+len(p.permissionBody)), 13, 0x11}, p.permissionBody...)
+			p.queue = append(p.queue, reply)
+			return nil
 		}
 		p.queue = append(p.queue, []byte{5, 0, 8, raw[3], 0xc7, 13, 0x11, p.permission})
 		return nil
@@ -123,7 +130,7 @@ func TestExtendedCSRCompleteSequence(t *testing.T) {
 }
 
 func TestExtendedCSRStopsOnFailure(t *testing.T) {
-	for _, name := range []string{"protocol", "commit", "permission", "echo", "reconnect", "version", "language", "serial", "port", "attachment", "pid", "variant", "checkpoint", "cancel"} {
+	for _, name := range []string{"protocol", "commit", "echo", "reconnect", "version", "language", "serial", "port", "attachment", "pid", "variant", "checkpoint", "cancel"} {
 		t.Run(name, func(t *testing.T) {
 			backend, plan := extendedFixture(true)
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
@@ -134,8 +141,6 @@ func TestExtendedCSRStopsOnFailure(t *testing.T) {
 				backend.ids[0].FirmwareProtocols = []byte{7}
 			case "commit":
 				backend.peers[0].failCommit = true
-			case "permission":
-				backend.peers[0].permission = 0
 			case "echo":
 				backend.peers[0].badEcho = true
 			case "reconnect":
@@ -165,15 +170,51 @@ func TestExtendedCSRStopsOnFailure(t *testing.T) {
 			if len(backend.peers[1].commands) != 0 {
 				t.Fatal("next stage started after failure")
 			}
-			if name == "permission" {
-				for _, op := range backend.peers[0].commands {
-					if op == "0d/12" {
-						t.Fatal("exit sent after denial")
-					}
-				}
-			}
 			if (name == "checkpoint" || name == "cancel") && len(backend.peers[0].commands) != 0 {
 				t.Fatal("write before checkpoint or after cancellation")
+			}
+		})
+	}
+	// Jabra's SendGNPRebootCommand still sends 0x0d/0x12 after a non-1 0x0d/0x11 read.
+	t.Run("non-1-permission-still-restarts", func(t *testing.T) {
+		backend, plan := extendedFixture(true)
+		backend.peers[0].permission = 0
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := runExtendedCSRUpdate(ctx, backend, plan, func(int) error { return nil }, nil); err != nil {
+			t.Fatalf("update failed on non-1 restart permission: %v", err)
+		}
+		foundExit := false
+		for _, op := range backend.peers[0].commands {
+			if op == "0d/12" {
+				foundExit = true
+			}
+		}
+		if !foundExit {
+			t.Fatal("0x0d/0x12 restart was not sent after non-1 0x0d/0x11 read")
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		body []byte
+	}{
+		{"empty-permission-rejected", nil},
+		{"oversized-permission-rejected", []byte{1, 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend, plan := extendedFixture(true)
+			backend.peers[0].customPermission = true
+			backend.peers[0].permissionBody = tc.body
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			if err := runExtendedCSRUpdate(ctx, backend, plan, func(int) error { return nil }, nil); err == nil {
+				t.Fatalf("malformed permission reply (%x) was accepted", tc.body)
+			}
+			for _, op := range backend.peers[0].commands {
+				if op == "0d/12" {
+					t.Fatalf("0x0d/0x12 sent after malformed permission reply (%x)", tc.body)
+				}
 			}
 		})
 	}

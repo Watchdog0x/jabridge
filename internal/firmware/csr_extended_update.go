@@ -268,12 +268,16 @@ func runExtendedCSRUpdate(ctx context.Context, backend csrExtendedBackend, plan 
 			return fmt.Errorf("stage %d commit: %w", index+1, err)
 		}
 		if stage.ConfigExit {
+			// Match Jabra's SendGNPRebootCommand: read 0x0d/0x11 first, and
+			// send 0x0d/0x12 even if the read returns a valid 1-byte non-1
+			// value or explicit NAK after commit has already succeeded.
 			permission, err := session.query(ctx, 0x0d, 0x11)
 			if err != nil {
-				return fmt.Errorf("restart permission: %w", err)
-			}
-			if len(permission) != 1 || permission[0] != 1 {
-				return errors.New("device did not grant configuration-mode exit")
+				if !errors.Is(err, errCSRQueryRejected) {
+					return fmt.Errorf("restart permission: %w", err)
+				}
+			} else if len(permission) != 1 {
+				return fmt.Errorf("malformed restart permission reply (%d bytes)", len(permission))
 			}
 			if err := session.commandClass(ctx, 0x0d, 0x12, nil); err != nil {
 				return fmt.Errorf("configuration-mode exit: %w", err)

@@ -384,6 +384,42 @@ func TestConfigModeReadbackReconnectSubChipAddressAndDisconnectErrors(t *testing
 	if got := reconnectedSettingsDevice(orig); got != nil {
 		t.Fatalf("reconnectedSettingsDevice accepted swapped controller identity: %+v", got)
 	}
+
+	// 4. Elapsed-time readback deadline covers a 40s slow camera reboot even
+	//    when read failures return immediately, and fails cleanly past the budget.
+	now := time.Unix(1_700_000_000, 0)
+	oldNow := definitionReadbackNow
+	definitionReadbackNow = func() time.Time { return now }
+	definitionReadbackRetrySleep = func(d time.Duration) { now = now.Add(d) }
+	t.Cleanup(func() { definitionReadbackNow = oldNow })
+
+	slowCam := &fakeReconnectConfigModeIO{
+		fakeConfigModeDefinitionIO: newFakeConfigModeDefinitionIO(),
+		readbacksBeforeReady:       40,
+	}
+	slowCam.registers["2:13/a6/"] = []byte{1}
+	withFakeCustomDefinitionWriteIO(t, slowCam)
+	if val, changed, err := applyDeviceSettingFromText(cam, rows[0], "fullScreen"); err != nil || !changed || val != "fullScreen" {
+		t.Fatalf("40s slow camera reboot config-mode write = (%q, %v, %v)", val, changed, err)
+	}
+	if slowCam.reconnectCalls != 40 {
+		t.Fatalf("expected 40 ReconnectForReadback calls across 40s reboot, got %d", slowCam.reconnectCalls)
+	}
+
+	// Persistent failures past the 55s elapsed deadline fail cleanly.
+	now = time.Unix(1_700_000_000, 0)
+	deadCam := &fakeReconnectConfigModeIO{
+		fakeConfigModeDefinitionIO: newFakeConfigModeDefinitionIO(),
+		readbacksBeforeReady:       100,
+	}
+	deadCam.registers["2:13/a6/"] = []byte{1}
+	withFakeCustomDefinitionWriteIO(t, deadCam)
+	if _, _, err := applyDeviceSettingFromText(cam, rows[0], "fullScreen"); err == nil {
+		t.Fatal("expected config-mode write to fail when camera stays dead past 55s deadline")
+	}
+	if elapsed := now.Sub(time.Unix(1_700_000_000, 0)); elapsed < definitionConfigModeReadbackBudget {
+		t.Fatalf("config-mode readback stopped too early at %v, want >= %v", elapsed, definitionConfigModeReadbackBudget)
+	}
 }
 
 func TestStringGNPMaxLengthEmptyRoundTripAndWireBoundsIPC(t *testing.T) {
