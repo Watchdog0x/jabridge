@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -56,8 +57,10 @@ const (
 	OtaEventVerifyStatus    byte = 0x1c
 
 	// Bulk write parameters
-	OtaChunkBytes   int = 52 // default payload bytes per writeBlock report (reportSize - 11 header)
-	OtaPreloadCount int = 10 // unacked chunks allowed in flight
+	OtaChunkBytes             int = 52 // default payload bytes per writeBlock report (reportSize - 11 header)
+	OtaPreloadCount           int = 10 // unacked chunks allowed in flight
+	csrWriteTimeoutMaxRetries int = 3  // retries after ETIMEDOUT (4 total attempts ~= 20.3s across Linux hidraw's 5s timeout)
+	csrWriteTimeoutRetryDelay     = 100 * time.Millisecond
 )
 
 // ── GNP packet framing ─────────────────────────────────────────────────────
@@ -331,6 +334,8 @@ type CsrOtaUpdater struct {
 	// recordCommit runs after every partition verified and before the commit
 	// is sent. An error stops the update while the old firmware is active.
 	recordCommit func() error
+	// sleep pauses between write timeout retries; nil defaults to time.Sleep.
+	sleep func(time.Duration)
 }
 
 // CsrOtaOptions are timeouts + tunables. Defaults match what jfwu uses.
@@ -364,7 +369,36 @@ func NewCsrOtaUpdater(tr OtaTransport, opts CsrOtaOptions, reportSize int, srcAd
 		reportSize = GnpReportSize
 	}
 	// srcAddr 0 means auto-detect — runOtaInit will probe.
-	return &CsrOtaUpdater{tr: tr, seq: 0x0b, opts: opts, reportSize: reportSize, srcAddr: srcAddr, targetPID: targetPID}
+	return &CsrOtaUpdater{tr: tr, seq: 0x0b, opts: opts, reportSize: reportSize, srcAddr: srcAddr, targetPID: targetPID, sleep: time.Sleep}
+}
+
+func (u *CsrOtaUpdater) pause(d time.Duration) {
+	if u.sleep != nil {
+		u.sleep(d)
+		return
+	}
+	time.Sleep(d)
+}
+
+// writeBlockWithRetry sends one writeBlock report and retries boundedly only on
+// kernel ETIMEDOUT. Direct-USB CSR/QCC headsets (such as the Evolve2 65 Flex
+// and Evolve2 75) can stall USB EP0 for >5s on the final chunk of partition 254
+// (footer), exceeding Linux usbhid's hardcoded 5s USB_CTRL_SET_TIMEOUT.
+// Non-timeout errors fail immediately without retrying, and caller verification
+// (verifyStatus, writeSoftwareVersion, writeDfuFromSquif) remains mandatory.
+func (u *CsrOtaUpdater) writeBlockWithRetry(partitionID byte, chunkIndex int, report []byte) error {
+	for attempt := 0; ; attempt++ {
+		err := u.tr.Write(report)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, syscall.ETIMEDOUT) || attempt >= csrWriteTimeoutMaxRetries {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "[csr-ota] partition %d chunk %d: write timed out, retrying (%d/%d)...\n",
+			partitionID, chunkIndex, attempt+1, csrWriteTimeoutMaxRetries)
+		u.pause(csrWriteTimeoutRetryDelay)
+	}
 }
 
 // nextSeq returns the next outgoing sequence byte and advances the counter.
@@ -669,7 +703,8 @@ func (u *CsrOtaUpdater) flashPartition(p OtaPartition, version [3]byte) error {
 	// of silently overrunning the dongle's small OTA buffer.
 	preload := u.preloadCount()
 	for i, chunk := range chunks {
-		if err := u.tr.Write(buildWriteBlockFull(src, uint16(i), chunk, sz)); err != nil {
+		report := buildWriteBlockFull(src, uint16(i), chunk, sz)
+		if err := u.writeBlockWithRetry(p.ID, i, report); err != nil {
 			return fmt.Errorf("partition %d chunk %d: %w", p.ID, i, err)
 		}
 		if i == len(chunks)-1 {
