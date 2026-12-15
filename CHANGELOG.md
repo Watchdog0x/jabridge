@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.10.5 (2026-12-15)
+
+Fix direct USB Evolve2 firmware footer write timeouts (#98, fixes #97, thanks
+to `@MarkTr`) and add an opt in vendor DECT firmware update path for Engage 65
+and Engage 45 SE (#83, contributed by `@DigitalCyberSoft`, for testing on #68).
+
+Retry CSR OTA `hidraw` chunk writes up to 3 times with a 100 ms pause strictly
+when Linux returns `ETIMEDOUT`, giving slow footer partition writes about a 20
+second window across the 5 second kernel `hidraw` write timeout. Non timeout
+errors still fail immediately, and `verifyStatus`, `writeSoftwareVersion`,
+`writeDfuFromSquif`, and post reboot version checks remain mandatory (#98).
+
+Add an opt in Engage 65 and Engage 45 SE vendor DECT update path behind
+`JABRIDGE_ENABLE_ENGAGE65_VENDOR_SEQUENCE=I_ACCEPT_UNTESTED_FIRMWARE`, aligning
+the 6 byte boot entry payload, dock checks, and busy checks with the Engage 75
+sequence, with full off and on unit tests and no default behavior change (#83).
+
 ## 1.10.4 (2026-12-12)
 
 Fix PanaCast 20 config mode readback timeouts after camera reboot (Discussion
