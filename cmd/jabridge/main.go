@@ -183,6 +183,7 @@ Usage:
 More:
   jabridge --daemon           run the local service
   jabridge completion bash    print Bash completion
+  jabridge --version          show Jabridge version
   jabridge --licenses         show third-party notices
 
 The TUI starts the service when needed and reconnects after service restarts.`,

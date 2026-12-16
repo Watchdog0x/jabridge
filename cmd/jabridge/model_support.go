@@ -224,10 +224,11 @@ func printModelCatalogSummary(inventory *modelcatalog.Inventory) {
 		fmt.Printf("  %-10s %3d model groups, %3d USB IDs\n", family.Name, family.Profiles, len(family.PIDs))
 	}
 	fmt.Println("Pairing controls enabled:")
+	fmt.Println("  Link 370: 0b0e:245e (list/search/fresh pairing and remembered connect/disconnect; forget stays off)")
 	fmt.Println("  Link 380: 0b0e:24c7, 0b0e:24c8")
 	fmt.Println("  Link 390: 0b0e:2e57")
-	fmt.Println("  Link 390: 0b0e:2e56 (list/search/fresh pairing; remembered-device changes stay off)")
-	fmt.Println("  Link 380c: 0b0e:24c9 (list/search/fresh pairing; remembered-device changes stay off)")
+	fmt.Println("  Link 390: 0b0e:2e56 (list/search/fresh pairing; remembered device changes stay off)")
+	fmt.Println("  Link 380c: 0b0e:24c9 (list/search/fresh pairing; remembered device changes stay off)")
 	fmt.Println("Use `jabridge models Evolve2` (or another name) for exact IDs and firmware types.")
 }
 

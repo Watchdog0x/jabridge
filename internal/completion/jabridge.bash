@@ -23,7 +23,7 @@ _jabridge_completion() {
     COMPREPLY=()
 
     if (( COMP_CWORD == 1 )); then
-        mapfile -t COMPREPLY < <(compgen -W 'status battery busylight clock diagnose debug history buttons settings model models headset sound use firmware update setup service ipc completion daemon --version --licenses --help' -- "$current")
+        mapfile -t COMPREPLY < <(compgen -W 'status battery busylight clock diagnose debug history buttons settings model models headset sound use firmware update setup service ipc completion daemon --daemon --version --licenses --help' -- "$current")
         return
     fi
 
@@ -32,7 +32,11 @@ _jabridge_completion() {
             if (( COMP_CWORD == 2 )); then
                 mapfile -t COMPREPLY < <(compgen -W 'auto on off status --json --help' -- "$current")
             elif (( COMP_CWORD == 3 )); then
-                mapfile -t COMPREPLY < <(compgen -W '--json --help' -- "$current")
+                if [[ "${COMP_WORDS[2]}" == "--json" ]]; then
+                    mapfile -t COMPREPLY < <(compgen -W 'auto on off status' -- "$current")
+                elif [[ "${COMP_WORDS[2]}" != "--help" && "${COMP_WORDS[2]}" != "-h" && "${COMP_WORDS[2]}" != "help" ]]; then
+                    mapfile -t COMPREPLY < <(compgen -W '--json --help' -- "$current")
+                fi
             fi
             ;;
         clock)
@@ -40,33 +44,48 @@ _jabridge_completion() {
                 mapfile -t COMPREPLY < <(compgen -W 'sync --json --help' -- "$current")
             elif [[ "${COMP_WORDS[2]}" == "sync" && $COMP_CWORD -eq 3 ]]; then
                 mapfile -t COMPREPLY < <(compgen -W '--json --help' -- "$current")
+            elif [[ "${COMP_WORDS[2]}" == "--json" && $COMP_CWORD -eq 3 ]]; then
+                mapfile -t COMPREPLY < <(compgen -W 'sync' -- "$current")
+            fi
+            ;;
+        models)
+            if (( COMP_CWORD == 2 )); then
+                mapfile -t COMPREPLY < <(compgen -W '--all --help' -- "$current")
             fi
             ;;
         headset)
             if (( COMP_CWORD == 2 )); then
                 mapfile -t COMPREPLY < <(compgen -W 'volume --help' -- "$current")
             elif [[ "${COMP_WORDS[2]}" == "volume" && $COMP_CWORD -eq 3 ]]; then
-                mapfile -t COMPREPLY < <(compgen -W 'get info 0 10 20 30 40 50 60 70 80 90 100' -- "$current")
+                mapfile -t COMPREPLY < <(compgen -W 'get info 0 10 20 30 40 50 60 70 80 90 100 --help' -- "$current")
             fi
             ;;
         history)
-            mapfile -t COMPREPLY < <(compgen -W 'clear --help' -- "$current")
+            if (( COMP_CWORD == 2 )); then
+                mapfile -t COMPREPLY < <(compgen -W 'clear --help' -- "$current")
+            fi
             ;;
         debug)
             if [[ "${COMP_WORDS[COMP_CWORD-1]}" == "--output" ]]; then
                 mapfile -t COMPREPLY < <(compgen -f -- "$current")
             else
-                mapfile -t COMPREPLY < <(compgen -W '--output --buttons --guided --dect-image-info --help' -- "$current")
+                mapfile -t COMPREPLY < <(compgen -W '--output --buttons --buttons=false --guided --dect-image-info --help' -- "$current")
             fi
             ;;
         buttons)
-            mapfile -t COMPREPLY < <(compgen -W 'status on off watch --seconds --help' -- "$current")
+            if [[ "${COMP_WORDS[COMP_CWORD-1]}" == "--seconds" ]]; then
+                COMPREPLY=()
+            elif (( COMP_CWORD == 2 )); then
+                mapfile -t COMPREPLY < <(compgen -W 'status on off watch --seconds --help' -- "$current")
+            fi
             ;;
         update)
             mapfile -t COMPREPLY < <(compgen -W '--check --prerelease --help' -- "$current")
             ;;
         completion)
-            mapfile -t COMPREPLY < <(compgen -W 'bash' -- "$current")
+            if (( COMP_CWORD == 2 )); then
+                mapfile -t COMPREPLY < <(compgen -W 'bash' -- "$current")
+            fi
             ;;
         ipc)
             if (( COMP_CWORD == 2 )); then
@@ -74,7 +93,7 @@ _jabridge_completion() {
                 return
             fi
             if [[ "${COMP_WORDS[2]}" == "bt" && $COMP_CWORD -eq 3 ]]; then
-                mapfile -t COMPREPLY < <(compgen -W 'search status stop connect' -- "$current")
+                mapfile -t COMPREPLY < <(compgen -W 'search status stop connect --help' -- "$current")
                 return
             fi
             if [[ "${COMP_WORDS[2]}" == "busylight" && $COMP_CWORD -eq 3 ]]; then
@@ -171,11 +190,13 @@ _jabridge_completion() {
             mapfile -t COMPREPLY < <(compgen -W '--force --help' -- "$current")
             ;;
         service)
-            mapfile -t COMPREPLY < <(compgen -W 'start status stop restart --help' -- "$current")
+            if (( COMP_CWORD == 2 )); then
+                mapfile -t COMPREPLY < <(compgen -W 'start status stop restart --help' -- "$current")
+            fi
             ;;
         settings)
             if [[ "${COMP_WORDS[2]}" == "set" && $COMP_CWORD -eq 3 && "$current" == c* ]]; then
-                mapfile -t COMPREPLY < <(compgen -W 'controller.controller-name controller.controller-ringtone controller.controller-ringer-volume controller.smart-ringer controller.call-button controller.mute-button controller.three-dot-button controller.four-dot-button controller.speed-dial controller.speed-dial-2' -- "$current")
+                mapfile -t COMPREPLY < <(compgen -W 'camera.runtime-zoom-mode camera.zoom-mode-in-config-mode camera.field-of-view-in-config-mode camera.power-frequency-in-config-mode camera.background-effects camera.hdr-enabled camera.camera-video-flicker camera.camera-transition-style controller.controller-name controller.controller-ringtone controller.controller-ringer-volume controller.smart-ringer controller.call-button controller.mute-button controller.three-dot-button controller.four-dot-button controller.speed-dial controller.speed-dial-2' -- "$current")
                 return
             fi
             if (( COMP_CWORD == 2 )); then
@@ -185,12 +206,31 @@ _jabridge_completion() {
             if [[ "${COMP_WORDS[2]}" == "set" && $COMP_CWORD -eq 3 ]]; then
                 mapfile -t COMPREPLY < <(compgen -W 'dongle.auto-pairing dongle.prioritize-computer-audio dongle.dedicated-call dongle.bluetooth-radio dongle.softphone-integration dongle.preferred-connection-mode dongle.computer-audio dongle.wireless-range dongle.headset-ringer headset.noise-control headset.noise-cycle headset.hearthrough-level headset.answer-on-undock headset.wind-noise-reduction headset.spatial-call-audio headset.spatial-media-audio headset.sidetone headset.in-call-busylight headset.on-head-detection headset.music-mode headset.auto-answer-on-head headset.auto-pause-music headset.reverse-stereo headset.smart-ringer headset.boom-arm-answer headset.auto-reject-call headset.button-sounds headset.firmware-upgrade-lock headset.prioritize-computer-audio headset.headset-ringer headset.headset-name headset.device-name headset.controller-name headset.bluetooth-name headset.speed-dial headset.speed-dial-2 headset.softphone-integration headset.intellitone-level headset.sidetone-level headset.voice-prompts headset.controller-ringer-volume headset.controller-ringtone headset.boom-arm-action headset.boom-arm-guidance headset.audio-protection headset.auto-sleep headset.power-saving headset.equalizer-60hz headset.equalizer-250hz headset.equalizer-1khz headset.equalizer-4khz headset.equalizer-7.6khz headset.mute-reminder headset.sound-mode headset.call-button headset.mute-button headset.three-dot-button headset.four-dot-button' -- "$current")
                 mapfile -t -O "${#COMPREPLY[@]}" COMPREPLY < <(compgen -W 'controller.controller-name controller.controller-ringtone controller.controller-ringer-volume controller.smart-ringer controller.call-button controller.mute-button controller.three-dot-button controller.four-dot-button controller.speed-dial controller.speed-dial-2' -- "$current")
+                mapfile -t -O "${#COMPREPLY[@]}" COMPREPLY < <(compgen -W 'camera.runtime-zoom-mode camera.zoom-mode-in-config-mode camera.field-of-view-in-config-mode camera.power-frequency-in-config-mode camera.background-effects camera.hdr-enabled camera.camera-video-flicker camera.camera-transition-style' -- "$current")
                 return
             fi
             if [[ "${COMP_WORDS[2]}" == "set" && $COMP_CWORD -eq 4 ]]; then
                 local setting_selector="${COMP_WORDS[3]}"
                 setting_selector="${setting_selector/#controller./headset.}"
                 case "$setting_selector" in
+                    camera.runtime-zoom-mode|camera.zoom-mode-in-config-mode)
+                        mapfile -t COMPREPLY < <(compgen -W 'fullScreen intelligentZoom activeSpeaker dynamicComposition smartGallery multiStream' -- "$current")
+                        ;;
+                    camera.field-of-view-in-config-mode)
+                        mapfile -t COMPREPLY < <(compgen -W '_45deg _60deg _75deg _90deg' -- "$current")
+                        ;;
+                    camera.power-frequency-in-config-mode)
+                        mapfile -t COMPREPLY < <(compgen -W 'automatic _50Hz _60Hz' -- "$current")
+                        ;;
+                    camera.background-effects)
+                        mapfile -t COMPREPLY < <(compgen -W 'off blur black gray green white' -- "$current")
+                        ;;
+                    camera.camera-video-flicker)
+                        mapfile -t COMPREPLY < <(compgen -W 'auto 50Hz 60Hz' -- "$current")
+                        ;;
+                    camera.camera-transition-style)
+                        mapfile -t COMPREPLY < <(compgen -W 'speakers smooth' -- "$current")
+                        ;;
                     dongle.headset-ringer)
                         mapfile -t COMPREPLY < <(compgen -W 'off on' -- "$current")
                         ;;
@@ -263,42 +303,51 @@ _jabridge_completion() {
             ;;
         sound|audio)
             if (( COMP_CWORD == 2 )); then
-                mapfile -t COMPREPLY < <(compgen -W 'status output input volume mute mic music calls recover --help' -- "$current")
+                mapfile -t COMPREPLY < <(compgen -W 'status output input volume mute mic microphone music calls recover --help' -- "$current")
                 return
             fi
             if [[ "${COMP_WORDS[2]}" == "mute" && $COMP_CWORD -eq 3 ]]; then
                 mapfile -t COMPREPLY < <(compgen -W 'on off toggle' -- "$current")
                 return
             fi
-            if [[ "${COMP_WORDS[2]}" == "mic" && $COMP_CWORD -eq 3 ]]; then
+            if [[ ("${COMP_WORDS[2]}" == "mic" || "${COMP_WORDS[2]}" == "microphone") && $COMP_CWORD -eq 3 ]]; then
                 mapfile -t COMPREPLY < <(compgen -W 'volume mute status' -- "$current")
                 return
             fi
-            if [[ "${COMP_WORDS[2]}" == "mic" && "${COMP_WORDS[3]}" == "mute" && $COMP_CWORD -eq 4 ]]; then
+            if [[ ("${COMP_WORDS[2]}" == "mic" || "${COMP_WORDS[2]}" == "microphone") && "${COMP_WORDS[3]}" == "mute" && $COMP_CWORD -eq 4 ]]; then
                 mapfile -t COMPREPLY < <(compgen -W 'on off toggle' -- "$current")
                 return
             fi
             ;;
         use)
-            mapfile -t COMPREPLY < <(compgen -W 'usb dongle --help' -- "$current")
+            if (( COMP_CWORD == 2 )); then
+                mapfile -t COMPREPLY < <(compgen -W 'usb dongle --help' -- "$current")
+            fi
             ;;
         firmware|fw)
             if (( COMP_CWORD == 2 )); then
-                mapfile -t COMPREPLY < <(compgen -W 'status download verify install manifest languages --help' -- "$current")
+                mapfile -t COMPREPLY < <(compgen -W 'status check download verify install detect manifest languages version --help' -- "$current")
                 return
             fi
             case "${COMP_WORDS[2]}" in
                 download)
-                    mapfile -t COMPREPLY < <(compgen -W '--pid --version --out' -- "$current")
+                    if [[ "${COMP_WORDS[COMP_CWORD-1]}" == "--out" ]]; then
+                        mapfile -t COMPREPLY < <(compgen -d -- "$current")
+                    else
+                        mapfile -t COMPREPLY < <(compgen -W '--pid --version --out --help' -- "$current")
+                    fi
                     ;;
-                verify|manifest|languages)
+                verify|manifest)
+                    mapfile -t COMPREPLY < <(compgen -W '--help' -- "$current"; compgen -f -- "$current")
+                    ;;
+                detect|languages)
                     mapfile -t COMPREPLY < <(compgen -f -- "$current")
                     ;;
                 install)
                     if [[ "${COMP_WORDS[COMP_CWORD-1]}" == "--language" ]]; then
                         mapfile -t COMPREPLY < <(compgen -W 'English German French Japanese Korean Chinese' -- "$current")
                     else
-                        mapfile -t COMPREPLY < <(compgen -W '--i-accept-risk --language' -- "$current"; compgen -f -- "$current")
+                        mapfile -t COMPREPLY < <(compgen -W '--i-accept-risk --language --help' -- "$current"; compgen -f -- "$current")
                     fi
                     ;;
             esac
