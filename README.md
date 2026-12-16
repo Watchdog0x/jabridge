@@ -82,6 +82,7 @@ Thanks to [am4c130d](https://github.com/am4c130d), [delacor](https://github.com/
 ## More help
 
 - [Commands and headset controls](docs/USAGE.md)
+- [Pair a headset with a Link dongle](docs/PAIRING.md)
 - [Tested devices and firmware recovery](docs/HARDWARE_TESTING.md)
 - [Build from source and package options](docs/DEVELOPMENT.md)
 - [Build your own interface](docs/IPC.md)
