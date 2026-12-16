@@ -248,7 +248,7 @@ func parseSettingSelector(selector string) (settingScope, string, error) {
 	case "controller":
 		return settingScopeController, key, nil
 	default:
-		return 0, "", fmt.Errorf("unknown settings device %q; use dongle, headset, or camera", prefix)
+		return 0, "", fmt.Errorf("unknown settings device %q; use dongle, headset, controller, or camera", prefix)
 	}
 }
 

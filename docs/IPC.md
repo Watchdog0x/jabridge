@@ -33,7 +33,8 @@ jabridge ipc bt connect INDEX SESSION
 ```
 
 `bt stop` cancels a scan. Pairing is a device write and is only offered for
-dongles that support it; check `devices.list` for `searchConnect`.
+dongles that support it; check `devices.list` for `searchConnect`. See
+[Pair a headset with a Link dongle](PAIRING.md) for the full pairing steps.
 
 ## Read devices from Python
 
@@ -114,7 +115,7 @@ The stream is not a complete history of every physical button press.
 | Speakers, microphones and sound | `sound.list` |
 | Button-control status | `buttons.status` |
 
-For supported Link 380 and Link 390 dongles, `bt.search` starts a 20-second discovery scan.
+For supported Link 370, Link 380, and Link 390 dongles, `bt.search` starts a 20 second discovery scan.
 Read `bt.search.status` for its state, results and opaque `session` token.
 Use `bt.search.stop` to cancel. To connect a selected result, send its `index`
 and that same `session` to `bt.search.connect`. A previous search's token is
