@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.11.0 (2026-12-16)
+
+Add shell and script dongle pairing commands under `jabridge ipc bt` (#100,
+#101, contributed by `@tareko`), publish a Link dongle pairing guide in
+`docs/PAIRING.md` (#102, contributed by `@tareko`), and tighten IPC CLI
+validation, timeouts, docs, and Bash completion (#103).
+
+Expose the service's dongle pairing search through `jabridge ipc bt search`,
+`jabridge ipc bt status`, `jabridge ipc bt stop`, and
+`jabridge ipc bt connect INDEX SESSION` (#101, #103). Parse `ipc bt connect`
+and `ipc select` indices strictly in base 10, give `bt.search`,
+`bt.search.stop`, and `device.select` a 15 second timeout matching the TUI
+while keeping pairing writes at 45 seconds and `device.reset.bound` at 90
+seconds, allow `jabridge ipc bt --help` without a running service, update
+`ipc --help`, `jabridge --help`, `settings` device errors, and `jabridge models`
+(adding Link 370 `0b0e:245e`), and add mutex safe IPC unit and socket tests.
+
+Add a dedicated Link dongle pairing guide in `docs/PAIRING.md` linked from
+`README.md`, `docs/USAGE.md`, and `docs/IPC.md` (#102, #103), covering
+supported Link 370 (`0b0e:245e`), Link 380, and Link 390 dongles, starting the
+service before checking `jabridge ipc devices`, Evolve pairing switches and
+multipoint BlueZ pairing notes, reviewing debug reports before sharing, and
+driving pairing from the shell with `jabridge ipc bt` or directly over the
+socket (`bt.search`, `bt.search.status`, `bt.search.stop`, and
+`bt.search.connect`).
+
+Expand Bash completion in `internal/completion/jabridge.bash` (#101, #103) to
+cover `ipc bt` (`search`, `status`, `stop`, `connect`, `--help`), `--daemon`,
+`models`, `busylight --json`, `clock --json`, `headset volume --help`,
+`debug --buttons=false`, `buttons --seconds`, `settings set camera.` keys and
+choices, `sound microphone`, `firmware check`, `detect`, `version`, and
+`download --out` directory completion, plus extra argument guards and 22 live
+Bash completion regression tests.
+
 ## 1.10.5 (2026-12-15)
 
 Fix direct USB Evolve2 firmware footer write timeouts (#98, fixes #97, thanks
