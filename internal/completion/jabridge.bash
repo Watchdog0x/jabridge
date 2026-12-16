@@ -70,7 +70,11 @@ _jabridge_completion() {
             ;;
         ipc)
             if (( COMP_CWORD == 2 )); then
-                mapfile -t COMPREPLY < <(compgen -W 'ping devices battery busylight sound buttons settings set select watch capabilities --help' -- "$current")
+                mapfile -t COMPREPLY < <(compgen -W 'ping devices battery busylight sound buttons settings set select bt watch capabilities --help' -- "$current")
+                return
+            fi
+            if [[ "${COMP_WORDS[2]}" == "bt" && $COMP_CWORD -eq 3 ]]; then
+                mapfile -t COMPREPLY < <(compgen -W 'search status stop connect' -- "$current")
                 return
             fi
             if [[ "${COMP_WORDS[2]}" == "busylight" && $COMP_CWORD -eq 3 ]]; then

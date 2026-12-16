@@ -134,6 +134,8 @@ func runIPC(args []string) error {
 		}
 		fmt.Println("Device selected.")
 		return nil
+	case "bt":
+		return runIPCBT(client, args[1:])
 	case "watch":
 		if len(args) != 1 {
 			return errors.New("usage: jabridge ipc watch")
@@ -141,6 +143,65 @@ func runIPC(args []string) error {
 		return watchIPC(client)
 	default:
 		return fmt.Errorf("unknown IPC command %q; run jabridge ipc --help", args[0])
+	}
+}
+
+// runIPCBT exposes the dongle pairing search that the service already serves
+// over IPC.  A scan is started with "search", read with "status" (which returns
+// the session token and the discovered indices), cancelled with "stop", and a
+// chosen result is connected with "connect INDEX SESSION".
+func runIPCBT(client *ipc.Client, args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: jabridge ipc bt search|status|stop|connect INDEX SESSION")
+	}
+	switch args[0] {
+	case "search":
+		if len(args) != 1 {
+			return errors.New("usage: jabridge ipc bt search")
+		}
+		var result map[string]bool
+		if err := ipcCall(client, "bt.search", nil, &result); err != nil {
+			return err
+		}
+		return printIPCJSON(result)
+	case "status":
+		if len(args) != 1 {
+			return errors.New("usage: jabridge ipc bt status")
+		}
+		var state ipc.SearchState
+		if err := ipcCall(client, "bt.search.status", nil, &state); err != nil {
+			return err
+		}
+		return printIPCJSON(state)
+	case "stop":
+		if len(args) != 1 {
+			return errors.New("usage: jabridge ipc bt stop")
+		}
+		var result map[string]bool
+		if err := ipcCall(client, "bt.search.stop", nil, &result); err != nil {
+			return err
+		}
+		return printIPCJSON(result)
+	case "connect":
+		if len(args) != 3 {
+			return errors.New("usage: jabridge ipc bt connect INDEX SESSION")
+		}
+		index, parseErr := strconv.ParseUint(args[1], 0, 8)
+		if parseErr != nil || index >= 64 {
+			return errors.New("search index must be a number from 0 to 63")
+		}
+		session := args[2]
+		if len(session) != 32 {
+			return errors.New("SESSION must be the 32-character token from: jabridge ipc bt status")
+		}
+		var result map[string]bool
+		params := map[string]any{"index": int(index), "session": session}
+		if err := ipcCall(client, "bt.search.connect", params, &result); err != nil {
+			return err
+		}
+		return printIPCJSON(result)
+	default:
+		return fmt.Errorf("unknown bt command %q; run jabridge ipc --help", args[0])
 	}
 }
 
@@ -156,6 +217,10 @@ func ipcCall(client *ipc.Client, method string, params, result any) error {
 	switch method {
 	case "settings.set", "settings.list", "device.reset.bound":
 		timeout = 90 * time.Second
+	// Connecting can include a prior disconnect and the pairing handshake, so it
+	// needs the same allowance as the interactive flow.
+	case "bt.search.connect", "bt.connect", "bt.disconnect", "bt.forget":
+		timeout = 45 * time.Second
 	case "device.busylight":
 		timeout = 10 * time.Second
 	}
@@ -218,9 +283,17 @@ func printIPCUsage() {
   jabridge ipc settings dongle|headset
   jabridge ipc set dongle|headset SETTING VALUE
   jabridge ipc select DEVICE_ID
+  jabridge ipc bt search
+  jabridge ipc bt status
+  jabridge ipc bt stop
+  jabridge ipc bt connect INDEX SESSION
   jabridge ipc watch
 
 Start ` + "`jabridge --daemon`" + ` first. Commands use the private per-user Unix
 socket. The set command changes hardware; list, ping, devices, battery, and
-watch are read-only.`)
+watch are read-only.
+
+` + "`bt search`" + ` starts a 20-second scan for a headset in pairing mode. Read the
+discovered indices and session token with ` + "`bt status`" + `, then pair the chosen
+result with ` + "`bt connect INDEX SESSION`" + `.`)
 }

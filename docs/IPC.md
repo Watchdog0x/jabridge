@@ -22,6 +22,19 @@ jabridge ipc watch
 Press Ctrl+C to stop watching. Use `controller` or `dongle` instead of
 `headset` for their settings. Some devices have no battery or supported settings.
 
+To pair a headset from the shell, start a scan while the headset is in Bluetooth
+pairing mode, read the discovered indices and the session token, then connect the
+chosen one:
+
+```bash
+jabridge ipc bt search
+jabridge ipc bt status
+jabridge ipc bt connect INDEX SESSION
+```
+
+`bt stop` cancels a scan. Pairing is a device write and is only offered for
+dongles that support it; check `devices.list` for `searchConnect`.
+
 ## Read devices from Python
 
 This example needs Python 3; Jabridge itself does not. Save it as `devices.py`,
