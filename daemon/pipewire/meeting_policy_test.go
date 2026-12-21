@@ -189,3 +189,309 @@ func TestDetectCallDeskMicWithJabraSinkAndPlaybackGuards(t *testing.T) {
 		t.Fatal("OBS recording + browser playback triggered call state")
 	}
 }
+
+func TestDetectCallMultiHopFilterChainsEasyEffectsAndEchoCancel(t *testing.T) {
+	// Case A: Jabra mic -> EasyEffects input DSP chain -> easyeffects_source -> Discord.
+	easyEffectsIn := &Snapshot{
+		Nodes: []Node{
+			{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeName: "alsa_input.usb-0b0e_Jabra_Link_380-00.mono-fallback"}},
+			{ID: 2, State: "running", Props: NodeProps{MediaClass: "Audio/Filter", NodeName: "ee_sie_input_level"}},
+			{ID: 3, State: "running", Props: NodeProps{MediaClass: "", MediaRole: "DSP", NodeName: "ee_sie_rnnoise"}},
+			{ID: 4, State: "running", Props: NodeProps{MediaClass: "Audio/Source/Virtual", NodeName: "easyeffects_source"}},
+			{ID: 5, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppName: "Discord"}},
+		},
+		Links: []Link{
+			{ID: 10, OutputNodeID: 1, InputNodeID: 2, State: "active"},
+			{ID: 11, OutputNodeID: 2, InputNodeID: 3, State: "active"},
+			{ID: 12, OutputNodeID: 3, InputNodeID: 4, State: "active"},
+			{ID: 13, OutputNodeID: 4, InputNodeID: 5, State: "active"},
+		},
+	}
+	if got := DetectCall(easyEffectsIn); !got.InCall || got.AppName != "Discord" {
+		t.Fatalf("EasyEffects input chain = %+v, want InCall=true AppName=Discord", got)
+	}
+	// If an intermediate filter node is suspended, call must not trigger.
+	easyEffectsIn.Nodes[2].State = "suspended"
+	if DetectCall(easyEffectsIn).InCall {
+		t.Fatal("suspended intermediate filter chain counted as active call")
+	}
+
+	// Case A: PipeWire libpipewire-module-filter-chain (RNNoise) paired via node.link-group.
+	rnnoise := &Snapshot{
+		Nodes: []Node{
+			{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeName: "alsa_input.usb-0b0e_Jabra_Evolve2_85-00.mono-fallback"}},
+			{ID: 2, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", NodeName: "capture.rnnoise_source", LinkGroup: "filter-chain-99"}},
+			{ID: 3, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeName: "rnnoise_source", LinkGroup: "filter-chain-99"}},
+			{ID: 4, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppName: "Vesktop"}},
+		},
+		Links: []Link{
+			{ID: 10, OutputNodeID: 1, InputNodeID: 2, State: "active"},
+			{ID: 11, OutputNodeID: 3, InputNodeID: 4, State: "active"},
+		},
+	}
+	if got := DetectCall(rnnoise); !got.InCall || got.AppName != "Vesktop" {
+		t.Fatalf("RNNoise filter-chain = %+v, want InCall=true AppName=Vesktop", got)
+	}
+
+	// 4-node module-echo-cancel sharing one node.link-group must NOT cross-leak
+	// playback (YouTube) into capture, while real calls through echo-cancel MUST match.
+	echoCancelYouTubeOnly := &Snapshot{
+		Nodes: []Node{
+			{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeName: "alsa_input.usb-0b0e_Jabra_Link_380-00.mono-fallback"}},
+			{ID: 2, State: "running", Props: NodeProps{MediaClass: "Audio/Sink", NodeName: "alsa_output.usb-0b0e_Jabra_Link_380-00.analog-stereo"}},
+			{ID: 10, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", NodeName: "echo-cancel-capture", LinkGroup: "ec-1"}},
+			{ID: 11, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeName: "echo-cancel-source", LinkGroup: "ec-1"}},
+			{ID: 12, State: "running", Props: NodeProps{MediaClass: "Audio/Sink", NodeName: "echo-cancel-sink", LinkGroup: "ec-1"}},
+			{ID: 13, State: "running", Props: NodeProps{MediaClass: "Stream/Output/Audio", NodeName: "echo-cancel-playback", LinkGroup: "ec-1"}},
+			{ID: 20, State: "running", Props: NodeProps{MediaClass: "Stream/Output/Audio", AppName: "Brave"}},
+		},
+		Links: []Link{
+			{ID: 100, OutputNodeID: 1, InputNodeID: 10, State: "active"},
+			{ID: 101, OutputNodeID: 20, InputNodeID: 12, State: "active"},
+			{ID: 102, OutputNodeID: 13, InputNodeID: 2, State: "active"},
+		},
+	}
+	if DetectCall(echoCancelYouTubeOnly).InCall {
+		t.Fatal("echo-cancel playback leaked into call detection without active capture stream")
+	}
+
+	// Case B through 4-node echo-cancel (desk mic + Jabra sink, same app).
+	echoCancelCaseB := &Snapshot{
+		Nodes: []Node{
+			{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeDescription: "Blue Yeti USB Microphone"}},
+			{ID: 2, State: "running", Props: NodeProps{MediaClass: "Audio/Sink", NodeName: "alsa_output.usb-0b0e_Jabra_Evolve2_85-00.analog-stereo"}},
+			{ID: 10, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", NodeName: "echo-cancel-capture", LinkGroup: "ec-1"}},
+			{ID: 11, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeName: "echo-cancel-source", LinkGroup: "ec-1"}},
+			{ID: 12, State: "running", Props: NodeProps{MediaClass: "Audio/Sink", NodeName: "echo-cancel-sink", LinkGroup: "ec-1"}},
+			{ID: 13, State: "running", Props: NodeProps{MediaClass: "Stream/Output/Audio", NodeName: "echo-cancel-playback", LinkGroup: "ec-1"}},
+			{ID: 20, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppName: "Discord"}},
+			{ID: 21, State: "running", Props: NodeProps{MediaClass: "Stream/Output/Audio", AppName: "Discord"}},
+		},
+		Links: []Link{
+			{ID: 100, OutputNodeID: 1, InputNodeID: 10, State: "active"},
+			{ID: 101, OutputNodeID: 11, InputNodeID: 20, State: "active"},
+			{ID: 102, OutputNodeID: 21, InputNodeID: 12, State: "active"},
+			{ID: 103, OutputNodeID: 13, InputNodeID: 2, State: "active"},
+		},
+	}
+	if got := DetectCall(echoCancelCaseB); !got.InCall || got.AppName != "Discord" {
+		t.Fatalf("Case B through echo-cancel = %+v, want InCall=true AppName=Discord", got)
+	}
+
+	// Case B through EasyEffects output pipeline using virtual sink monitor port.
+	easyEffectsOutCaseB := &Snapshot{
+		Nodes: []Node{
+			{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeDescription: "Desk Microphone"}},
+			{ID: 2, State: "running", Props: NodeProps{MediaClass: "Audio/Sink", NodeName: "alsa_output.usb-0b0e_Jabra_Evolve2_85-00.analog-stereo", DeviceID: 5, DeviceAPI: "alsa"}},
+			{ID: 3, State: "running", Props: NodeProps{MediaClass: "Audio/Sink", NodeName: "easyeffects_sink"}},
+			{ID: 4, State: "running", Props: NodeProps{MediaClass: "Audio/Filter", NodeName: "ee_soe_input_level"}},
+			{ID: 5, State: "running", Props: NodeProps{MediaClass: "Stream/Output/Audio", NodeName: "ee_soe_output_level"}},
+			{ID: 6, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppName: "WEBRTC VoiceEngine", ProcessBinary: "/opt/brave.com/brave/brave"}},
+			{ID: 7, State: "running", Props: NodeProps{MediaClass: "Stream/Output/Audio", AppName: "Brave"}},
+		},
+		MonitorPorts: map[int]bool{301: true},
+		Links: []Link{
+			{ID: 10, OutputNodeID: 1, InputNodeID: 6, State: "active"},
+			{ID: 11, OutputNodeID: 7, InputNodeID: 3, State: "active"},
+			{ID: 12, OutputNodeID: 3, OutputPortID: 301, InputNodeID: 4, State: "active"},
+			{ID: 13, OutputNodeID: 4, InputNodeID: 5, State: "active"},
+			{ID: 14, OutputNodeID: 5, InputNodeID: 2, State: "active"},
+		},
+	}
+	if got := DetectCall(easyEffectsOutCaseB); !got.InCall || got.AppName != "WEBRTC VoiceEngine" {
+		t.Fatalf("Case B through EasyEffects output = %+v, want InCall=true", got)
+	}
+
+	// Hardware sink monitor tap (Chrome or OBS tapping Jabra sink monitor) must NEVER trigger.
+	hardwareMonitorTap := &Snapshot{
+		Nodes: []Node{
+			{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeName: "alsa_input.usb-0b0e_Jabra_Link_380-00.mono-fallback", DeviceID: 5, DeviceAPI: "alsa"}},
+			{ID: 2, State: "running", Props: NodeProps{MediaClass: "Audio/Sink", NodeName: "alsa_output.usb-0b0e_Jabra_Link_380-00.analog-stereo", DeviceID: 5, DeviceAPI: "alsa"}},
+			{ID: 3, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppName: "Google Chrome"}},
+		},
+		MonitorPorts: map[int]bool{201: true},
+		Links: []Link{
+			// Even if mic sidetone loops into Jabra sink and Chrome monitors Jabra sink:
+			{ID: 10, OutputNodeID: 1, InputNodeID: 2, State: "active"},
+			{ID: 11, OutputNodeID: 2, OutputPortID: 201, InputNodeID: 3, State: "active"},
+		},
+	}
+	if DetectCall(hardwareMonitorTap).InCall {
+		t.Fatal("hardware sink monitor tap falsely triggered call state")
+	}
+
+	// Cycle safety: filter A <-> filter B loop must terminate cleanly.
+	cyclic := &Snapshot{
+		Nodes: []Node{
+			{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeName: "alsa_input.usb-0b0e_Jabra_Link_380-00.mono-fallback"}},
+			{ID: 2, State: "running", Props: NodeProps{MediaClass: "Audio/Filter", NodeName: "filter_a"}},
+			{ID: 3, State: "running", Props: NodeProps{MediaClass: "Audio/Filter", NodeName: "filter_b"}},
+		},
+		Links: []Link{
+			{ID: 10, OutputNodeID: 1, InputNodeID: 2, State: "active"},
+			{ID: 11, OutputNodeID: 2, InputNodeID: 3, State: "active"},
+			{ID: 12, OutputNodeID: 3, InputNodeID: 2, State: "active"},
+		},
+	}
+	if DetectCall(cyclic).InCall {
+		t.Fatal("cyclic filter chain without comm app triggered call")
+	}
+
+	// Depth bound: chain deeper than maxGraphDepth stops safely.
+	deep := &Snapshot{
+		Nodes: []Node{
+			{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeName: "alsa_input.usb-0b0e_Jabra_Link_380-00.mono-fallback"}},
+		},
+	}
+	for i := 2; i <= maxGraphDepth+2; i++ {
+		deep.Nodes = append(deep.Nodes, Node{ID: i, State: "running", Props: NodeProps{MediaClass: "Audio/Filter"}})
+		deep.Links = append(deep.Links, Link{ID: 100 + i, OutputNodeID: i - 1, InputNodeID: i, State: "active"})
+	}
+	deep.Nodes = append(deep.Nodes, Node{ID: maxGraphDepth + 3, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppName: "Discord"}})
+	deep.Links = append(deep.Links, Link{ID: 200, OutputNodeID: maxGraphDepth + 2, InputNodeID: maxGraphDepth + 3, State: "active"})
+	if DetectCall(deep).InCall {
+		t.Fatal("chain exceeding maxGraphDepth unexpectedly matched")
+	}
+}
+
+func TestDetectCallCaseBCorrelationAndExpandedApps(t *testing.T) {
+	// Discord capturing desk mic while Chrome plays YouTube on Jabra must NOT trigger.
+	discordDeskChromeYouTube := &Snapshot{
+		Nodes: []Node{
+			{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeDescription: "Desk USB Mic"}},
+			{ID: 2, State: "running", Props: NodeProps{MediaClass: "Audio/Sink", NodeName: "alsa_output.usb-0b0e_Jabra_Evolve2_85-00.analog-stereo"}},
+			{ID: 3, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppName: "WEBRTC VoiceEngine", ProcessBinary: "/usr/lib/discord/Discord", ProcessID: "1001"}},
+			{ID: 4, State: "running", Props: NodeProps{MediaClass: "Stream/Output/Audio", AppName: "Google Chrome", ProcessBinary: "/opt/google/chrome/chrome", ProcessID: "2002"}},
+		},
+		Links: []Link{
+			{OutputNodeID: 1, InputNodeID: 3, State: "active"},
+			{OutputNodeID: 4, InputNodeID: 2, State: "active"},
+		},
+	}
+	if DetectCall(discordDeskChromeYouTube).InCall {
+		t.Fatal("Discord desk mic + Chrome YouTube falsely triggered call")
+	}
+
+	// Multiple capture streams on desk mic: uncorrelated Discord must not shadow correlated Zoom call.
+	multiStream := &Snapshot{
+		Nodes: []Node{
+			{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeDescription: "Desk USB Mic"}},
+			{ID: 2, State: "running", Props: NodeProps{MediaClass: "Audio/Sink", NodeName: "alsa_output.usb-0b0e_Jabra_Evolve2_85-00.analog-stereo"}},
+			{ID: 3, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppName: "Discord"}},
+			{ID: 4, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppName: "ZOOM VoiceEngine", ProcessBinary: "/opt/zoom/zoom.real"}},
+			{ID: 5, State: "running", Props: NodeProps{MediaClass: "Stream/Output/Audio", AppName: "Zoom"}},
+		},
+		Links: []Link{
+			{OutputNodeID: 1, InputNodeID: 3, State: "active"},
+			{OutputNodeID: 1, InputNodeID: 4, State: "active"},
+			{OutputNodeID: 5, InputNodeID: 2, State: "active"},
+		},
+	}
+	if got := DetectCall(multiStream); !got.InCall || got.AppName != "ZOOM VoiceEngine" {
+		t.Fatalf("multi-stream Case B = %+v, want ZOOM VoiceEngine", got)
+	}
+
+	// Same ProcessID correlates split Electron/Chromium streams even when AppName differs.
+	samePID := &Snapshot{
+		Nodes: []Node{
+			{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeDescription: "Desk Mic"}},
+			{ID: 2, State: "running", Props: NodeProps{MediaClass: "Audio/Sink", NodeName: "alsa_output.usb-0b0e_Jabra_Link_380-00.analog-stereo"}},
+			{ID: 3, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppName: "WEBRTC VoiceEngine", ProcessBinary: "/usr/lib/discord/Discord", ProcessID: "4242"}},
+			{ID: 4, State: "running", Props: NodeProps{MediaClass: "Stream/Output/Audio", AppName: "Chromium", ProcessID: "4242"}},
+		},
+		Links: []Link{
+			{OutputNodeID: 1, InputNodeID: 3, State: "active"},
+			{OutputNodeID: 4, InputNodeID: 2, State: "active"},
+		},
+	}
+	if !DetectCall(samePID).InCall {
+		t.Fatal("same ProcessID did not correlate Case B streams")
+	}
+
+	// Same ClientID correlates split streams.
+	sameClient := &Snapshot{
+		Nodes: []Node{
+			{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeDescription: "Desk Mic"}},
+			{ID: 2, State: "running", Props: NodeProps{MediaClass: "Audio/Sink", NodeName: "alsa_output.usb-0b0e_Jabra_Link_380-00.analog-stereo"}},
+			{ID: 3, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppName: "Vesktop", ClientID: "77"}},
+			{ID: 4, State: "running", Props: NodeProps{MediaClass: "Stream/Output/Audio", AppName: "Chromium", ClientID: "77"}},
+		},
+		Links: []Link{
+			{OutputNodeID: 1, InputNodeID: 3, State: "active"},
+			{OutputNodeID: 4, InputNodeID: 2, State: "active"},
+		},
+	}
+	if !DetectCall(sameClient).InCall {
+		t.Fatal("same ClientID did not correlate Case B streams")
+	}
+
+	// media.role=Communication playback correlates cleanly.
+	commRolePlayback := &Snapshot{
+		Nodes: []Node{
+			{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeDescription: "Desk Mic"}},
+			{ID: 2, State: "running", Props: NodeProps{MediaClass: "Audio/Sink", NodeName: "alsa_output.usb-0b0e_Jabra_Link_380-00.analog-stereo"}},
+			{ID: 3, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppName: "CustomSIP", MediaRole: "Communication"}},
+			{ID: 4, State: "running", Props: NodeProps{MediaClass: "Stream/Output/Audio", AppName: "CustomSIPOut", MediaRole: "Communication"}},
+		},
+		Links: []Link{
+			{OutputNodeID: 1, InputNodeID: 3, State: "active"},
+			{OutputNodeID: 4, InputNodeID: 2, State: "active"},
+		},
+	}
+	if !DetectCall(commRolePlayback).InCall {
+		t.Fatal("Communication role playback did not correlate")
+	}
+
+	// Metadata-sparse WEBRTC VoiceEngine matches Brave, NOT Firefox.
+	sparseWebRTC := &Snapshot{
+		Nodes: []Node{
+			{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeDescription: "Desk Mic"}},
+			{ID: 2, State: "running", Props: NodeProps{MediaClass: "Audio/Sink", NodeName: "alsa_output.usb-0b0e_Jabra_Link_380-00.analog-stereo"}},
+			{ID: 3, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppName: "WEBRTC VoiceEngine"}},
+			{ID: 4, State: "running", Props: NodeProps{MediaClass: "Stream/Output/Audio", AppName: "Firefox"}},
+		},
+		Links: []Link{
+			{OutputNodeID: 1, InputNodeID: 3, State: "active"},
+			{OutputNodeID: 4, InputNodeID: 2, State: "active"},
+		},
+	}
+	if DetectCall(sparseWebRTC).InCall {
+		t.Fatal("WEBRTC VoiceEngine falsely correlated with Firefox")
+	}
+	sparseWebRTC.Nodes[3].Props.AppName = "Brave"
+	if !DetectCall(sparseWebRTC).InCall {
+		t.Fatal("WEBRTC VoiceEngine failed to correlate with Brave")
+	}
+
+	// Expanded Linux VoIP apps and Flatpak application.id matching.
+	for _, app := range []string{
+		"ts6", "ts5client", "zoom.real", "discord-canary", "discord-ptb",
+		"equibop", "dorion", "dino", "gajim", "fractal", "cinny",
+		"zulip", "beeper", "rambox", "ferdium", "viber", "mattermost", "ciscowebex",
+	} {
+		snap := &Snapshot{
+			Nodes: []Node{
+				{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeDescription: "Jabra Link 380"}},
+				{ID: 2, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppName: app}},
+			},
+			Links: []Link{{OutputNodeID: 1, InputNodeID: 2, State: "active"}},
+		}
+		if !DetectCall(snap).InCall {
+			t.Fatalf("expanded app %q not detected", app)
+		}
+	}
+
+	for _, appID := range []string{"com.discordapp.Discord", "us.zoom.Zoom", "im.dino.Dino", "org.zulip.Zulip"} {
+		snap := &Snapshot{
+			Nodes: []Node{
+				{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeDescription: "Jabra Link 380"}},
+				{ID: 2, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppID: appID}},
+			},
+			Links: []Link{{OutputNodeID: 1, InputNodeID: 2, State: "active"}},
+		}
+		got := DetectCall(snap)
+		if !got.InCall || got.AppName != appID {
+			t.Fatalf("Flatpak AppID %q = %+v, want InCall=true AppName=%q", appID, got, appID)
+		}
+	}
+}

@@ -424,6 +424,13 @@ func (c *SoundController) Run(ctx context.Context, needsFastRefresh func() bool)
 	<-watchDone // Reap the subscription before service shutdown.
 }
 
+const (
+	soundFastPollInterval   = 2 * time.Second
+	soundIdlePollInterval   = 30 * time.Second
+	soundEventCoalesceWait  = 50 * time.Millisecond
+	soundMinEventRefreshGap = 200 * time.Millisecond
+)
+
 func (c *SoundController) pollSound(
 	ctx context.Context,
 	needsFastRefresh func() bool,
@@ -431,28 +438,98 @@ func (c *SoundController) pollSound(
 	watchConnected func() bool,
 ) {
 	c.Refresh(ctx)
-	nextFull := time.Now().Add(30 * time.Second)
-	ticker := time.NewTicker(2 * time.Second)
+	nextFull := time.Now().Add(soundIdlePollInterval)
+	ticker := time.NewTicker(soundFastPollInterval)
 	defer ticker.Stop()
+
+	var (
+		coalesceTimer    *time.Timer
+		coalesceC        <-chan time.Time
+		lastEventRefresh time.Time
+	)
+	stopCoalesce := func() {
+		if coalesceTimer == nil {
+			return
+		}
+		if !coalesceTimer.Stop() && coalesceC != nil {
+			select {
+			case <-coalesceTimer.C:
+			default:
+			}
+		}
+		coalesceC = nil
+	}
+	defer stopCoalesce()
+
+	drainChanges := func() {
+		select {
+		case <-changes:
+		default:
+		}
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-changes:
+			if coalesceC != nil {
+				continue
+			}
+			delay := soundEventCoalesceWait
+			if !lastEventRefresh.IsZero() {
+				if since := time.Since(lastEventRefresh); since < soundMinEventRefreshGap {
+					if wait := soundMinEventRefreshGap - since; wait > delay {
+						delay = wait
+					}
+				}
+			}
+			if coalesceTimer == nil {
+				coalesceTimer = time.NewTimer(delay)
+			} else {
+				coalesceTimer.Reset(delay)
+			}
+			coalesceC = coalesceTimer.C
+		case <-coalesceC:
+			coalesceC = nil
+			if ctx.Err() != nil {
+				return
+			}
+			drainChanges()
+			c.Refresh(ctx)
+			now := time.Now()
+			lastEventRefresh = now
+			nextFull = now.Add(soundIdlePollInterval)
+			ticker.Reset(soundFastPollInterval)
 		case now := <-ticker.C:
 			// Coalesce event bursts. A disconnected subscription (no Pulse
 			// server, restart, or missing pactl) restores two-second polling.
-			select {
-			case <-changes:
-			default:
-				if now.Before(nextFull) &&
-					(watchConnected != nil && watchConnected()) &&
-					(needsFastRefresh == nil || !needsFastRefresh()) &&
-					c.audioIdle() {
-					continue
+			pendingEvent := coalesceC != nil
+			if !pendingEvent {
+				select {
+				case <-changes:
+					pendingEvent = true
+				default:
 				}
 			}
+			if !pendingEvent &&
+				now.Before(nextFull) &&
+				(watchConnected != nil && watchConnected()) &&
+				(needsFastRefresh == nil || !needsFastRefresh()) &&
+				c.audioIdle() {
+				continue
+			}
+			stopCoalesce()
+			if ctx.Err() != nil {
+				return
+			}
+			drainChanges()
 			c.Refresh(ctx)
-			nextFull = now.Add(30 * time.Second)
+			refreshedAt := time.Now()
+			if pendingEvent {
+				lastEventRefresh = refreshedAt
+			}
+			nextFull = refreshedAt.Add(soundIdlePollInterval)
 		}
 	}
 }

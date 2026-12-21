@@ -177,6 +177,81 @@ func TestIdleAudioResumesForEventsHeadsetAndSubscriptionLoss(t *testing.T) {
 	})
 }
 
+func TestIdleAudioWakesImmediatelyOnWatchEventAndCoalescesBursts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newSoundFixture()
+		f.snap.Nodes = f.snap.Nodes[:2]
+		f.snap.Nodes[0].State = "suspended"
+		f.snap.Nodes[1].State = "suspended"
+		events := make(chan struct{}, 16)
+		c := NewSoundController(SoundBackend{
+			Snapshot: f.snapshot,
+			Command:  f.command,
+			Watch: func(ctx context.Context, onChange func(), onState func(bool)) {
+				onState(true)
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case <-events:
+						onChange()
+					}
+				}
+			},
+		}, nil, nil)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			c.Run(ctx, nil)
+		}()
+		synctest.Wait()
+
+		snapshots := func() int {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.snapCalls
+		}
+		if got := snapshots(); got != 1 {
+			t.Fatalf("initial snapshots = %d, want 1", got)
+		}
+
+		// Stay quiet for 5s, then emit a burst of 10 events: must coalesce into
+		// exactly one refresh within <100ms instead of waiting up to 2s.
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		if got := snapshots(); got != 1 {
+			t.Fatalf("idle snapshots after 5s = %d, want 1", got)
+		}
+		for range 10 {
+			events <- struct{}{}
+		}
+		time.Sleep(80 * time.Millisecond)
+		synctest.Wait()
+		if got := snapshots(); got != 2 {
+			t.Fatalf("snapshots 80ms after burst = %d, want 2", got)
+		}
+
+		// Sustained event flood over 1s must stay rate-limited (~5Hz max).
+		beforeFlood := snapshots()
+		for range 50 {
+			events <- struct{}{}
+			time.Sleep(20 * time.Millisecond)
+			synctest.Wait()
+		}
+		time.Sleep(250 * time.Millisecond)
+		synctest.Wait()
+		floodDelta := snapshots() - beforeFlood
+		if floodDelta < 4 || floodDelta > 8 {
+			t.Fatalf("flood snapshots = %d over 1s, want between 4 and 8", floodDelta)
+		}
+
+		cancel()
+		<-done
+	})
+}
+
 func TestSoundControllerRunAllowsNilNeedsFastRefresh(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newSoundFixture()

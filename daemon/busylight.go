@@ -9,10 +9,23 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/Watchdog0x/jabridge/daemon/ipc"
 	"github.com/Watchdog0x/jabridge/daemon/pipewire"
 )
+
+// DefaultBusylightHoldoff keeps the busy light steady briefly when a call ends
+// so short PipeWire stream switches or reconnects do not flicker the LED.
+const DefaultBusylightHoldoff = 4 * time.Second
+
+var busylightRetryBackoffs = []time.Duration{
+	2 * time.Second,
+	5 * time.Second,
+	15 * time.Second,
+	30 * time.Second,
+	60 * time.Second,
+}
 
 // BusylightMode controls how the busy light behaves.
 type BusylightMode int
@@ -54,65 +67,124 @@ type BusylightSender interface {
 	SetBusylight(on bool) error
 }
 
-// BusylightController manages busy light state based on call detection.
-type BusylightController struct {
-	mu        sync.Mutex
-	mode      BusylightMode
-	lightOn   bool // current physical state
-	callState pipewire.CallState
-	sender    BusylightSender
+// BusylightOptions customizes timing hooks for deterministic testing.
+type BusylightOptions struct {
+	Holdoff   time.Duration
+	Now       func() time.Time
+	AfterFunc func(time.Duration, func()) *time.Timer
 }
 
-// NewBusylightController creates a controller with the given sender.
+// BusylightController manages busy light state based on call detection.
+// Lock ordering invariant: ioMu may be acquired before mu, and mu is never
+// held across sender.SetBusylight or while acquiring ioMu.
+type BusylightController struct {
+	ioMu          sync.Mutex
+	mu            sync.Mutex
+	mode          BusylightMode
+	lightOn       bool // last hardware-confirmed physical LED state
+	desiredOn     bool // desired physical LED state (includes active holdoff)
+	callState     pipewire.CallState
+	sender        BusylightSender
+	holdoff       time.Duration
+	now           func() time.Time
+	afterFunc     func(time.Duration, func()) *time.Timer
+	holdoffActive bool
+	holdoffGen    uint64
+	holdoffTimer  *time.Timer
+	nextRetryAt   time.Time
+	retryFailures int
+	timerWG       sync.WaitGroup
+}
+
+// NewBusylightController creates a controller with the default call-end holdoff.
 func NewBusylightController(sender BusylightSender) *BusylightController {
+	return NewBusylightControllerWithOptions(sender, BusylightOptions{
+		Holdoff: DefaultBusylightHoldoff,
+	})
+}
+
+// NewBusylightControllerWithOptions creates a controller with explicit timing options.
+func NewBusylightControllerWithOptions(sender BusylightSender, opts BusylightOptions) *BusylightController {
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	afterFn := opts.AfterFunc
+	if afterFn == nil {
+		afterFn = time.AfterFunc
+	}
 	return &BusylightController{
-		mode:   BusylightAuto,
-		sender: sender,
+		mode:      BusylightAuto,
+		sender:    sender,
+		holdoff:   opts.Holdoff,
+		now:       nowFn,
+		afterFunc: afterFn,
+	}
+}
+
+func desiredForMode(mode BusylightMode, inCall bool) bool {
+	switch mode {
+	case BusylightOn:
+		return true
+	case BusylightOff:
+		return false
+	case BusylightAuto:
+		return inCall
+	default:
+		return false
 	}
 }
 
 // SetMode changes the busy light mode and immediately applies it.
+// Manual mode changes skip call-end holdoff and roll back on hardware errors.
 func (c *BusylightController) SetMode(mode BusylightMode) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	oldMode := c.mode
-	c.mode = mode
+	c.ioMu.Lock()
+	defer c.ioMu.Unlock()
 
-	var err error
-	switch mode {
-	case BusylightOn:
-		err = c.setLight(true)
-	case BusylightOff:
-		err = c.setLight(false)
-	case BusylightAuto:
-		if c.callState.InCall && !c.lightOn {
-			err = c.setLight(true)
-		} else if !c.callState.InCall && c.lightOn {
-			err = c.setLight(false)
+	c.mu.Lock()
+	target := desiredForMode(mode, c.callState.InCall)
+	needWrite := mode != BusylightAuto || target != c.lightOn
+	c.mu.Unlock()
+
+	if needWrite && c.sender != nil {
+		if err := c.sender.SetBusylight(target); err != nil {
+			return err
 		}
 	}
-	if err != nil {
-		c.mode = oldMode
-		return err
+
+	c.mu.Lock()
+	c.mode = mode
+	c.cancelHoldoffLocked()
+	if needWrite {
+		c.lightOn = target
+	}
+	c.resetRetryLocked()
+	c.desiredOn = desiredForMode(c.mode, c.callState.InCall)
+	needsReconcile := c.mode == BusylightAuto && c.desiredOn != c.lightOn
+	c.mu.Unlock()
+
+	if needsReconcile {
+		c.applyBestEffortLocked(false)
 	}
 	return nil
 }
 
-// Mode returns the current mode.
+// Mode returns the current mode without blocking on hardware I/O.
 func (c *BusylightController) Mode() BusylightMode {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.mode
 }
 
-// IsOn returns the current physical light state.
+// IsOn returns the last confirmed physical light state without blocking on hardware I/O.
 func (c *BusylightController) IsOn() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.lightOn
 }
 
-// Status returns the current mode, physical light state, and detected call state.
+// Status returns the current mode, physical light state, and detected call state
+// without blocking on hardware I/O.
 func (c *BusylightController) Status() ipc.BusylightStatus {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -129,51 +201,249 @@ func (c *BusylightController) Status() ipc.BusylightStatus {
 	}
 }
 
-// Shutdown performs a best-effort turn off if this controller left the busylight on.
-func (c *BusylightController) Shutdown() {
+// RetryDue returns true when physical and desired LED states disagree and the
+// retry backoff deadline has elapsed.
+func (c *BusylightController) RetryDue() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.lightOn {
-		return
-	}
-	if err := c.setLight(false); err != nil {
-		fmt.Fprintf(os.Stderr, "[busylight] shutdown off error: %v\n", err)
-	}
+	return c.lightOn != c.desiredOn && !c.now().Before(c.nextRetryAt)
 }
 
-// OnCallStateChange is the callback for the PipeWire monitor.
-// It remembers the latest call state and toggles the busy light when in auto mode.
-func (c *BusylightController) OnCallStateChange(state pipewire.CallState) {
+// UpdateCallState records the latest call state and updates desired LED state /
+// call-end holdoff without performing hardware I/O. Returns true when an
+// immediate hardware Sync is needed.
+func (c *BusylightController) UpdateCallState(state pipewire.CallState) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	c.callState = state
-
 	if c.mode != BusylightAuto {
-		return // manual mode — call state is stored for when auto mode resumes
+		return false
 	}
 
-	if state.InCall && !c.lightOn {
-		if err := c.setLight(true); err != nil {
-			fmt.Fprintf(os.Stderr, "[busylight] GNP error: %v\n", err)
-		} else {
-			fmt.Fprintf(os.Stderr, "[busylight] auto ON — call from %s\n", state.AppName)
+	if state.InCall {
+		wasDesired := c.desiredOn
+		c.cancelHoldoffLocked()
+		c.desiredOn = true
+		if !wasDesired {
+			c.resetRetryLocked()
 		}
-	} else if !state.InCall && c.lightOn {
-		if err := c.setLight(false); err != nil {
-			fmt.Fprintf(os.Stderr, "[busylight] GNP error: %v\n", err)
-		} else {
-			fmt.Fprintln(os.Stderr, "[busylight] auto OFF — call ended")
-		}
+		return !c.lightOn
+	}
+
+	if !c.lightOn {
+		c.cancelHoldoffLocked()
+		c.desiredOn = false
+		c.resetRetryLocked()
+		return false
+	}
+
+	if c.holdoff <= 0 {
+		c.cancelHoldoffLocked()
+		c.desiredOn = false
+		c.resetRetryLocked()
+		return true
+	}
+
+	if !c.holdoffActive {
+		c.startHoldoffLocked()
+	}
+	return false
+}
+
+// OnCallStateChange records the latest call state and synchronously applies
+// any immediate LED transition (call start, or call end when holdoff is zero).
+func (c *BusylightController) OnCallStateChange(state pipewire.CallState) {
+	if c.UpdateCallState(state) {
+		c.Sync()
 	}
 }
 
-func (c *BusylightController) setLight(on bool) error {
-	if c.sender != nil {
-		if err := c.sender.SetBusylight(on); err != nil {
-			return err
+// Sync reconciles hardware with desired state when out of sync and retry backoff
+// has elapsed. No-op fast path acquires only mu.
+func (c *BusylightController) Sync() {
+	c.mu.Lock()
+	if c.lightOn == c.desiredOn || c.now().Before(c.nextRetryAt) {
+		c.mu.Unlock()
+		return
+	}
+	c.mu.Unlock()
+
+	c.ioMu.Lock()
+	defer c.ioMu.Unlock()
+
+	c.mu.Lock()
+	if c.lightOn == c.desiredOn || c.now().Before(c.nextRetryAt) {
+		c.mu.Unlock()
+		return
+	}
+	c.mu.Unlock()
+
+	c.applyBestEffortLocked(false)
+}
+
+// OnDeviceAttached resets retry backoff and immediately re-applies the busylight
+// when desiredOn is true (a power-cycled or freshly attached headset resets its
+// LED to off) or when a previous turn-off write failed. Does no HID I/O when idle.
+func (c *BusylightController) OnDeviceAttached() {
+	c.ioMu.Lock()
+	defer c.ioMu.Unlock()
+
+	c.mu.Lock()
+	c.resetRetryLocked()
+	force := c.desiredOn
+	needWrite := force || c.lightOn != c.desiredOn
+	c.mu.Unlock()
+
+	if needWrite {
+		c.applyBestEffortLocked(force)
+	}
+}
+
+// MarkHeadsetsDetached clears the confirmed physical LED state when no headset
+// remains attached so Status stays truthful and reconnect re-applies cleanly.
+func (c *BusylightController) MarkHeadsetsDetached() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lightOn = false
+}
+
+// Shutdown cancels pending holdoff timers and performs a best-effort immediate
+// turn-off if this controller left the busylight on.
+func (c *BusylightController) Shutdown() {
+	c.ioMu.Lock()
+	c.mu.Lock()
+	c.cancelHoldoffLocked()
+	c.desiredOn = false
+	c.resetRetryLocked()
+	shouldTurnOff := c.lightOn
+	c.mu.Unlock()
+
+	if shouldTurnOff {
+		var err error
+		if c.sender != nil {
+			err = c.sender.SetBusylight(false)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[busylight] shutdown off error: %v\n", err)
+		} else {
+			c.mu.Lock()
+			c.lightOn = false
+			c.mu.Unlock()
 		}
 	}
-	c.lightOn = on
-	return nil
+	c.ioMu.Unlock()
+
+	// Wait outside both locks for any already-fired holdoff callback to exit.
+	c.timerWG.Wait()
+}
+
+func (c *BusylightController) startHoldoffLocked() {
+	c.cancelHoldoffLocked()
+	c.holdoffActive = true
+	gen := c.holdoffGen
+	c.timerWG.Add(1)
+	c.holdoffTimer = c.afterFunc(c.holdoff, func() {
+		c.onHoldoffExpired(gen)
+	})
+}
+
+func (c *BusylightController) cancelHoldoffLocked() {
+	c.holdoffActive = false
+	c.holdoffGen++
+	if c.holdoffTimer != nil {
+		if c.holdoffTimer.Stop() {
+			c.timerWG.Done()
+		}
+		c.holdoffTimer = nil
+	}
+}
+
+func (c *BusylightController) onHoldoffExpired(gen uint64) {
+	defer c.timerWG.Done()
+
+	c.mu.Lock()
+	if !c.holdoffActive || c.holdoffGen != gen {
+		c.mu.Unlock()
+		return
+	}
+	c.mu.Unlock()
+
+	c.ioMu.Lock()
+	defer c.ioMu.Unlock()
+
+	c.mu.Lock()
+	if !c.holdoffActive || c.holdoffGen != gen {
+		c.mu.Unlock()
+		return
+	}
+	c.holdoffActive = false
+	c.holdoffTimer = nil
+	c.desiredOn = false
+	c.resetRetryLocked()
+	needWrite := c.lightOn
+	c.mu.Unlock()
+
+	if needWrite {
+		c.applyBestEffortLocked(false)
+	}
+}
+
+func (c *BusylightController) applyBestEffortLocked(force bool) {
+	for range 2 {
+		c.mu.Lock()
+		want := c.desiredOn
+		if !force && c.lightOn == want {
+			c.mu.Unlock()
+			return
+		}
+		inCallApp := c.callState.AppName
+		mode := c.mode
+		c.mu.Unlock()
+
+		var err error
+		if c.sender != nil {
+			err = c.sender.SetBusylight(want)
+		}
+
+		c.mu.Lock()
+		if err != nil {
+			if force && c.lightOn == want {
+				c.lightOn = !want
+			}
+			c.recordFailureLocked(c.now())
+			c.mu.Unlock()
+			fmt.Fprintf(os.Stderr, "[busylight] GNP error: %v\n", err)
+			return
+		}
+		c.lightOn = want
+		c.resetRetryLocked()
+		if mode == BusylightAuto {
+			if want {
+				fmt.Fprintf(os.Stderr, "[busylight] auto ON — call from %s\n", inCallApp)
+			} else {
+				fmt.Fprintln(os.Stderr, "[busylight] auto OFF — call ended")
+			}
+		}
+		if c.desiredOn == c.lightOn {
+			c.mu.Unlock()
+			return
+		}
+		force = false
+		c.mu.Unlock()
+	}
+}
+
+func (c *BusylightController) resetRetryLocked() {
+	c.retryFailures = 0
+	c.nextRetryAt = time.Time{}
+}
+
+func (c *BusylightController) recordFailureLocked(now time.Time) {
+	idx := c.retryFailures
+	if idx >= len(busylightRetryBackoffs) {
+		idx = len(busylightRetryBackoffs) - 1
+	}
+	c.retryFailures++
+	c.nextRetryAt = now.Add(busylightRetryBackoffs[idx])
 }

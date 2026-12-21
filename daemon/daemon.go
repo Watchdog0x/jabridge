@@ -58,26 +58,29 @@ func DefaultConfig() Config {
 
 // Daemon is the long-running service.
 type Daemon struct {
-	cfg             Config
-	listener        net.Listener
-	stopPoll        context.CancelFunc
-	pollDone        chan struct{}
-	watchDone       chan struct{}
-	acceptDone      chan struct{}
-	clientsMu       sync.Mutex
-	clients         map[net.Conn]struct{}
-	clientWG        sync.WaitGroup
-	done            chan struct{}
-	api             ipc.API
-	sound           *pipewire.SoundController
-	soundDone       chan struct{}
-	busylight       *BusylightController
-	stopOnce        sync.Once
-	buttons         *buttons.Controller
-	buttonsDone     chan struct{}
-	musicQuietUntil atomic.Int64
-	connSlots       chan struct{}
-	events          *ipc.EventBus
+	cfg               Config
+	listener          net.Listener
+	stopPoll          context.CancelFunc
+	pollDone          chan struct{}
+	watchDone         chan struct{}
+	acceptDone        chan struct{}
+	clientsMu         sync.Mutex
+	clients           map[net.Conn]struct{}
+	clientWG          sync.WaitGroup
+	done              chan struct{}
+	api               ipc.API
+	sound             *pipewire.SoundController
+	soundDone         chan struct{}
+	busylight         *BusylightController
+	busylightAttachCh chan struct{}
+	busylightSyncCh   chan struct{}
+	busylightDone     chan struct{}
+	stopOnce          sync.Once
+	buttons           *buttons.Controller
+	buttonsDone       chan struct{}
+	musicQuietUntil   atomic.Int64
+	connSlots         chan struct{}
+	events            *ipc.EventBus
 }
 
 // Start runs the service until SIGTERM or SIGINT.
@@ -142,6 +145,10 @@ func Run(ctx context.Context, cfg Config, pollFunc func(context.Context), api ip
 
 	// Start PipeWire monitor for meeting detection + busylight
 	d.busylight = NewBusylightController(cfg.BusylightSender)
+	d.busylightAttachCh = make(chan struct{}, 1)
+	d.busylightSyncCh = make(chan struct{}, 1)
+	d.busylightDone = make(chan struct{})
+	go func() { defer close(d.busylightDone); d.runBusylightWorker(pollContext) }()
 	if cfg.ButtonsMonitor != nil {
 		d.buttons = buttons.NewController(buttons.Config{Monitor: cfg.ButtonsMonitor, Publish: func(method string, data any) { d.events.Publish(method, data) }, PlayPause: cfg.MediaPlayPause, AllowMusic: func(source buttons.Source) bool {
 			return time.Now().UnixNano() < d.musicQuietUntil.Load() && selectedButtonSource(api.ListDevices(), source)
@@ -165,7 +172,11 @@ func Run(ctx context.Context, cfg Config, pollFunc func(context.Context), api ip
 			if state.InCall != inCall || nextApp != callApp {
 				inCall = state.InCall
 				callApp = nextApp
-				d.busylight.OnCallStateChange(state)
+				if d.busylight.UpdateCallState(state) {
+					d.triggerBusylightSync()
+				}
+			} else if d.busylight.RetryDue() {
+				d.triggerBusylightSync()
 			}
 		})
 		if cfg.SoundReady != nil {
@@ -177,15 +188,7 @@ func Run(ctx context.Context, cfg Config, pollFunc func(context.Context), api ip
 			d.sound.Run(pollContext, func() bool {
 				// A dongle can deliver button input even when its child
 				// cannot be queried. Keep the three-second quiet guard fresh.
-				if d.buttons != nil && d.buttons.MusicEnabled() {
-					return true
-				}
-				for _, device := range api.ListDevices() {
-					if !device.IsDongle {
-						return true
-					}
-				}
-				return false
+				return d.buttons != nil && d.buttons.MusicEnabled()
 			})
 		}()
 	}
@@ -242,6 +245,9 @@ func (d *Daemon) Stop() {
 		}
 		if d.buttonsDone != nil {
 			<-d.buttonsDone
+		}
+		if d.busylightDone != nil {
+			<-d.busylightDone
 		}
 		if d.busylight != nil {
 			d.busylight.Shutdown()
@@ -304,6 +310,17 @@ func (d *Daemon) watchState(ctx context.Context) {
 		case <-ticker.C:
 			currentDevices := indexDevices(d.api.ListDevices())
 			d.publishDeviceState(previousDevices, currentDevices)
+			if d.busylight != nil {
+				attachedOrSelected, allHeadsetsGone := busylightTargetChanged(previousDevices, currentDevices)
+				if allHeadsetsGone {
+					d.busylight.MarkHeadsetsDetached()
+				}
+				if attachedOrSelected {
+					d.triggerBusylightAttach()
+				} else if d.busylight.RetryDue() {
+					d.triggerBusylightSync()
+				}
+			}
 			previousDevices = currentDevices
 			currentPairing := d.api.GetPairingList()
 			if !reflect.DeepEqual(previousPairing, currentPairing) {
@@ -321,6 +338,87 @@ func indexDevices(devices []ipc.DeviceInfo) map[uint16]ipc.DeviceInfo {
 		result[device.ID] = device
 	}
 	return result
+}
+
+func (d *Daemon) triggerBusylightSync() {
+	if d.busylightSyncCh == nil {
+		return
+	}
+	select {
+	case d.busylightSyncCh <- struct{}{}:
+	default:
+	}
+}
+
+func (d *Daemon) triggerBusylightAttach() {
+	if d.busylightAttachCh == nil {
+		return
+	}
+	select {
+	case d.busylightAttachCh <- struct{}{}:
+	default:
+	}
+}
+
+func (d *Daemon) runBusylightWorker(ctx context.Context) {
+	defer history.CapturePanic(history.Event{Component: "service", Action: "run"})
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-d.busylightAttachCh:
+			select {
+			case <-d.busylightSyncCh:
+			default:
+			}
+			d.busylight.OnDeviceAttached()
+		case <-d.busylightSyncCh:
+			select {
+			case <-d.busylightAttachCh:
+				d.busylight.OnDeviceAttached()
+			default:
+				d.busylight.Sync()
+			}
+		}
+	}
+}
+
+func busylightTargetChanged(previous, current map[uint16]ipc.DeviceInfo) (attachedOrSelected bool, allHeadsetsGone bool) {
+	prevHeadsets := 0
+	var prevSelectedHeadset ipc.DeviceInfo
+	hasPrevSelectedHeadset := false
+	for _, dev := range previous {
+		if !dev.IsDongle {
+			prevHeadsets++
+			if dev.Selected {
+				prevSelectedHeadset = dev
+				hasPrevSelectedHeadset = true
+			}
+		}
+	}
+	currHeadsets := 0
+	var currSelectedHeadset ipc.DeviceInfo
+	hasCurrSelectedHeadset := false
+	for id, dev := range current {
+		if !dev.IsDongle {
+			currHeadsets++
+			if dev.Selected {
+				currSelectedHeadset = dev
+				hasCurrSelectedHeadset = true
+			}
+		}
+		old, existed := previous[id]
+		if !existed || deviceIdentityChanged(old, dev) {
+			attachedOrSelected = true
+		}
+	}
+	if hasCurrSelectedHeadset && (!hasPrevSelectedHeadset ||
+		prevSelectedHeadset.ID != currSelectedHeadset.ID ||
+		deviceIdentityChanged(prevSelectedHeadset, currSelectedHeadset)) {
+		attachedOrSelected = true
+	}
+	allHeadsetsGone = prevHeadsets > 0 && currHeadsets == 0
+	return attachedOrSelected, allHeadsetsGone
 }
 
 func publishDeviceChanges(bus *ipc.EventBus, previous, current map[uint16]ipc.DeviceInfo) {

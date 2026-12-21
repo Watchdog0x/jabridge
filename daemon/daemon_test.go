@@ -6,10 +6,12 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Watchdog0x/jabridge/daemon/ipc"
+	"github.com/Watchdog0x/jabridge/daemon/pipewire"
 )
 
 // nilAPI is a minimal API implementation for lifecycle tests.
@@ -416,5 +418,138 @@ func TestDaemonBusylightStatusAndShutdownTurnsLightOff(t *testing.T) {
 	}
 	if len(sender.calls) != 2 || !sender.calls[0] || sender.calls[1] {
 		t.Fatalf("busylight sender calls = %v, want [true false] (turn off on graceful shutdown)", sender.calls)
+	}
+}
+
+func TestDaemonIdleAudioThrottlesWithConnectedHeadsetWhenButtonsOff(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	api := &identityLifecycleAPI{
+		firstRead: make(chan struct{}),
+		devices: []ipc.DeviceInfo{
+			{ID: 1, Instance: "hs-1", PID: 0x24b9, Name: "Jabra Evolve2 85", IsDongle: false, Connection: "usb", Selected: true},
+		},
+	}
+	var snapCalls atomic.Int32
+	firstSnap := make(chan struct{})
+	var firstSnapOnce atomic.Bool
+	watchReady := make(chan struct{})
+
+	cfg := DefaultConfig()
+	cfg.SocketPath = filepath.Join(t.TempDir(), "idle-headset.sock")
+	cfg.PIDPath = cfg.SocketPath + ".pid"
+	cfg.SoundBackend = pipewire.SoundBackend{
+		Snapshot: func(context.Context) (*pipewire.Snapshot, error) {
+			snapCalls.Add(1)
+			if firstSnapOnce.CompareAndSwap(false, true) {
+				close(firstSnap)
+			}
+			return &pipewire.Snapshot{Nodes: []pipewire.Node{{
+				ID:    1,
+				State: "suspended",
+				Props: pipewire.NodeProps{
+					MediaClass:      "Audio/Sink",
+					VendorID:        "0x0b0e",
+					DeviceBus:       "usb",
+					NodeDescription: "Jabra Evolve2 85",
+				},
+			}}}, nil
+		},
+		Command: func(context.Context, ...string) (string, error) { return "Volume: 0.50", nil },
+		Watch: func(ctx context.Context, _ func(), onState func(bool)) {
+			onState(true)
+			close(watchReady)
+			<-ctx.Done()
+		},
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, cfg, func(ctx context.Context) { <-ctx.Done() }, api) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+
+	for _, ch := range []<-chan struct{}{firstSnap, watchReady} {
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			t.Fatal("daemon sound watcher did not start")
+		}
+	}
+
+	// Wait past two 2s ticks: with a connected headset and buttons off, idle audio
+	// must stay throttled to 30s instead of polling every 2s.
+	time.Sleep(4500 * time.Millisecond)
+	if got := snapCalls.Load(); got != 1 {
+		t.Fatalf("idle daemon with connected headset took %d snapshots over 4.5s, want 1", got)
+	}
+}
+
+func TestDaemonBusylightResyncsOnHeadsetAttach(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	api := &identityLifecycleAPI{
+		firstRead: make(chan struct{}),
+		devices: []ipc.DeviceInfo{
+			{ID: 1, Instance: "dongle-1", PID: 0x24c8, Name: "Jabra Link 380", IsDongle: true, Connection: "usb", Selected: true},
+		},
+	}
+	sender := &mockSender{}
+	cfg := DefaultConfig()
+	cfg.DisablePipeWire = true
+	cfg.BusylightSender = sender
+	cfg.SocketPath = filepath.Join(t.TempDir(), "busylight-attach.sock")
+	cfg.PIDPath = cfg.SocketPath + ".pid"
+
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, cfg, func(ctx context.Context) { <-ctx.Done() }, api) }()
+
+	dialCtx, stopDial := context.WithTimeout(ctx, 2*time.Second)
+	client, err := ipc.DialWithRetry(dialCtx, cfg.SocketPath)
+	stopDial()
+	if err != nil {
+		t.Fatalf("dial daemon: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	// Turn busylight ON manually.
+	var status ipc.BusylightStatus
+	if err := client.Call(ctx, "device.busylight", map[string]string{"mode": "on"}, &status); err != nil {
+		t.Fatalf("set busylight on: %v", err)
+	}
+	if len(sender.snapshot()) != 1 {
+		t.Fatalf("calls after manual on = %v, want [true]", sender.snapshot())
+	}
+
+	// Simulate wireless headset attaching behind the dongle: watchState must
+	// trigger busylight re-apply automatically.
+	api.mu.Lock()
+	api.devices = append(api.devices, ipc.DeviceInfo{
+		ID: 2, Instance: "hs-1", PID: 0x24b9, ParentID: 1, Name: "Jabra Evolve2 85",
+		IsDongle: false, Connection: "dongle", Selected: true,
+	})
+	api.mu.Unlock()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for len(sender.snapshot()) < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("busylight did not re-apply on headset attach: calls=%v", sender.snapshot())
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if calls := sender.snapshot(); !calls[1] {
+		t.Fatalf("re-applied call was %v, want true", calls)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("daemon run returned error: %v", err)
 	}
 }

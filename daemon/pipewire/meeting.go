@@ -10,73 +10,185 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 )
 
-// Known communication apps. When any of these has an active capture
-// stream linked to a Jabra mic (or to a desk mic alongside active call
-// playback to a Jabra sink), we consider it a call.
-var commApps = map[string]bool{
-	"firefox":               true,
-	"firefox-esr":           true,
-	"chromium":              true,
-	"chrome":                true,
-	"google-chrome":         true,
-	"google-chrome-stable":  true,
-	"google chrome":         true,
-	"google chrome input":   true,
-	"chromium-browser":      true,
-	"chromium input":        true,
-	"webrtc voiceengine":    true,
-	"webrtc":                true,
-	"brave":                 true,
-	"brave-browser":         true,
-	"brave-browser-stable":  true,
-	"brave browser":         true,
-	"vivaldi":               true,
-	"vivaldi-bin":           true,
-	"microsoft edge":        true,
-	"microsoft-edge":        true,
-	"microsoft-edge-stable": true,
-	"edge":                  true,
-	"librewolf":             true,
-	"librewolf-bin":         true,
-	"zen":                   true,
-	"zen-bin":               true,
-	"zen-browser":           true,
-	"zen browser":           true,
-	"floorp":                true,
-	"microsoft teams":       true,
-	"teams":                 true,
-	"teams-for-linux":       true,
-	"zoom":                  true,
-	"zoom voiceengine":      true,
-	"discord":               true,
-	"vesktop":               true,
-	"vencord":               true,
-	"armcord":               true,
-	"webcord":               true,
-	"telegram":              true,
-	"telegram-desktop":      true,
-	"telegram desktop":      true,
-	"skype":                 true,
-	"webex":                 true,
-	"slack":                 true,
-	"signal-desktop":        true,
-	"signal":                true,
-	"element":               true,
-	"mumble":                true,
-	"teamspeak":             true,
-	"ts3client":             true,
-	"ts3client_linux_amd64": true,
-	"jitsi":                 true,
-	"linphone":              true,
-	"chime":                 true,
-	"whatsapp":              true,
-	"electron":              true,
+// Known communication apps mapped to canonical application families.
+// Exact lowercased lookup keeps matching clean with zero substring false positives.
+var commAppFamily = map[string]string{
+	// Browsers
+	"firefox":                       "firefox",
+	"firefox-esr":                   "firefox",
+	"firefox-bin":                   "firefox",
+	"org.mozilla.firefox":           "firefox",
+	"chromium":                      "chromium",
+	"chromium-browser":              "chromium",
+	"chromium input":                "chromium",
+	"org.chromium.chromium":         "chromium",
+	"chrome":                        "chrome",
+	"google-chrome":                 "chrome",
+	"google-chrome-stable":          "chrome",
+	"google chrome":                 "chrome",
+	"google chrome input":           "chrome",
+	"com.google.chrome":             "chrome",
+	"brave":                         "brave",
+	"brave-browser":                 "brave",
+	"brave-browser-stable":          "brave",
+	"brave browser":                 "brave",
+	"com.brave.browser":             "brave",
+	"vivaldi":                       "vivaldi",
+	"vivaldi-bin":                   "vivaldi",
+	"com.vivaldi.vivaldi":           "vivaldi",
+	"microsoft edge":                "edge",
+	"microsoft-edge":                "edge",
+	"microsoft-edge-stable":         "edge",
+	"edge":                          "edge",
+	"com.microsoft.edge":            "edge",
+	"librewolf":                     "librewolf",
+	"librewolf-bin":                 "librewolf",
+	"io.gitlab.librewolf-community": "librewolf",
+	"zen":                           "zen",
+	"zen-bin":                       "zen",
+	"zen-browser":                   "zen",
+	"zen browser":                   "zen",
+	"app.zen_browser.zen":           "zen",
+	"floorp":                        "floorp",
+	"one.ablaze.floorp":             "floorp",
+
+	// Generic Chromium / Electron call engines
+	"webrtc voiceengine": "webrtc",
+	"webrtc":             "webrtc",
+	"electron":           "electron",
+
+	// Conferencing and team chat
+	"microsoft teams": "teams",
+	"teams":           "teams",
+	"teams-for-linux": "teams",
+	"com.github.ismaelmartinez.teams_for_linux": "teams",
+	"zoom":                                  "zoom",
+	"zoom voiceengine":                      "zoom",
+	"zoom.real":                             "zoom",
+	"zoom workplace":                        "zoom",
+	"us.zoom.zoom":                          "zoom",
+	"discord":                               "discord",
+	"discord-canary":                        "discord",
+	"discord canary":                        "discord",
+	"discordcanary":                         "discord",
+	"discord-ptb":                           "discord",
+	"discord ptb":                           "discord",
+	"discordptb":                            "discord",
+	"com.discordapp.discord":                "discord",
+	"com.discordapp.discordcanary":          "discord",
+	"com.discordapp.discordptb":             "discord",
+	"vesktop":                               "vesktop",
+	"vencord":                               "vesktop",
+	"dev.vencord.vesktop":                   "vesktop",
+	"equibop":                               "equibop",
+	"io.github.equicord.equibop":            "equibop",
+	"armcord":                               "armcord",
+	"xyz.armcord.armcord":                   "armcord",
+	"webcord":                               "webcord",
+	"io.github.spacingbat3.webcord":         "webcord",
+	"dorion":                                "dorion",
+	"telegram":                              "telegram",
+	"telegram-desktop":                      "telegram",
+	"telegram desktop":                      "telegram",
+	"org.telegram.desktop":                  "telegram",
+	"skype":                                 "skype",
+	"skypeforlinux":                         "skype",
+	"webex":                                 "webex",
+	"ciscowebex":                            "webex",
+	"cisco webex":                           "webex",
+	"webexmta":                              "webex",
+	"cisco collab host":                     "webex",
+	"slack":                                 "slack",
+	"com.slack.slack":                       "slack",
+	"signal-desktop":                        "signal",
+	"signal":                                "signal",
+	"org.signal.signal":                     "signal",
+	"element":                               "element",
+	"element-desktop":                       "element",
+	"element desktop":                       "element",
+	"im.riot.riot":                          "element",
+	"fractal":                               "fractal",
+	"org.gnome.fractal":                     "fractal",
+	"cinny":                                 "cinny",
+	"in.cinny.cinny":                        "cinny",
+	"dino":                                  "dino",
+	"dino-im":                               "dino",
+	"im.dino.dino":                          "dino",
+	"gajim":                                 "gajim",
+	"org.gajim.gajim":                       "gajim",
+	"mumble":                                "mumble",
+	"info.mumble.mumble":                    "mumble",
+	"teamspeak":                             "teamspeak",
+	"teamspeak 3":                           "teamspeak",
+	"teamspeak 5":                           "teamspeak",
+	"teamspeak 6":                           "teamspeak",
+	"ts3client":                             "teamspeak",
+	"ts3client_linux_amd64":                 "teamspeak",
+	"ts5client":                             "teamspeak",
+	"ts6":                                   "teamspeak",
+	"ts6client":                             "teamspeak",
+	"teamspeak-client":                      "teamspeak",
+	"com.teamspeak.teamspeak":               "teamspeak",
+	"jitsi":                                 "jitsi",
+	"jitsi meet":                            "jitsi",
+	"jitsi-meet-electron":                   "jitsi",
+	"linphone":                              "linphone",
+	"com.belledonnecommunications.linphone": "linphone",
+	"chime":                                 "chime",
+	"whatsapp":                              "whatsapp",
+	"whatsapp-for-linux":                    "whatsapp",
+	"viber":                                 "viber",
+	"com.viber.viber":                       "viber",
+	"zulip":                                 "zulip",
+	"org.zulip.zulip":                       "zulip",
+	"mattermost":                            "mattermost",
+	"mattermost-desktop":                    "mattermost",
+	"com.mattermost.desktop":                "mattermost",
+	"beeper":                                "beeper",
+	"beepertexts":                           "beeper",
+	"com.beeper.beeper":                     "beeper",
+	"rambox":                                "rambox",
+	"com.rambox.rambox":                     "rambox",
+	"ferdium":                               "ferdium",
+	"org.ferdium.ferdium":                   "ferdium",
 }
+
+// Families whose apps use Chromium / Electron WebRTC engines and can emit a
+// metadata-sparse "WEBRTC VoiceEngine" / "Electron" counterpart stream.
+var chromiumEngineFamilies = map[string]bool{
+	"chrome":     true,
+	"chromium":   true,
+	"brave":      true,
+	"vivaldi":    true,
+	"edge":       true,
+	"teams":      true,
+	"discord":    true,
+	"vesktop":    true,
+	"equibop":    true,
+	"armcord":    true,
+	"webcord":    true,
+	"slack":      true,
+	"signal":     true,
+	"element":    true,
+	"cinny":      true,
+	"jitsi":      true,
+	"whatsapp":   true,
+	"zulip":      true,
+	"mattermost": true,
+	"beeper":     true,
+	"rambox":     true,
+	"ferdium":    true,
+	"webrtc":     true,
+	"electron":   true,
+}
+
+const maxGraphDepth = 12
 
 // CallState represents whether a call is currently active.
 type CallState struct {
@@ -164,93 +276,82 @@ func (m *Monitor) poll() {
 
 // DetectCall checks a snapshot for active communication streams.
 // It detects both:
-//   - Case A: a communication/known-app Stream/Input/Audio linked to a running Jabra Audio/Source.
-//   - Case B: a communication/known-app Stream/Input/Audio linked to any running Audio/Source
-//     (e.g. a desk microphone) while a running Jabra Audio/Sink has an active link from a
-//     communication/known-app Stream/Output/Audio.
+//   - Case A: a communication/known-app Stream/Input/Audio reachable from a running
+//     Jabra Audio/Source (directly or through running audio filters / virtual sources).
+//   - Case B: a communication/known-app Stream/Input/Audio reachable from a running
+//     non-Jabra Audio/Source or Audio/Source/Virtual (e.g. desk mic) correlated with a
+//     communication/known-app Stream/Output/Audio reachable from a running Jabra Audio/Sink.
 func DetectCall(snap *Snapshot) CallState {
 	if snap == nil {
 		return CallState{}
 	}
 
-	jabraSourceIDs := make(map[int]bool)
+	graph := newAudioGraph(snap)
+
+	jabraSourceIDs := make([]int, 0)
+	jabraSourceSet := make(map[int]bool)
 	for _, n := range snap.JabraSourceNodes() {
-		if n.Props.MediaClass == "Audio/Source" && strings.EqualFold(n.State, "running") {
-			jabraSourceIDs[n.ID] = true
+		if n.Props.MediaClass == "Audio/Source" && isNodeRunning(n) && !jabraSourceSet[n.ID] {
+			jabraSourceSet[n.ID] = true
+			jabraSourceIDs = append(jabraSourceIDs, n.ID)
 		}
 	}
 
-	streams := snap.StreamNodes()
-
-	// Case A: Jabra microphone actively captured by a communication/known-app stream.
+	// Case A: Jabra microphone actively captured (directly or via filters/virtual sources)
+	// by a communication/known-app stream.
 	if len(jabraSourceIDs) > 0 {
-		for _, stream := range streams {
-			if !isCommunicationStream(stream) {
-				continue
-			}
-			for _, link := range snap.Links {
-				if strings.EqualFold(link.State, "active") && link.InputNodeID == stream.ID && jabraSourceIDs[link.OutputNodeID] {
-					return CallState{
-						InCall:  true,
-						AppName: callDisplayApp(stream),
-						Since:   time.Now(),
-					}
-				}
+		if matches := graph.findReachableCaptureStreams(jabraSourceIDs); len(matches) > 0 {
+			return CallState{
+				InCall:  true,
+				AppName: callDisplayApp(matches[0]),
+				Since:   time.Now(),
 			}
 		}
 	}
 
-	// Case B: desk microphone capture + call audio playing on Jabra headphones/sink.
-	jabraSinkIDs := make(map[int]bool)
+	// Case B: desk/virtual microphone capture + correlated call audio playing on Jabra sink.
+	jabraSinkIDs := make([]int, 0)
+	jabraSinkSet := make(map[int]bool)
 	for _, n := range snap.JabraSinkNodes() {
-		if n.Props.MediaClass == "Audio/Sink" && strings.EqualFold(n.State, "running") {
-			jabraSinkIDs[n.ID] = true
+		if n.Props.MediaClass == "Audio/Sink" && isNodeRunning(n) && !jabraSinkSet[n.ID] {
+			jabraSinkSet[n.ID] = true
+			jabraSinkIDs = append(jabraSinkIDs, n.ID)
 		}
 	}
 	if len(jabraSinkIDs) == 0 {
 		return CallState{}
 	}
 
-	runningSourceIDs := make(map[int]bool)
+	nonJabraSourceIDs := make([]int, 0)
+	nonJabraSourceSet := make(map[int]bool)
 	for _, n := range snap.Nodes {
-		if (n.Props.MediaClass == "Audio/Source" || n.Props.MediaClass == "Audio/Source/Virtual") && strings.EqualFold(n.State, "running") {
-			runningSourceIDs[n.ID] = true
+		if jabraSourceSet[n.ID] || nonJabraSourceSet[n.ID] {
+			continue
+		}
+		if (n.Props.MediaClass == "Audio/Source" || n.Props.MediaClass == "Audio/Source/Virtual") && isNodeRunning(n) {
+			nonJabraSourceSet[n.ID] = true
+			nonJabraSourceIDs = append(nonJabraSourceIDs, n.ID)
 		}
 	}
-	if len(runningSourceIDs) == 0 {
+	if len(nonJabraSourceIDs) == 0 {
 		return CallState{}
 	}
 
-	var activeCallInput *Node
-	for i := range streams {
-		stream := streams[i]
-		if !isCommunicationStream(stream) {
-			continue
-		}
-		for _, link := range snap.Links {
-			if strings.EqualFold(link.State, "active") && link.InputNodeID == stream.ID && runningSourceIDs[link.OutputNodeID] {
-				matched := stream
-				activeCallInput = &matched
-				break
-			}
-		}
-		if activeCallInput != nil {
-			break
-		}
+	captureStreams := graph.findReachableCaptureStreams(nonJabraSourceIDs)
+	if len(captureStreams) == 0 {
+		return CallState{}
 	}
-	if activeCallInput == nil {
+	playbackStreams := graph.findReachablePlaybackStreams(jabraSinkIDs)
+	if len(playbackStreams) == 0 {
 		return CallState{}
 	}
 
-	for _, stream := range streams {
-		if !isCommunicationOutputStream(stream) {
-			continue
-		}
-		for _, link := range snap.Links {
-			if strings.EqualFold(link.State, "active") && link.OutputNodeID == stream.ID && jabraSinkIDs[link.InputNodeID] {
+	for _, inStream := range captureStreams {
+		for _, outStream := range playbackStreams {
+			if streamsCorrelated(inStream, outStream) {
 				return CallState{
 					InCall:  true,
-					AppName: callDisplayApp(*activeCallInput),
+					AppName: callDisplayApp(inStream),
 					Since:   time.Now(),
 				}
 			}
@@ -260,9 +361,328 @@ func DetectCall(snap *Snapshot) CallState {
 	return CallState{}
 }
 
+type audioGraph struct {
+	nodesByID      map[int]Node
+	outLinks       map[int][]Link
+	inLinks        map[int][]Link
+	linkGroupNodes map[string][]Node
+	monitorPorts   map[int]bool
+}
+
+func newAudioGraph(snap *Snapshot) *audioGraph {
+	g := &audioGraph{
+		nodesByID:      make(map[int]Node, len(snap.Nodes)),
+		outLinks:       make(map[int][]Link),
+		inLinks:        make(map[int][]Link),
+		linkGroupNodes: make(map[string][]Node),
+		monitorPorts:   snap.MonitorPorts,
+	}
+	for _, n := range snap.Nodes {
+		g.nodesByID[n.ID] = n
+		if group := strings.TrimSpace(n.Props.LinkGroup); group != "" {
+			g.linkGroupNodes[group] = append(g.linkGroupNodes[group], n)
+		}
+	}
+	for group := range g.linkGroupNodes {
+		sort.Slice(g.linkGroupNodes[group], func(i, j int) bool {
+			return g.linkGroupNodes[group][i].ID < g.linkGroupNodes[group][j].ID
+		})
+	}
+	for _, link := range snap.Links {
+		if !strings.EqualFold(link.State, "active") {
+			continue
+		}
+		g.outLinks[link.OutputNodeID] = append(g.outLinks[link.OutputNodeID], link)
+		g.inLinks[link.InputNodeID] = append(g.inLinks[link.InputNodeID], link)
+	}
+	for nodeID := range g.outLinks {
+		sort.Slice(g.outLinks[nodeID], func(i, j int) bool {
+			if g.outLinks[nodeID][i].InputNodeID != g.outLinks[nodeID][j].InputNodeID {
+				return g.outLinks[nodeID][i].InputNodeID < g.outLinks[nodeID][j].InputNodeID
+			}
+			return g.outLinks[nodeID][i].ID < g.outLinks[nodeID][j].ID
+		})
+	}
+	for nodeID := range g.inLinks {
+		sort.Slice(g.inLinks[nodeID], func(i, j int) bool {
+			if g.inLinks[nodeID][i].OutputNodeID != g.inLinks[nodeID][j].OutputNodeID {
+				return g.inLinks[nodeID][i].OutputNodeID < g.inLinks[nodeID][j].OutputNodeID
+			}
+			return g.inLinks[nodeID][i].ID < g.inLinks[nodeID][j].ID
+		})
+	}
+	return g
+}
+
+type graphStep struct {
+	nodeID int
+	depth  int
+}
+
+// findReachableCaptureStreams performs a bounded, cycle-safe forward BFS from
+// running source nodes through active non-monitor links and implicit filter-chain
+// node.link-group capture->source hops to running communication capture streams.
+func (g *audioGraph) findReachableCaptureStreams(startIDs []int) []Node {
+	sortedStarts := append([]int(nil), startIDs...)
+	sort.Ints(sortedStarts)
+
+	visited := make(map[int]bool, len(sortedStarts))
+	queue := make([]graphStep, 0, len(sortedStarts))
+	for _, id := range sortedStarts {
+		if visited[id] {
+			continue
+		}
+		visited[id] = true
+		queue = append(queue, graphStep{nodeID: id, depth: 0})
+	}
+
+	var matched []Node
+	for len(queue) > 0 {
+		curr := queue[0]
+		queue = queue[1:]
+		if curr.depth >= maxGraphDepth {
+			continue
+		}
+
+		for _, link := range g.outLinks[curr.nodeID] {
+			if link.OutputPortID != 0 && g.monitorPorts[link.OutputPortID] {
+				continue
+			}
+			next, ok := g.nodesByID[link.InputNodeID]
+			if !ok || !isNodeRunning(next) || visited[next.ID] {
+				continue
+			}
+			if isCommunicationStream(next) {
+				visited[next.ID] = true
+				matched = append(matched, next)
+				continue
+			}
+			if isCaptureIntermediate(next) {
+				visited[next.ID] = true
+				queue = append(queue, graphStep{nodeID: next.ID, depth: curr.depth + 1})
+			}
+		}
+
+		// PipeWire filter-chain, loopback, and echo-cancel pair their capture
+		// Stream/Input/Audio node with a virtual Audio/Source via node.link-group
+		// without an explicit Link object. Restrict hops strictly to source/duplex
+		// peers so echo-cancel playback paths stay isolated.
+		currNode, ok := g.nodesByID[curr.nodeID]
+		if !ok || currNode.Props.MediaClass != "Stream/Input/Audio" {
+			continue
+		}
+		group := strings.TrimSpace(currNode.Props.LinkGroup)
+		if group == "" {
+			continue
+		}
+		for _, peer := range g.linkGroupNodes[group] {
+			if peer.ID == currNode.ID || visited[peer.ID] || !isNodeRunning(peer) {
+				continue
+			}
+			if peer.Props.MediaClass == "Audio/Source" ||
+				peer.Props.MediaClass == "Audio/Source/Virtual" ||
+				peer.Props.MediaClass == "Audio/Duplex" {
+				visited[peer.ID] = true
+				queue = append(queue, graphStep{nodeID: peer.ID, depth: curr.depth + 1})
+			}
+		}
+	}
+	return matched
+}
+
+// findReachablePlaybackStreams performs a bounded, cycle-safe backward BFS from
+// running Jabra sink nodes through active links and implicit filter-chain
+// node.link-group playback->virtual-sink hops to running communication playback streams.
+func (g *audioGraph) findReachablePlaybackStreams(startIDs []int) []Node {
+	sortedStarts := append([]int(nil), startIDs...)
+	sort.Ints(sortedStarts)
+
+	visited := make(map[int]bool, len(sortedStarts))
+	queue := make([]graphStep, 0, len(sortedStarts))
+	for _, id := range sortedStarts {
+		if visited[id] {
+			continue
+		}
+		visited[id] = true
+		queue = append(queue, graphStep{nodeID: id, depth: 0})
+	}
+
+	var matched []Node
+	for len(queue) > 0 {
+		curr := queue[0]
+		queue = queue[1:]
+		if curr.depth >= maxGraphDepth {
+			continue
+		}
+
+		for _, link := range g.inLinks[curr.nodeID] {
+			prev, ok := g.nodesByID[link.OutputNodeID]
+			if !ok || !isNodeRunning(prev) || visited[prev.ID] {
+				continue
+			}
+			if link.OutputPortID != 0 && g.monitorPorts[link.OutputPortID] && !isVirtualSink(prev) {
+				continue
+			}
+			if isCommunicationOutputStream(prev) {
+				visited[prev.ID] = true
+				matched = append(matched, prev)
+				continue
+			}
+			if isPlaybackIntermediate(prev) {
+				visited[prev.ID] = true
+				queue = append(queue, graphStep{nodeID: prev.ID, depth: curr.depth + 1})
+			}
+		}
+
+		// Reverse implicit hop for output filter-chains and echo-cancel:
+		// Stream/Output/Audio playback leg -> virtual Audio/Sink in same node.link-group.
+		currNode, ok := g.nodesByID[curr.nodeID]
+		if !ok || currNode.Props.MediaClass != "Stream/Output/Audio" {
+			continue
+		}
+		group := strings.TrimSpace(currNode.Props.LinkGroup)
+		if group == "" {
+			continue
+		}
+		for _, peer := range g.linkGroupNodes[group] {
+			if peer.ID == currNode.ID || visited[peer.ID] || !isNodeRunning(peer) {
+				continue
+			}
+			if isVirtualSink(peer) || peer.Props.MediaClass == "Audio/Duplex" {
+				visited[peer.ID] = true
+				queue = append(queue, graphStep{nodeID: peer.ID, depth: curr.depth + 1})
+			}
+		}
+	}
+	return matched
+}
+
+func isNodeRunning(n Node) bool {
+	return strings.EqualFold(n.State, "running")
+}
+
+func isHardwareAudioNode(n Node) bool {
+	if n.Props.DeviceID > 0 {
+		return true
+	}
+	api := strings.ToLower(strings.TrimSpace(n.Props.DeviceAPI))
+	if api == "alsa" || api == "bluez5" {
+		return true
+	}
+	name := strings.ToLower(strings.TrimSpace(n.Props.NodeName))
+	return strings.HasPrefix(name, "alsa_") || strings.HasPrefix(name, "bluez_")
+}
+
+func isVirtualSink(n Node) bool {
+	if n.Props.MediaClass != "Audio/Sink" && n.Props.MediaClass != "Audio/Sink/Virtual" {
+		return false
+	}
+	return !isHardwareAudioNode(n) && !isJabraNode(n)
+}
+
+func isCaptureIntermediate(n Node) bool {
+	switch n.Props.MediaClass {
+	case "Audio/Source", "Audio/Source/Virtual", "Audio/Duplex", "Audio/Filter", "Stream/Input/Audio":
+		return true
+	case "":
+		return strings.EqualFold(n.Props.MediaRole, "dsp")
+	default:
+		return strings.HasPrefix(n.Props.MediaClass, "Audio/Filter/") ||
+			strings.HasPrefix(n.Props.MediaClass, "Filter/")
+	}
+}
+
+func isPlaybackIntermediate(n Node) bool {
+	switch n.Props.MediaClass {
+	case "Audio/Sink", "Audio/Sink/Virtual":
+		return isVirtualSink(n)
+	case "Audio/Duplex", "Audio/Filter", "Stream/Output/Audio":
+		return true
+	case "":
+		return strings.EqualFold(n.Props.MediaRole, "dsp")
+	default:
+		return strings.HasPrefix(n.Props.MediaClass, "Audio/Filter/") ||
+			strings.HasPrefix(n.Props.MediaClass, "Filter/")
+	}
+}
+
+func streamsCorrelated(inStream, outStream Node) bool {
+	if pid := strings.TrimSpace(string(inStream.Props.ProcessID)); pid != "" &&
+		pid == strings.TrimSpace(string(outStream.Props.ProcessID)) {
+		return true
+	}
+	if cid := strings.TrimSpace(string(inStream.Props.ClientID)); cid != "" &&
+		cid == strings.TrimSpace(string(outStream.Props.ClientID)) {
+		return true
+	}
+	if strings.EqualFold(outStream.Props.MediaRole, "communication") {
+		return true
+	}
+	inFams := streamAppFamilies(inStream)
+	outFams := streamAppFamilies(outStream)
+	for fam := range inFams {
+		if outFams[fam] {
+			return true
+		}
+	}
+	if isGenericEngineOnly(inFams) && hasChromiumEngineFamily(outFams) {
+		return true
+	}
+	if isGenericEngineOnly(outFams) && hasChromiumEngineFamily(inFams) {
+		return true
+	}
+	return false
+}
+
+func streamAppFamilies(n Node) map[string]bool {
+	specific := make(map[string]bool)
+	generic := make(map[string]bool)
+	for _, candidate := range []string{
+		n.Props.AppName,
+		binaryBaseName(n.Props.ProcessBinary),
+		n.Props.AppID,
+		n.Props.NodeName,
+	} {
+		fam, ok := lookupCommAppFamily(candidate)
+		if !ok {
+			continue
+		}
+		if fam == "webrtc" || fam == "electron" {
+			generic[fam] = true
+		} else {
+			specific[fam] = true
+		}
+	}
+	if len(specific) > 0 {
+		return specific
+	}
+	return generic
+}
+
+func isGenericEngineOnly(fams map[string]bool) bool {
+	if len(fams) == 0 {
+		return false
+	}
+	for fam := range fams {
+		if fam != "webrtc" && fam != "electron" {
+			return false
+		}
+	}
+	return true
+}
+
+func hasChromiumEngineFamily(fams map[string]bool) bool {
+	for fam := range fams {
+		if chromiumEngineFamilies[fam] {
+			return true
+		}
+	}
+	return false
+}
+
 // isCommunicationStream returns true if the capture stream looks like a voice/video call.
 func isCommunicationStream(n Node) bool {
-	if n.Props.MediaClass != "Stream/Input/Audio" || !strings.EqualFold(n.State, "running") {
+	if n.Props.MediaClass != "Stream/Input/Audio" || !isNodeRunning(n) {
 		return false
 	}
 	return isCommunicationApp(n)
@@ -270,7 +690,7 @@ func isCommunicationStream(n Node) bool {
 
 // isCommunicationOutputStream returns true if the playback stream looks like a voice/video call.
 func isCommunicationOutputStream(n Node) bool {
-	if n.Props.MediaClass != "Stream/Output/Audio" || !strings.EqualFold(n.State, "running") {
+	if n.Props.MediaClass != "Stream/Output/Audio" || !isNodeRunning(n) {
 		return false
 	}
 	return isCommunicationApp(n)
@@ -287,6 +707,7 @@ func isCommunicationApp(n Node) bool {
 	for _, candidate := range []string{
 		n.Props.AppName,
 		binaryBaseName(n.Props.ProcessBinary),
+		n.Props.AppID,
 		n.Props.NodeName,
 	} {
 		if matchesCommApp(candidate) {
@@ -308,12 +729,18 @@ func binaryBaseName(raw string) string {
 	return base
 }
 
-func matchesCommApp(raw string) bool {
+func lookupCommAppFamily(raw string) (string, bool) {
 	name := strings.ToLower(strings.TrimSpace(raw))
 	if name == "" {
-		return false
+		return "", false
 	}
-	return commApps[name]
+	fam, ok := commAppFamily[name]
+	return fam, ok
+}
+
+func matchesCommApp(raw string) bool {
+	_, ok := lookupCommAppFamily(raw)
+	return ok
 }
 
 func callDisplayApp(n Node) string {
@@ -323,5 +750,8 @@ func callDisplayApp(n Node) string {
 	if s := binaryBaseName(n.Props.ProcessBinary); s != "" {
 		return s
 	}
-	return strings.TrimSpace(n.Props.NodeName)
+	if s := strings.TrimSpace(n.Props.NodeName); s != "" {
+		return s
+	}
+	return strings.TrimSpace(n.Props.AppID)
 }

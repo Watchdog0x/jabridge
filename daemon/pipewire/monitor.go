@@ -23,17 +23,78 @@ type Node struct {
 	Props NodeProps
 }
 
+// FlexString unmarshals PipeWire JSON properties that may be encoded as
+// strings, numbers, or null (for example client.id and application.process.id).
+type FlexString string
+
+func (f *FlexString) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*f = ""
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		*f = FlexString(s)
+		return nil
+	}
+	var num json.Number
+	if err := json.Unmarshal(data, &num); err != nil {
+		return err
+	}
+	*f = FlexString(num.String())
+	return nil
+}
+
+// FlexBool unmarshals PipeWire JSON boolean properties that may be encoded as
+// booleans, "true"/"false" strings, or null (for example port.monitor).
+type FlexBool bool
+
+func (f *FlexBool) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*f = false
+		return nil
+	}
+	var b bool
+	if err := json.Unmarshal(data, &b); err == nil {
+		*f = FlexBool(b)
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
+		return err
+	}
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "true", "1", "yes":
+		*f = true
+	case "", "false", "0", "no":
+		*f = false
+	default:
+		return fmt.Errorf("invalid PipeWire boolean %q", s)
+	}
+	return nil
+}
+
 type NodeProps struct {
 	Channels          json.Number `json:"audio.channels"`
 	Rate              json.Number `json:"audio.rate"`
 	ProfileName       string      `json:"device.profile.name"`
 	MediaClass        string      `json:"media.class"`
+	MediaName         string      `json:"media.name"`
 	AppName           string      `json:"application.name"`
+	AppID             string      `json:"application.id"`
 	ProcessBinary     string      `json:"application.process.binary"`
+	ProcessID         FlexString  `json:"application.process.id"`
+	ClientID          FlexString  `json:"client.id"`
 	MediaRole         string      `json:"media.role"`
 	NodeName          string      `json:"node.name"`
 	NodeDescription   string      `json:"node.description"`
 	NodeNick          string      `json:"node.nick"`
+	LinkGroup         string      `json:"node.link-group"`
 	CardName          string      `json:"alsa.card_name"`
 	DeviceID          int         `json:"device.id"`
 	ObjectSerial      json.Number `json:"object.serial"`
@@ -44,11 +105,18 @@ type NodeProps struct {
 	DeviceDescription string      `json:"device.description"`
 }
 
+type portProps struct {
+	Monitor  FlexBool `json:"port.monitor"`
+	PortName string   `json:"port.name"`
+}
+
 // Link is a PipeWire graph link connecting two nodes.
 type Link struct {
 	ID           int
 	OutputNodeID int
+	OutputPortID int
 	InputNodeID  int
+	InputPortID  int
 	State        string
 }
 
@@ -57,6 +125,7 @@ type Snapshot struct {
 	Devices       map[int]AudioDevice
 	Nodes         []Node
 	Links         []Link
+	MonitorPorts  map[int]bool
 	Time          time.Time
 	Cookie        json.Number
 	DefaultSink   string // private PipeWire name, never exposed over sound IPC
@@ -81,7 +150,9 @@ type pwDumpObject struct {
 		Cookie       json.Number     `json:"cookie"`
 		State        string          `json:"state"`
 		OutputNodeID int             `json:"output-node-id"`
+		OutputPortID int             `json:"output-port-id"`
 		InputNodeID  int             `json:"input-node-id"`
+		InputPortID  int             `json:"input-port-id"`
 		Props        json.RawMessage `json:"props"`
 	} `json:"info"`
 }
@@ -188,11 +259,26 @@ func ParseSnapshot(data []byte) (*Snapshot, error) {
 				State: obj.Info.State,
 				Props: props,
 			})
+		case obj.Type == "PipeWire:Interface:Port":
+			var props portProps
+			if obj.Info.Props != nil {
+				if err := json.Unmarshal(obj.Info.Props, &props); err != nil {
+					return nil, fmt.Errorf("parse PipeWire port %d properties: %w", obj.ID, err)
+				}
+			}
+			if bool(props.Monitor) || strings.HasPrefix(strings.ToLower(strings.TrimSpace(props.PortName)), "monitor_") {
+				if snap.MonitorPorts == nil {
+					snap.MonitorPorts = make(map[int]bool)
+				}
+				snap.MonitorPorts[obj.ID] = true
+			}
 		case strings.Contains(obj.Type, "Link"):
 			snap.Links = append(snap.Links, Link{
 				ID:           obj.ID,
 				OutputNodeID: obj.Info.OutputNodeID,
+				OutputPortID: obj.Info.OutputPortID,
 				InputNodeID:  obj.Info.InputNodeID,
+				InputPortID:  obj.Info.InputPortID,
 				State:        obj.Info.State,
 			})
 		}
