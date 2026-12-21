@@ -19,6 +19,7 @@ func withDeviceState(t *testing.T, manager devices, headset, dongle int) {
 	oldHeadset := selectedHeadset
 	oldDongle := selectedDongle
 	oldChildMisses := dongleChildMisses
+	oldFullPollRefresh := fullPollRefreshRequested.Swap(false)
 	deviceManager = manager
 	selectedHeadset = headset
 	selectedDongle = dongle
@@ -32,6 +33,7 @@ func withDeviceState(t *testing.T, manager devices, headset, dongle int) {
 		selectedHeadset = oldHeadset
 		selectedDongle = oldDongle
 		dongleChildMisses = oldChildMisses
+		fullPollRefreshRequested.Store(oldFullPollRefresh)
 		deviceStateMu.Unlock()
 		startMenu = oldStartMenu
 		dongleSettingsLines = oldDongleMenu

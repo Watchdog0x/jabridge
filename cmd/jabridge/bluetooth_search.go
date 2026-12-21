@@ -173,11 +173,7 @@ func connectSearchDeviceBound(index int, token string) error {
 		if policy.Wire == searchWireLegacy {
 			pair = btsearch.PairLegacyBound
 		}
-		if err := pair(ctx, link, device); err != nil {
-			return err
-		}
-		requestUIRedraw()
-		return nil
+		return completeBoundSearchPair(ctx, pair, link, device)
 	}
 	h := openDeviceHidraw(target)
 	if h == nil {
@@ -190,6 +186,20 @@ func connectSearchDeviceBound(index int, token string) error {
 		return fmt.Errorf("connect selected headset: %w", err)
 	}
 	return waitForRememberedDevice(device.Address, true, true, 15*time.Second)
+}
+
+func completeBoundSearchPair(
+	ctx context.Context,
+	pair func(context.Context, btsearch.PairIO, btsearch.Device) error,
+	link btsearch.PairIO,
+	device btsearch.Device,
+) error {
+	if err := pair(ctx, link, device); err != nil {
+		return err
+	}
+	requestFullPollRefresh()
+	requestUIRedraw()
+	return nil
 }
 
 func getSearchDeviceList(deviceID uint16) *pairingList {

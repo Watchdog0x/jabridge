@@ -363,9 +363,21 @@ func (a *busylightAPI) GetButtons() buttons.Status {
 	}
 	return a.buttons.State()
 }
+
+const buttonSoundRefreshTimeout = 3500 * time.Millisecond
+
 func (a *busylightAPI) ConfigureButtons(mode string) (buttons.Status, error) {
 	if a.buttons == nil {
 		return buttons.Status{}, errors.New("button monitor is disabled")
+	}
+	if mode == "play-pause" && a.sound != nil {
+		parent := a.ctx
+		if parent == nil {
+			parent = context.Background()
+		}
+		refreshCtx, cancel := context.WithTimeout(parent, buttonSoundRefreshTimeout)
+		a.sound.Refresh(refreshCtx)
+		cancel()
 	}
 	return a.buttons.Configure(mode)
 }

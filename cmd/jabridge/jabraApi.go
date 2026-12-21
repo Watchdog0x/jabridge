@@ -848,6 +848,11 @@ func scanAndAttachDevices() {
 	}
 }
 
+var (
+	lookupHidrawForPID    = findHidrawForPID
+	lookupPowerSupplyPath = findPowerSupplyPath
+)
+
 func registerUSBDevice(usbDevice usbDev) (*jabra_DeviceInfo, bool) {
 	device := &jabra_DeviceInfo{
 		productID:        usbDevice.productID,
@@ -861,8 +866,8 @@ func registerUSBDevice(usbDevice usbDev) (*jabra_DeviceInfo, bool) {
 	if !isNewDevice(device) {
 		return nil, false
 	}
-	device.hidrawPath = findHidrawForPID(usbDevice.vendorID, usbDevice.productID)
-	device.powerSupply = findPowerSupplyPath(usbDevice.vendorID, usbDevice.productID, usbDevice.serial)
+	device.hidrawPath = lookupHidrawForPID(usbDevice.vendorID, usbDevice.productID)
+	device.powerSupply = lookupPowerSupplyPath(usbDevice.vendorID, usbDevice.productID, usbDevice.serial)
 	device.featureFlags = &featureFlags{}
 	if headsetvolume.KnownModel(device.productID) {
 		device.volumeAttachment, _ = headsetvolume.Capture(device.usbDevicePath)
@@ -944,6 +949,9 @@ func enrichUSBDevice(device *jabra_DeviceInfo) {
 		stored.variantType = device.variantType
 		stored.firmwareVersion = device.firmwareVersion
 	})
+	if device.isDongle {
+		requestFullPollRefresh()
+	}
 }
 
 func readUSBDeviceVariant(h *hidrawConn, device *jabra_DeviceInfo, probeTimeout time.Duration) string {
@@ -1071,19 +1079,112 @@ func refreshNewDeviceData(device *jabra_DeviceInfo) {
 	}
 }
 
+const idleFullPollInterval = 20 * time.Second
+
+var fullPollRefreshRequested atomic.Bool
+
+func requestFullPollRefresh() {
+	fullPollRefreshRequested.Store(true)
+}
+
+func consumeFullPollRefresh() bool {
+	return fullPollRefreshRequested.Swap(false)
+}
+
+func currentDeviceSelection() (headset, dongle int) {
+	deviceStateMu.RLock()
+	headset, dongle = selectedHeadset, selectedDongle
+	deviceStateMu.RUnlock()
+	return headset, dongle
+}
+
+type devicePollScheduler struct {
+	fullInterval time.Duration
+	nextFull     time.Time
+	prevHeadset  int
+	prevDongle   int
+	scan         func()
+	refreshChild func()
+	refreshData  func(includeChild bool)
+	selection    func() (headset, dongle int)
+	consumeForce func() bool
+}
+
+func newDevicePollScheduler() *devicePollScheduler {
+	return &devicePollScheduler{
+		fullInterval: idleFullPollInterval,
+		prevHeadset:  -1,
+		prevDongle:   -1,
+		scan:         scanAndAttachDevices,
+		refreshChild: refreshDongleChildDevice,
+		refreshData:  refreshSelectedDeviceDataWithChild,
+		selection:    currentDeviceSelection,
+		consumeForce: consumeFullPollRefresh,
+	}
+}
+
+func (s *devicePollScheduler) init(now time.Time) {
+	s.scan()
+	s.consumeForce()
+	s.refreshData(true)
+	s.prevHeadset, s.prevDongle = s.selection()
+	s.nextFull = now.Add(s.fullInterval)
+}
+
+func (s *devicePollScheduler) step(now time.Time) {
+	s.scan()
+	headset, dongle := s.selection()
+	forced := s.consumeForce()
+	selectionChanged := headset != s.prevHeadset || dongle != s.prevDongle
+	// Keep wireless discovery responsive without rereading the entire
+	// pairing database on every tick while only a dongle is present.
+	if headset < 0 && !selectionChanged && !forced && now.Before(s.nextFull) {
+		s.refreshChild()
+		afterHeadset, afterDongle := s.selection()
+		if afterHeadset < 0 && afterHeadset == headset && afterDongle == dongle && !s.consumeForce() {
+			s.prevHeadset, s.prevDongle = afterHeadset, afterDongle
+			return
+		}
+		// A wireless headset connected (or selection/refresh changed) during the
+		// child probe: fetch pairing list and battery on this same tick without
+		// probing the child a second time.
+		s.refreshData(false)
+		finalHeadset, finalDongle := s.selection()
+		s.prevHeadset, s.prevDongle = finalHeadset, finalDongle
+		if finalHeadset != afterHeadset || finalDongle != afterDongle {
+			s.nextFull = time.Time{}
+		} else {
+			s.nextFull = now.Add(s.fullInterval)
+		}
+		return
+	}
+
+	s.refreshData(true)
+	afterHeadset, afterDongle := s.selection()
+	s.prevHeadset, s.prevDongle = afterHeadset, afterDongle
+	// If selection changed during refresh (for example a wireless headset
+	// detached on miss #2 after getPairingList ran), force a follow-up full
+	// refresh on the next tick instead of deferring pairing updates for 20s.
+	if afterHeadset != headset || afterDongle != dongle {
+		s.nextFull = time.Time{}
+		return
+	}
+	s.nextFull = now.Add(s.fullInterval)
+}
+
 // pollDevices runs the device scan loop (replaces udev monitoring).
 func pollDevices(ctx context.Context) {
 	nativeSearch.Lock()
 	nativeSearch.parent = ctx
 	nativeSearch.Unlock()
 	defer func() { _ = stopNativeSearch() }()
+
+	scheduler := newDevicePollScheduler()
 	// Initial scan
-	scanAndAttachDevices()
-	refreshSelectedDeviceData()
+	scheduler.init(time.Now())
 	firstScanComplete.Store(true)
 	requestUIRedraw()
 
-	nextFull := time.Now().Add(20 * time.Second)
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -1091,18 +1192,7 @@ func pollDevices(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
-			scanAndAttachDevices()
-			// Keep wireless discovery responsive without rereading the entire
-			// pairing database on every tick while only a dongle is present.
-			deviceStateMu.RLock()
-			idle := selectedHeadset < 0
-			deviceStateMu.RUnlock()
-			if idle && now.Before(nextFull) {
-				refreshDongleChildDevice()
-				continue
-			}
-			refreshSelectedDeviceData()
-			nextFull = now.Add(20 * time.Second)
+			scheduler.step(now)
 		}
 	}
 }
@@ -1143,6 +1233,10 @@ func firstDeviceIndexLocked(wantDongle bool) int {
 }
 
 func refreshSelectedDeviceData() {
+	refreshSelectedDeviceDataWithChild(true)
+}
+
+func refreshSelectedDeviceDataWithChild(includeChild bool) {
 	for _, device := range deviceSnapshots() {
 		refreshControlParts(device)
 	}
@@ -1167,7 +1261,9 @@ func refreshSelectedDeviceData() {
 			requestUIRedraw()
 		}
 	}
-	refreshDongleChildDevice()
+	if includeChild {
+		refreshDongleChildDevice()
+	}
 
 	if headset, exists := selectedHeadsetSnapshot(); exists {
 		updated, err := getBatteryStatus(headset.deviceID)
@@ -1620,6 +1716,10 @@ func addDevice(deviceInfo *jabra_DeviceInfo) {
 // factoryResetConfirmed is called only after the TUI and IPC handler have both
 // checked their explicit pairing-loss confirmations.
 func factoryResetConfirmed(deviceID uint16) error {
+	return factoryResetConfirmedWith(deviceID, openDeviceHidraw)
+}
+
+func factoryResetConfirmedWith(deviceID uint16, open func(*jabra_DeviceInfo) *hidrawConn) error {
 	dongle, err := selectedDongleDevice()
 	if err != nil {
 		return err
@@ -1630,7 +1730,7 @@ func factoryResetConfirmed(deviceID uint16) error {
 	if !supportsValidatedFactoryReset(dongle.productID) {
 		return fmt.Errorf("factory reset is not enabled for dongle PID 0x%04x: %w", dongle.productID, ErrNotSupported)
 	}
-	h := openDeviceHidraw(dongle)
+	h := open(dongle)
 	if h == nil {
 		return fmt.Errorf("open dongle GNP interface")
 	}
@@ -1638,7 +1738,11 @@ func factoryResetConfirmed(deviceID uint16) error {
 
 	// Link 380 uses the Bluetooth-device factory-default operation. It clears
 	// the dongle pairing database and disconnects any attached headset.
-	return gnpCommand(h, gnpSrcDongle, nextSeq(), gnpClassPairingDevice, gnpOpFactoryDefaultBT, nil)
+	if err := gnpCommand(h, gnpSrcDongle, nextSeq(), gnpClassPairingDevice, gnpOpFactoryDefaultBT, nil); err != nil {
+		return err
+	}
+	requestFullPollRefresh()
+	return nil
 }
 
 // getSupportedFeature queries the device via GNP class=0x04 op=0x2d.
