@@ -1,6 +1,7 @@
 package pipewire
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -15,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -62,6 +65,7 @@ type SoundBackend struct {
 	Capture      func(context.Context, string, string) (RecoveryCapture, error)
 	NodeCommand  func(context.Context, int, string) error
 	RecoveryWait func(context.Context, time.Duration) error
+	Watch        func(ctx context.Context, onChange func(), onState func(connected bool))
 }
 
 // SoundController is owned by the service. It exposes no raw node names,
@@ -91,6 +95,9 @@ func NewSoundController(backend SoundBackend, changed func(SoundState), graph fu
 	}
 	if backend.RecoveryWait == nil {
 		backend.RecoveryWait = waitRecoveryStage
+	}
+	if backend.Watch == nil {
+		backend.Watch = watchAudio
 	}
 	c := &SoundController{backend: backend, changed: changed, graph: graph, state: SoundState{Error: "Checking PipeWire", Nodes: []SoundNode{}}}
 	if _, err := rand.Read(c.salt[:]); err != nil {
@@ -298,18 +305,170 @@ func (c *SoundController) Refresh(ctx context.Context) {
 	defer c.opMu.Unlock()
 	c.refreshLocked(ctx)
 }
-func (c *SoundController) Run(ctx context.Context) {
+
+const watchAudioRetryDelay = 30 * time.Second
+
+func shouldIgnoreWatchAudioLine(line string) bool {
+	return strings.Contains(line, " on client ")
+}
+
+func newWatchAudioCmd(ctx context.Context) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "pactl", "subscribe")
+	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+	return cmd
+}
+
+// Ignore client events: our own pw-dump and wpctl processes generate them.
+func watchAudio(ctx context.Context, onChange func(), onState func(connected bool)) {
+	watchAudioLoop(ctx, onChange, onState, watchAudioRetryDelay, newWatchAudioCmd)
+}
+
+func watchAudioLoop(
+	ctx context.Context,
+	onChange func(),
+	onState func(connected bool),
+	retryDelay time.Duration,
+	newCmd func(context.Context) *exec.Cmd,
+) {
+	notifyState := func(connected bool) {
+		if onState != nil {
+			onState(connected)
+		}
+	}
+	notifyChange := func() {
+		if onChange != nil {
+			onChange()
+		}
+	}
+	for {
+		if ctx.Err() != nil {
+			notifyState(false)
+			return
+		}
+		fatal := runWatchAudioOnce(ctx, notifyChange, notifyState, newCmd)
+		notifyState(false)
+		if fatal || ctx.Err() != nil {
+			return
+		}
+		timer := time.NewTimer(retryDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+func runWatchAudioOnce(
+	ctx context.Context,
+	onChange func(),
+	onState func(connected bool),
+	newCmd func(context.Context) *exec.Cmd,
+) (fatal bool) {
+	cmd := newCmd(ctx)
+	if cmd == nil {
+		return true
+	}
+	if errors.Is(cmd.Err, exec.ErrNotFound) {
+		return true
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return false
+	}
+	if err := cmd.Start(); err != nil {
+		return errors.Is(err, exec.ErrNotFound)
+	}
+	onState(true)
+	scanner := bufio.NewScanner(out)
+	for scanner.Scan() {
+		if shouldIgnoreWatchAudioLine(scanner.Text()) {
+			continue
+		}
+		onChange()
+	}
+	_ = cmd.Wait()
+	return false
+}
+
+func (c *SoundController) Run(ctx context.Context, needsFastRefresh func() bool) {
+	changes := make(chan struct{}, 1)
+	var watchConnected atomic.Bool
+	var everDisconnected atomic.Bool
+	onChange := func() {
+		select {
+		case changes <- struct{}{}:
+		default:
+		}
+	}
+	onState := func(connected bool) {
+		if !connected {
+			watchConnected.Store(false)
+			everDisconnected.Store(true)
+			return
+		}
+		wasConnected := watchConnected.Swap(true)
+		if !wasConnected && everDisconnected.Load() {
+			onChange()
+		}
+	}
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		defer onState(false)
+		c.backend.Watch(ctx, onChange, onState)
+	}()
+	c.pollSound(ctx, needsFastRefresh, changes, watchConnected.Load)
+	<-watchDone // Reap the subscription before service shutdown.
+}
+
+func (c *SoundController) pollSound(
+	ctx context.Context,
+	needsFastRefresh func() bool,
+	changes <-chan struct{},
+	watchConnected func() bool,
+) {
 	c.Refresh(ctx)
+	nextFull := time.Now().Add(30 * time.Second)
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case now := <-ticker.C:
+			// Coalesce event bursts. A disconnected subscription (no Pulse
+			// server, restart, or missing pactl) restores two-second polling.
+			select {
+			case <-changes:
+			default:
+				if now.Before(nextFull) &&
+					(watchConnected != nil && watchConnected()) &&
+					(needsFastRefresh == nil || !needsFastRefresh()) &&
+					c.audioIdle() {
+					continue
+				}
+			}
 			c.Refresh(ctx)
+			nextFull = now.Add(30 * time.Second)
 		}
 	}
+}
+
+func (c *SoundController) audioIdle() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if !c.state.Available || c.state.InCall || c.state.Omitted > 0 {
+		return false
+	}
+	for _, node := range c.state.Nodes {
+		if node.Active || node.MicrophoneBusy || node.Connection == "bluetooth" {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *SoundController) resolve(snap *Snapshot, target SoundTarget) (Node, error) {

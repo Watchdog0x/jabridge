@@ -172,7 +172,22 @@ func Run(ctx context.Context, cfg Config, pollFunc func(context.Context), api ip
 			cfg.SoundReady(d.sound)
 		}
 		d.soundDone = make(chan struct{})
-		go func() { defer close(d.soundDone); d.sound.Run(pollContext) }()
+		go func() {
+			defer close(d.soundDone)
+			d.sound.Run(pollContext, func() bool {
+				// A dongle can deliver button input even when its child
+				// cannot be queried. Keep the three-second quiet guard fresh.
+				if d.buttons != nil && d.buttons.MusicEnabled() {
+					return true
+				}
+				for _, device := range api.ListDevices() {
+					if !device.IsDongle {
+						return true
+					}
+				}
+				return false
+			})
+		}()
 	}
 	d.api = &busylightAPI{API: api, ctrl: d.busylight, sound: d.sound, buttons: d.buttons, ctx: pollContext}
 	// Audio routing must be initialized before device selection follows it.
@@ -348,9 +363,21 @@ func (a *busylightAPI) GetButtons() buttons.Status {
 	}
 	return a.buttons.State()
 }
+
+const buttonSoundRefreshTimeout = 3500 * time.Millisecond
+
 func (a *busylightAPI) ConfigureButtons(mode string) (buttons.Status, error) {
 	if a.buttons == nil {
 		return buttons.Status{}, errors.New("button monitor is disabled")
+	}
+	if mode == "play-pause" && a.sound != nil {
+		parent := a.ctx
+		if parent == nil {
+			parent = context.Background()
+		}
+		refreshCtx, cancel := context.WithTimeout(parent, buttonSoundRefreshTimeout)
+		a.sound.Refresh(refreshCtx)
+		cancel()
 	}
 	return a.buttons.Configure(mode)
 }

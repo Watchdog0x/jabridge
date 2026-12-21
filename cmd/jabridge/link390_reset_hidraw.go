@@ -246,4 +246,5 @@ func clearLink390ResetCache(device *jabra_DeviceInfo) {
 		}
 	}
 	selectedHeadset = firstDeviceIndexLocked(false)
+	requestFullPollRefresh()
 }

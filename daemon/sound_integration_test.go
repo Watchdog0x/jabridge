@@ -38,6 +38,10 @@ func TestServiceOwnsSoundAndDeliversChangeEvents(t *testing.T) {
 			volume.Store(int32(p))
 			return "", nil
 		},
+		Watch: func(ctx context.Context, _ func(), onState func(bool)) {
+			onState(true)
+			<-ctx.Done()
+		},
 	}
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, cfg, func(ctx context.Context) { <-ctx.Done() }, &nilAPI{}) }()
