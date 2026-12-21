@@ -146,7 +146,11 @@ func TestDongleOnlyPlayAfterQuietGuardExpires(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() {
+		if err := client.Close(); err != nil {
+			t.Errorf("close button IPC client: %v", err)
+		}
+	}()
 	var state buttons.Status
 	if err := client.Call(ctx, "buttons.configure", map[string]string{"mode": "play-pause"}, &state); err != nil {
 		t.Fatal(err)
