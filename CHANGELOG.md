@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.11.1 (2026-12-21)
+
+Reduce idle CPU and battery usage when only a Jabra Link dongle is connected
+without an active headset or audio stream (#106, contributed by `@vstoms`).
+
+Subscribe to PulseAudio and PipeWire audio events through `pactl subscribe` so
+idle audio monitoring slows `pw-dump` and `wpctl` refreshes from every 2
+seconds to every 30 seconds while waking immediately for playback, calls,
+external volume changes, connected headsets, Bluetooth audio, omitted nodes,
+and enabled `play-pause` music buttons (#106). Set `Pdeathsig` cleanup on the
+watcher process, stop permanently if `pactl` is missing, and fall back to 2
+second polling with automatic 30 second reconnect retries if `pipewire-pulse`
+restarts. When enabling `play-pause` buttons from idle, run a bounded 3.5
+second sound refresh so the microphone quiet guard is fresh right away without
+waiting for the next poll tick.
+
+Slow idle dongle pairing database reads from every 2 seconds to every 20
+seconds while keeping 2 second wireless headset discovery probes active (#106).
+Fetch battery and pairing updates on the same tick a wireless headset powers on
+without probing address 4 twice, trigger an immediate full refresh on headset
+detach, `device.select`, Link 380 and 390 reset, late dongle discovery, and
+bound search pairing, and skip duplicate `hidraw` and Linux power supply
+lookups for already known USB devices. Add deterministic unit and integration
+tests covering idle polling transitions, USB lookup skipping, watch reconnect
+and client event filtering, and immediate music button activation.
+
 ## 1.11.0 (2026-12-16)
 
 Add shell and script dongle pairing commands under `jabridge ipc bt` (#100,
