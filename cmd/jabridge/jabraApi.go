@@ -857,20 +857,19 @@ func registerUSBDevice(usbDevice usbDev) (*jabra_DeviceInfo, bool) {
 		serialNumber:     usbDevice.serial,
 		isDongle:         isKnownDonglePID(usbDevice.productID),
 		deviceConnection: deviceConnectionType_USB,
-		hidrawPath:       findHidrawForPID(usbDevice.vendorID, usbDevice.productID),
-		powerSupply:      findPowerSupplyPath(usbDevice.vendorID, usbDevice.productID, usbDevice.serial),
-		featureFlags:     &featureFlags{},
 	}
+	if !isNewDevice(device) {
+		return nil, false
+	}
+	device.hidrawPath = findHidrawForPID(usbDevice.vendorID, usbDevice.productID)
+	device.powerSupply = findPowerSupplyPath(usbDevice.vendorID, usbDevice.productID, usbDevice.serial)
+	device.featureFlags = &featureFlags{}
 	if headsetvolume.KnownModel(device.productID) {
 		device.volumeAttachment, _ = headsetvolume.Capture(device.usbDevicePath)
 	}
 	if device.isDongle {
 		device.pairingList = &pairingList{listType: searchComplete, pairedDevices: []pairedDevice{}}
 	}
-	if !isNewDevice(device) {
-		return nil, false
-	}
-
 	device.usbGeneration = captureScopedUSBGeneration(device)
 
 	// Publish the sysfs identity before optional protocol enrichment. Devices
@@ -1084,15 +1083,26 @@ func pollDevices(ctx context.Context) {
 	firstScanComplete.Store(true)
 	requestUIRedraw()
 
+	nextFull := time.Now().Add(20 * time.Second)
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case now := <-ticker.C:
 			scanAndAttachDevices()
+			// Keep wireless discovery responsive without rereading the entire
+			// pairing database on every tick while only a dongle is present.
+			deviceStateMu.RLock()
+			idle := selectedHeadset < 0
+			deviceStateMu.RUnlock()
+			if idle && now.Before(nextFull) {
+				refreshDongleChildDevice()
+				continue
+			}
 			refreshSelectedDeviceData()
+			nextFull = now.Add(20 * time.Second)
 		}
 	}
 }

@@ -172,7 +172,17 @@ func Run(ctx context.Context, cfg Config, pollFunc func(context.Context), api ip
 			cfg.SoundReady(d.sound)
 		}
 		d.soundDone = make(chan struct{})
-		go func() { defer close(d.soundDone); d.sound.Run(pollContext) }()
+		go func() {
+			defer close(d.soundDone)
+			d.sound.Run(pollContext, func() bool {
+				for _, device := range api.ListDevices() {
+					if !device.IsDongle {
+						return true
+					}
+				}
+				return false
+			})
+		}()
 	}
 	d.api = &busylightAPI{API: api, ctrl: d.busylight, sound: d.sound, buttons: d.buttons, ctx: pollContext}
 	// Audio routing must be initialized before device selection follows it.

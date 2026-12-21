@@ -1,6 +1,7 @@
 package pipewire
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -298,18 +299,75 @@ func (c *SoundController) Refresh(ctx context.Context) {
 	defer c.opMu.Unlock()
 	c.refreshLocked(ctx)
 }
-func (c *SoundController) Run(ctx context.Context) {
+
+// Ignore client events: our own pw-dump and wpctl processes generate them.
+func watchAudio(ctx context.Context, changes chan<- struct{}) {
+	defer close(changes)
+	cmd := exec.CommandContext(ctx, "pactl", "subscribe")
+	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
+	out, err := cmd.StdoutPipe()
+	if err != nil || cmd.Start() != nil {
+		return
+	}
+	scanner := bufio.NewScanner(out)
+	for scanner.Scan() {
+		if strings.Contains(scanner.Text(), " on client ") {
+			continue
+		}
+		select {
+		case changes <- struct{}{}:
+		default:
+		}
+	}
+	_ = out.Close()
+	_ = cmd.Wait()
+}
+
+func (c *SoundController) Run(ctx context.Context, connected func() bool) {
+	changes := make(chan struct{}, 1)
+	go watchAudio(ctx, changes)
+	c.pollSound(ctx, connected, changes)
+	for range changes {
+	} // Reap the subscription before service shutdown.
+}
+
+func (c *SoundController) pollSound(ctx context.Context, connected func() bool, changes <-chan struct{}) {
 	c.Refresh(ctx)
+	nextFull := time.Now().Add(30 * time.Second)
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case now := <-ticker.C:
+			// Coalesce event bursts. A closed channel (no Pulse server or
+			// pactl) deliberately restores the original two-second polling.
+			select {
+			case <-changes:
+			default:
+				if now.Before(nextFull) && !connected() && c.audioIdle() {
+					continue
+				}
+			}
 			c.Refresh(ctx)
+			nextFull = now.Add(30 * time.Second)
 		}
 	}
+}
+
+func (c *SoundController) audioIdle() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if !c.state.Available || c.state.InCall {
+		return false
+	}
+	for _, node := range c.state.Nodes {
+		if node.Active || node.MicrophoneBusy || node.Connection == "bluetooth" {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *SoundController) resolve(snap *Snapshot, target SoundTarget) (Node, error) {

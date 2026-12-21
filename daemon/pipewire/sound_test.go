@@ -8,7 +8,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 type soundFixture struct {
@@ -101,6 +104,50 @@ func (f *soundFixture) command(ctx context.Context, args ...string) (string, err
 }
 func fixtureController(f *soundFixture, changed func(SoundState)) *SoundController {
 	return NewSoundController(SoundBackend{Snapshot: f.snapshot, Command: f.command}, changed, nil)
+}
+
+func TestIdleAudioResumesForEventsHeadsetAndSubscriptionLoss(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newSoundFixture()
+		f.snap.Nodes = f.snap.Nodes[:2]
+		f.snap.Nodes[0].State = "suspended"
+		f.snap.Nodes[1].State = "suspended"
+		c := fixtureController(f, nil)
+		changes := make(chan struct{}, 1)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var connected atomic.Bool
+		go c.pollSound(ctx, connected.Load, changes)
+		synctest.Wait()
+		check := func(elapsed time.Duration, want int) {
+			t.Helper()
+			time.Sleep(elapsed)
+			synctest.Wait()
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if f.snapCalls != want {
+				t.Fatalf("got %d graph snapshots, want %d", f.snapCalls, want)
+			}
+		}
+		check(28*time.Second, 1)
+		check(2*time.Second, 2)
+		changes <- struct{}{}
+		check(2*time.Second, 3)
+		connected.Store(true)
+		check(2*time.Second, 4)
+		connected.Store(false)
+		f.mu.Lock()
+		f.snap.Nodes[1].State = "running"
+		f.mu.Unlock()
+		changes <- struct{}{}
+		check(4*time.Second, 6)
+		f.mu.Lock()
+		f.snap.Nodes[1].State = "suspended"
+		f.mu.Unlock()
+		check(4*time.Second, 7)
+		close(changes)
+		check(4*time.Second, 9)
+	})
 }
 
 func TestSoundListsOutputMicrophoneAndBluetoothWithoutPrivateNames(t *testing.T) {
