@@ -323,15 +323,15 @@ func watchAudio(ctx context.Context, changes chan<- struct{}) {
 	_ = cmd.Wait()
 }
 
-func (c *SoundController) Run(ctx context.Context, connected func() bool) {
+func (c *SoundController) Run(ctx context.Context, needsFastRefresh func() bool) {
 	changes := make(chan struct{}, 1)
 	go watchAudio(ctx, changes)
-	c.pollSound(ctx, connected, changes)
+	c.pollSound(ctx, needsFastRefresh, changes)
 	for range changes {
 	} // Reap the subscription before service shutdown.
 }
 
-func (c *SoundController) pollSound(ctx context.Context, connected func() bool, changes <-chan struct{}) {
+func (c *SoundController) pollSound(ctx context.Context, needsFastRefresh func() bool, changes <-chan struct{}) {
 	c.Refresh(ctx)
 	nextFull := time.Now().Add(30 * time.Second)
 	ticker := time.NewTicker(2 * time.Second)
@@ -346,7 +346,7 @@ func (c *SoundController) pollSound(ctx context.Context, connected func() bool, 
 			select {
 			case <-changes:
 			default:
-				if now.Before(nextFull) && !connected() && c.audioIdle() {
+				if now.Before(nextFull) && !needsFastRefresh() && c.audioIdle() {
 					continue
 				}
 			}

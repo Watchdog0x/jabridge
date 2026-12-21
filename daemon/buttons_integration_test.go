@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -93,6 +94,69 @@ func TestButtonEventsTravelThroughPrivateServiceIPC(t *testing.T) {
 	}
 	if actions.Load() != 0 {
 		t.Fatal("missing audio/selection guard did not block playback")
+	}
+}
+
+func TestDongleOnlyPlayAfterQuietGuardExpires(t *testing.T) {
+	// A live, silent subscription must not trigger the polling fallback.
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "pactl"), []byte("#!/bin/sh\nexec /bin/sleep 60\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	cfg := DefaultConfig()
+	cfg.SocketPath = filepath.Join(dir, "music.sock")
+	cfg.PIDPath = cfg.SocketPath + ".pid"
+	source := buttons.Source{ID: "link", PID: 0x24c8, Connection: "usb", Ready: true}
+	api := &identityLifecycleAPI{firstRead: make(chan struct{}), devices: []ipc.DeviceInfo{
+		{PID: source.PID, Connection: "usb", IsDongle: true, Selected: true},
+	}}
+	press := make(chan struct{}, 1)
+	cfg.ButtonsMonitor = func(ctx context.Context, publish func([]buttons.Source), emit func(buttons.Observation)) {
+		publish([]buttons.Source{source})
+		select {
+		case <-ctx.Done():
+			return
+		case <-press:
+			emit(buttons.Observation{Source: source, At: time.Now(), Edge: buttons.Edge{
+				Control: buttons.Control{Name: "play-pause", MusicEligible: true}, Pressed: true,
+			}})
+		}
+		<-ctx.Done()
+	}
+	cfg.SoundBackend.Snapshot = func(context.Context) (*pipewire.Snapshot, error) {
+		return &pipewire.Snapshot{Nodes: []pipewire.Node{{ID: 1, State: "suspended", Props: pipewire.NodeProps{
+			MediaClass: "Audio/Source", VendorID: "0x0b0e", DeviceBus: "usb", NodeDescription: "Jabra Link 380",
+		}}}}, nil
+	}
+	cfg.SoundBackend.Command = func(context.Context, ...string) (string, error) { return "Volume: 0.50", nil }
+	played := make(chan struct{}, 1)
+	cfg.MediaPlayPause = func(context.Context) error { played <- struct{}{}; return nil }
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, cfg, func(ctx context.Context) { <-ctx.Done() }, api) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	client, err := ipc.DialWithRetry(ctx, cfg.SocketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	var state buttons.Status
+	if err := client.Call(ctx, "buttons.configure", map[string]string{"mode": "play-pause"}, &state); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(3500 * time.Millisecond)
+	press <- struct{}{}
+	select {
+	case <-played:
+	case <-ctx.Done():
+		t.Fatal("play/pause suppressed after idle with a selected Link 380 and quiet microphone")
 	}
 }
 

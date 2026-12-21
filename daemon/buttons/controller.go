@@ -90,6 +90,12 @@ func NewController(config Config) *Controller {
 	return &Controller{state: Status{Session: token(), Mode: "off", Sources: []Source{}}, config: config, actions: make(chan queuedAction, 1)}
 }
 
+func (c *Controller) MusicEnabled() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.state.Mode == "play-pause"
+}
+
 func (c *Controller) State() Status {
 	c.mu.Lock()
 	defer c.mu.Unlock()

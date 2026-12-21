@@ -175,6 +175,11 @@ func Run(ctx context.Context, cfg Config, pollFunc func(context.Context), api ip
 		go func() {
 			defer close(d.soundDone)
 			d.sound.Run(pollContext, func() bool {
+				// A dongle can deliver button input even when its child
+				// cannot be queried. Keep the three-second quiet guard fresh.
+				if d.buttons != nil && d.buttons.MusicEnabled() {
+					return true
+				}
 				for _, device := range api.ListDevices() {
 					if !device.IsDongle {
 						return true
