@@ -88,6 +88,13 @@ type TargetedBusylightSender interface {
 	SetBusylightTarget(target BusylightTarget, on bool) error
 }
 
+// BusylightTargetResolver is optionally implemented by senders that determine
+// hardware-eligible busylight targets (filtering out devices without a usable
+// management transport such as Bluetooth-only headsets without hidraw).
+type BusylightTargetResolver interface {
+	ResolveBusylightTargets() (active BusylightTarget, hasActive bool, reachable map[BusylightTarget]bool)
+}
+
 // BusylightOptions customizes timing hooks for deterministic testing.
 type BusylightOptions struct {
 	Holdoff   time.Duration
@@ -99,33 +106,36 @@ type BusylightOptions struct {
 // Lock ordering invariant: ioMu may be acquired before mu, and mu is never
 // held across sender I/O or while acquiring ioMu.
 type BusylightController struct {
-	ioMu           sync.Mutex
-	mu             sync.Mutex
-	mode           BusylightMode
-	lightOn        bool // confirmed physical LED state on the active target
-	desiredOn      bool // desired physical LED state (includes active holdoff)
-	syncDirty      bool // true when hardware must be re-synced even if lightOn == desiredOn
-	detached       bool // true after MarkHeadsetsDetached until attach/target update
-	closed         bool // terminal flag set by Shutdown()
-	targetGen      uint64
-	inFlight       bool
-	inFlightWant   bool
-	hasTargetTrack bool
-	hasTarget      bool
-	currentTarget  BusylightTarget
-	reachable      map[BusylightTarget]bool
-	litTargets     map[BusylightTarget]bool
-	callState      pipewire.CallState
-	sender         BusylightSender
-	holdoff        time.Duration
-	now            func() time.Time
-	afterFunc      func(time.Duration, func()) *time.Timer
-	holdoffActive  bool
-	holdoffGen     uint64
-	holdoffTimer   *time.Timer
-	nextRetryAt    time.Time
-	retryFailures  int
-	timerWG        sync.WaitGroup
+	ioMu               sync.Mutex
+	mu                 sync.Mutex
+	mode               BusylightMode
+	lightOn            bool // confirmed physical LED state on the active target
+	desiredOn          bool // desired physical LED state (includes active holdoff)
+	syncDirty          bool // true when hardware must be re-synced even if lightOn == desiredOn
+	untargetedLit      bool // true if an untargeted SetBusylight(true) succeeded before target binding
+	detached           bool // true after MarkHeadsetsDetached until attach/target update
+	closed             bool // terminal flag set by Shutdown()
+	targetGen          uint64
+	inFlight           bool
+	inFlightWant       bool
+	hasTargetTrack     bool
+	hasTarget          bool
+	currentTarget      BusylightTarget
+	reachable          map[BusylightTarget]bool
+	litTargets         map[BusylightTarget]bool
+	callState          pipewire.CallState
+	sender             BusylightSender
+	holdoff            time.Duration
+	now                func() time.Time
+	afterFunc          func(time.Duration, func()) *time.Timer
+	holdoffActive      bool
+	holdoffGen         uint64
+	holdoffTimer       *time.Timer
+	nextRetryAt        time.Time
+	retryFailures      int
+	staleNextRetryAt   time.Time
+	staleRetryFailures int
+	timerWG            sync.WaitGroup
 }
 
 // NewBusylightController creates a controller with the default call-end holdoff.
@@ -220,15 +230,21 @@ func (c *BusylightController) SetMode(mode BusylightMode) error {
 		c.mu.Unlock()
 		return errBusylightClosed
 	}
+	sameGen := c.targetGen == writeGen
 	c.mode = mode
-	c.detached = false
 	c.cancelHoldoffLocked()
 	if needWrite {
 		c.recordWriteSuccessLocked(writeTarget, writeHasTarget, writeGen, targetOn)
 	}
-	c.resetRetryLocked()
+	if sameGen {
+		if !c.hasTargetTrack || c.hasTarget {
+			c.detached = false
+		}
+		c.resetRetryLocked()
+	}
 	c.desiredOn = desiredForMode(c.mode, c.callState.InCall)
-	needsReconcile := c.needsWorkLocked()
+	now := c.now()
+	needsReconcile := c.activeDueLocked(now) || c.staleDueLocked(now)
 	c.mu.Unlock()
 
 	if needsReconcile {
@@ -269,18 +285,16 @@ func (c *BusylightController) Status() ipc.BusylightStatus {
 	}
 }
 
-// RetryDue returns true when hardware reconciliation is needed, an eligible
-// device is reachable (or untargeted mode is active), and backoff has elapsed.
+// RetryDue returns true when active target sync or stale target cleanup is due
+// and its respective retry backoff deadline has elapsed.
 func (c *BusylightController) RetryDue() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed || !c.needsWorkLocked() {
+	if c.closed {
 		return false
 	}
-	if (c.detached || (c.hasTargetTrack && !c.hasTarget)) && !c.hasStaleLitTargetLocked() {
-		return false
-	}
-	return !c.now().Before(c.nextRetryAt)
+	now := c.now()
+	return c.activeDueLocked(now) || c.staleDueLocked(now)
 }
 
 // UpdateCallState records the latest call state and updates desired LED state /
@@ -302,8 +316,8 @@ func (c *BusylightController) UpdateCallState(state pipewire.CallState) bool {
 		if !wasDesired {
 			c.resetRetryLocked()
 		}
-		if (c.detached || (c.hasTargetTrack && !c.hasTarget)) && !c.hasStaleLitTargetLocked() {
-			return false
+		if c.detached || (c.hasTargetTrack && !c.hasTarget) {
+			return c.staleDueLocked(c.now())
 		}
 		return !c.lightOn || c.syncDirty || (c.inFlight && !c.inFlightWant)
 	}
@@ -314,7 +328,7 @@ func (c *BusylightController) UpdateCallState(state pipewire.CallState) bool {
 		c.desiredOn = false
 		c.syncDirty = false
 		c.resetRetryLocked()
-		return c.hasStaleLitTargetLocked()
+		return c.staleDueLocked(c.now())
 	}
 
 	if c.holdoff <= 0 {
@@ -340,10 +354,10 @@ func (c *BusylightController) OnCallStateChange(state pipewire.CallState) {
 }
 
 // UpdateTargets records the effective busylight target and currently reachable
-// device set without doing HID I/O. When reattach is true (device attached,
-// replaced, or selected), retry backoff resets and desired ON is marked dirty
-// so the newly attached/selected device is illuminated immediately while any
-// previously lit reachable device is turned off.
+// device set without doing HID I/O. When reattach is true (effective target
+// attached, replaced, or selected), retry backoff resets and desired ON is
+// marked dirty so the newly attached/selected device is illuminated immediately
+// while any previously lit reachable device is turned off.
 func (c *BusylightController) UpdateTargets(
 	active BusylightTarget,
 	hasActive bool,
@@ -357,12 +371,19 @@ func (c *BusylightController) UpdateTargets(
 		return false
 	}
 
+	wasTargetTracked := c.hasTargetTrack
+	wasHasTarget := c.hasTarget
+	prevStale := c.staleLitTargetsLocked()
+
 	c.hasTargetTrack = true
-	nextReachable := make(map[BusylightTarget]bool, len(reachable))
+	nextReachable := make(map[BusylightTarget]bool, len(reachable)+1)
 	for target, ok := range reachable {
 		if ok {
 			nextReachable[target] = true
 		}
+	}
+	if hasActive {
+		nextReachable[active] = true
 	}
 	c.reachable = nextReachable
 
@@ -385,19 +406,34 @@ func (c *BusylightController) UpdateTargets(
 		c.lightOn = false
 		c.syncDirty = false
 		c.resetRetryLocked()
+		if !c.hasStaleLitTargetLocked() {
+			c.resetStaleRetryLocked()
+		}
 		return false
 	}
 
+	preservedUntargeted := false
 	if targetChanged {
-		if _, targeted := c.targetedSender(); targeted {
-			c.lightOn = c.litTargets[active]
+		if !wasTargetTracked && c.untargetedLit {
+			// Preserve an untargeted ON write that happened before target tracking
+			// began, binding it onto the newly discovered target without a 2s delay.
+			preservedUntargeted = true
+			c.lightOn = true
+			if c.desiredOn {
+				c.syncDirty = true
+			}
+			c.resetRetryLocked()
 		} else {
-			c.lightOn = false
-		}
-		if !reattach && c.desiredOn && !c.lightOn {
-			// A headset detached leaving a fallback target already present:
-			// avoid hammering it on the detach tick; retry after normal backoff.
-			c.nextRetryAt = c.now().Add(busylightRetryBackoffs[0])
+			if _, targeted := c.targetedSender(); targeted {
+				c.lightOn = c.litTargets[active]
+			} else {
+				c.lightOn = false
+			}
+			if wasHasTarget && !reattach && c.desiredOn && !c.lightOn {
+				// A headset detached leaving a fallback target already present:
+				// avoid hammering it on the detach tick; retry after normal backoff.
+				c.nextRetryAt = c.now().Add(busylightRetryBackoffs[0])
+			}
 		}
 	}
 
@@ -408,20 +444,27 @@ func (c *BusylightController) UpdateTargets(
 		}
 	}
 
-	if c.hasStaleLitTargetLocked() {
-		c.resetRetryLocked()
+	currStale := c.staleLitTargetsLocked()
+	staleSetChanged := !sameBusylightTargets(prevStale, currStale)
+	if !c.hasStaleLitTargetLocked() {
+		c.resetStaleRetryLocked()
+	} else if reattach || targetChanged || staleSetChanged {
+		c.resetStaleRetryLocked()
+	}
+
+	now := c.now()
+	if (reattach || targetChanged || staleSetChanged) && c.staleDueLocked(now) {
 		return true
 	}
-	return reattach && c.needsWorkLocked()
+	return (reattach || preservedUntargeted) && c.activeDueLocked(now)
 }
 
-// Sync reconciles hardware with desired state when out of sync and retry backoff
-// has elapsed. No-op fast path acquires only mu.
+// Sync reconciles hardware with desired state and cleans up stale lit targets
+// when their respective retry backoffs have elapsed. Fast path acquires only mu.
 func (c *BusylightController) Sync() {
 	c.mu.Lock()
-	if c.closed || !c.needsWorkLocked() ||
-		((c.detached || (c.hasTargetTrack && !c.hasTarget)) && !c.hasStaleLitTargetLocked()) ||
-		c.now().Before(c.nextRetryAt) {
+	now := c.now()
+	if c.closed || (!c.activeDueLocked(now) && !c.staleDueLocked(now)) {
 		c.mu.Unlock()
 		return
 	}
@@ -431,9 +474,8 @@ func (c *BusylightController) Sync() {
 	defer c.ioMu.Unlock()
 
 	c.mu.Lock()
-	if c.closed || !c.needsWorkLocked() ||
-		((c.detached || (c.hasTargetTrack && !c.hasTarget)) && !c.hasStaleLitTargetLocked()) ||
-		c.now().Before(c.nextRetryAt) {
+	now = c.now()
+	if c.closed || (!c.activeDueLocked(now) && !c.staleDueLocked(now)) {
 		c.mu.Unlock()
 		return
 	}
@@ -455,12 +497,16 @@ func (c *BusylightController) OnDeviceAttached() {
 		c.mu.Unlock()
 		return
 	}
-	c.detached = false
+	if !c.hasTargetTrack || c.hasTarget {
+		c.detached = false
+	}
 	c.resetRetryLocked()
+	c.resetStaleRetryLocked()
 	if c.desiredOn {
 		c.syncDirty = true
 	}
-	needWrite := c.needsWorkLocked() && (!c.hasTargetTrack || c.hasTarget || c.hasStaleLitTargetLocked())
+	now := c.now()
+	needWrite := c.activeDueLocked(now) || c.staleDueLocked(now)
 	c.mu.Unlock()
 
 	if needWrite {
@@ -479,9 +525,14 @@ func (c *BusylightController) MarkHeadsetsDetached() {
 	}
 	c.detached = true
 	c.targetGen++
+	c.hasTarget = false
+	c.currentTarget = BusylightTarget{}
+	c.reachable = nil
 	c.lightOn = false
 	c.syncDirty = false
+	c.untargetedLit = false
 	clear(c.litTargets)
+	c.resetStaleRetryLocked()
 }
 
 // Shutdown permanently stops future timers, mode changes, and retries, and
@@ -501,6 +552,7 @@ func (c *BusylightController) Shutdown() {
 	c.desiredOn = false
 	c.syncDirty = false
 	c.resetRetryLocked()
+	c.resetStaleRetryLocked()
 
 	var targetsToClear []BusylightTarget
 	_, targeted := c.targetedSender()
@@ -520,12 +572,12 @@ func (c *BusylightController) Shutdown() {
 			return targetsToClear[i].Instance < targetsToClear[j].Instance
 		})
 	}
-	shouldUntargetedOff := !targeted && c.lightOn
+	shouldUntargetedOff := (!targeted && c.lightOn) || (targeted && len(targetsToClear) == 0 && (c.untargetedLit || c.lightOn))
 	c.mu.Unlock()
 
-	if targeted {
+	allCleared := true
+	if targeted && len(targetsToClear) > 0 {
 		ts, _ := c.targetedSender()
-		allCleared := true
 		for _, target := range targetsToClear {
 			if err := ts.SetBusylightTarget(target, false); err != nil {
 				allCleared = false
@@ -536,23 +588,26 @@ func (c *BusylightController) Shutdown() {
 				c.mu.Unlock()
 			}
 		}
-		if allCleared {
-			c.mu.Lock()
-			c.lightOn = false
-			c.mu.Unlock()
-		}
-	} else if shouldUntargetedOff {
+	}
+	if shouldUntargetedOff {
 		var err error
 		if c.sender != nil {
 			err = c.sender.SetBusylight(false)
 		}
 		if err != nil {
+			allCleared = false
 			fmt.Fprintf(os.Stderr, "[busylight] shutdown off error: %v\n", err)
 		} else {
 			c.mu.Lock()
-			c.lightOn = false
+			c.untargetedLit = false
 			c.mu.Unlock()
 		}
+	}
+	if allCleared {
+		c.mu.Lock()
+		c.lightOn = false
+		c.untargetedLit = false
+		c.mu.Unlock()
 	}
 	c.ioMu.Unlock()
 
@@ -604,7 +659,8 @@ func (c *BusylightController) onHoldoffExpired(gen uint64) {
 	c.desiredOn = false
 	c.syncDirty = false
 	c.resetRetryLocked()
-	needWrite := c.lightOn || c.hasStaleLitTargetLocked()
+	now := c.now()
+	needWrite := c.activeDueLocked(now) || c.staleDueLocked(now)
 	c.mu.Unlock()
 
 	if needWrite {
@@ -613,46 +669,47 @@ func (c *BusylightController) onHoldoffExpired(gen uint64) {
 }
 
 func (c *BusylightController) applyBestEffortLocked() error {
+	var lastErr error
 	for range maxBusylightReconcileSteps {
 		c.mu.Lock()
 		if c.closed {
 			c.mu.Unlock()
-			return nil
+			return lastErr
 		}
+		now := c.now()
 
-		// First turn off any still-reachable previously illuminated device
-		// before updating the newly selected target.
-		if stale, ok := c.nextStaleLitTargetLocked(); ok {
-			c.inFlight = true
-			c.inFlightWant = false
-			c.mu.Unlock()
-
-			ts, _ := c.targetedSender()
-			err := ts.SetBusylightTarget(stale, false)
-
-			c.mu.Lock()
-			c.inFlight = false
-			if err != nil {
-				c.recordFailureLocked(c.now())
+		// Try stale target cleanup when its independent backoff permits.
+		// A failing stale headset backs off without starving active target sync.
+		if c.staleDueLocked(now) {
+			if stale, ok := c.nextStaleLitTargetLocked(); ok {
+				c.inFlight = true
+				c.inFlightWant = false
 				c.mu.Unlock()
-				fmt.Fprintf(os.Stderr, "[busylight] GNP error: %v\n", err)
-				return err
+
+				ts, _ := c.targetedSender()
+				err := ts.SetBusylightTarget(stale, false)
+
+				c.mu.Lock()
+				c.inFlight = false
+				if err != nil {
+					lastErr = err
+					c.recordStaleFailureLocked(c.now())
+					c.mu.Unlock()
+					fmt.Fprintf(os.Stderr, "[busylight] GNP error: %v\n", err)
+					continue
+				}
+				delete(c.litTargets, stale)
+				c.resetStaleRetryLocked()
+				c.mu.Unlock()
+				continue
 			}
-			delete(c.litTargets, stale)
-			c.resetRetryLocked()
-			c.mu.Unlock()
-			continue
 		}
 
-		if c.detached || (c.hasTargetTrack && !c.hasTarget) {
+		if !c.activeDueLocked(now) {
 			c.mu.Unlock()
-			return nil
+			return lastErr
 		}
 		want := c.desiredOn
-		if !c.syncDirty && c.lightOn == want {
-			c.mu.Unlock()
-			return nil
-		}
 		writeTarget := c.currentTarget
 		writeHasTarget := c.hasTargetTrack && c.hasTarget
 		writeGen := c.targetGen
@@ -677,21 +734,24 @@ func (c *BusylightController) applyBestEffortLocked() error {
 
 		sameGen := c.targetGen == writeGen
 		c.recordWriteSuccessLocked(writeTarget, writeHasTarget, writeGen, want)
-		c.resetRetryLocked()
-		if sameGen && mode == BusylightAuto {
-			if want {
-				fmt.Fprintf(os.Stderr, "[busylight] auto ON — call from %s\n", inCallApp)
-			} else {
-				fmt.Fprintln(os.Stderr, "[busylight] auto OFF — call ended")
+		if sameGen {
+			c.resetRetryLocked()
+			if mode == BusylightAuto {
+				if want {
+					fmt.Fprintf(os.Stderr, "[busylight] auto ON — call from %s\n", inCallApp)
+				} else {
+					fmt.Fprintln(os.Stderr, "[busylight] auto OFF — call ended")
+				}
 			}
 		}
-		if c.closed || !c.needsWorkLocked() {
+		after := c.now()
+		if c.closed || (!c.activeDueLocked(after) && !c.staleDueLocked(after)) {
 			c.mu.Unlock()
-			return nil
+			return lastErr
 		}
 		c.mu.Unlock()
 	}
-	return nil
+	return lastErr
 }
 
 func (c *BusylightController) recordWriteSuccessLocked(
@@ -700,23 +760,49 @@ func (c *BusylightController) recordWriteSuccessLocked(
 	writeGen uint64,
 	want bool,
 ) {
-	if _, targeted := c.targetedSender(); targeted && writeHasTarget {
+	_, targeted := c.targetedSender()
+	usedTargeted := targeted && writeHasTarget
+	if usedTargeted {
 		if want {
-			if !c.hasTargetTrack || c.reachable[writeTarget] {
+			if !c.detached && (!c.hasTargetTrack || c.reachable[writeTarget]) {
 				c.litTargets[writeTarget] = true
 			}
 		} else {
 			delete(c.litTargets, writeTarget)
 		}
+		c.untargetedLit = false
+	} else if !c.detached {
+		c.untargetedLit = want
 	}
 	if c.targetGen == writeGen {
 		c.lightOn = want
 		c.syncDirty = false
+		return
+	}
+	// If the write completed for what is still the reachable current target
+	// after a targetGen bump, keep lightOn consistent with litTargets so OFF
+	// and Shutdown can never lose track of a physically illuminated LED.
+	if !c.detached && usedTargeted && c.hasTarget && writeTarget == c.currentTarget && (!c.hasTargetTrack || c.reachable[writeTarget]) {
+		c.lightOn = want
 	}
 }
 
-func (c *BusylightController) needsWorkLocked() bool {
-	return c.lightOn != c.desiredOn || c.syncDirty || c.hasStaleLitTargetLocked()
+func (c *BusylightController) needsActiveWorkLocked() bool {
+	return c.lightOn != c.desiredOn || c.syncDirty
+}
+
+func (c *BusylightController) activeDueLocked(now time.Time) bool {
+	if !c.needsActiveWorkLocked() {
+		return false
+	}
+	if c.detached || (c.hasTargetTrack && !c.hasTarget) {
+		return false
+	}
+	return !now.Before(c.nextRetryAt)
+}
+
+func (c *BusylightController) staleDueLocked(now time.Time) bool {
+	return c.hasStaleLitTargetLocked() && !now.Before(c.staleNextRetryAt)
 }
 
 func (c *BusylightController) hasStaleLitTargetLocked() bool {
@@ -724,12 +810,11 @@ func (c *BusylightController) hasStaleLitTargetLocked() bool {
 	return ok
 }
 
-func (c *BusylightController) nextStaleLitTargetLocked() (BusylightTarget, bool) {
+func (c *BusylightController) staleLitTargetsLocked() []BusylightTarget {
 	if _, targeted := c.targetedSender(); !targeted || len(c.litTargets) == 0 {
-		return BusylightTarget{}, false
+		return nil
 	}
-	var found bool
-	var best BusylightTarget
+	var out []BusylightTarget
 	for lit := range c.litTargets {
 		if c.hasTarget && lit == c.currentTarget {
 			continue
@@ -737,12 +822,35 @@ func (c *BusylightController) nextStaleLitTargetLocked() (BusylightTarget, bool)
 		if c.hasTargetTrack && !c.reachable[lit] {
 			continue
 		}
-		if !found || lit.ID < best.ID || (lit.ID == best.ID && lit.Instance < best.Instance) {
-			best = lit
-			found = true
+		out = append(out, lit)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ID != out[j].ID {
+			return out[i].ID < out[j].ID
+		}
+		return out[i].Instance < out[j].Instance
+	})
+	return out
+}
+
+func (c *BusylightController) nextStaleLitTargetLocked() (BusylightTarget, bool) {
+	stale := c.staleLitTargetsLocked()
+	if len(stale) == 0 {
+		return BusylightTarget{}, false
+	}
+	return stale[0], true
+}
+
+func sameBusylightTargets(a, b []BusylightTarget) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
 		}
 	}
-	return best, found
+	return true
 }
 
 func (c *BusylightController) resetRetryLocked() {
@@ -757,4 +865,18 @@ func (c *BusylightController) recordFailureLocked(now time.Time) {
 	}
 	c.retryFailures++
 	c.nextRetryAt = now.Add(busylightRetryBackoffs[idx])
+}
+
+func (c *BusylightController) resetStaleRetryLocked() {
+	c.staleRetryFailures = 0
+	c.staleNextRetryAt = time.Time{}
+}
+
+func (c *BusylightController) recordStaleFailureLocked(now time.Time) {
+	idx := c.staleRetryFailures
+	if idx >= len(busylightRetryBackoffs) {
+		idx = len(busylightRetryBackoffs) - 1
+	}
+	c.staleRetryFailures++
+	c.staleNextRetryAt = now.Add(busylightRetryBackoffs[idx])
 }

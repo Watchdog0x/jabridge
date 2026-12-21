@@ -350,6 +350,9 @@ func parseFallbackNodeProps(raw json.RawMessage, devices map[int]NodeProps) (Nod
 	unmarshalField("audio.channels", &props.Channels)
 	unmarshalField("audio.rate", &props.Rate)
 
+	if props.MediaClass != "" && !strings.HasPrefix(props.MediaClass, "Audio/") {
+		return props, false
+	}
 	probe := Node{Props: props}
 	if parent, ok := devices[props.DeviceID]; ok {
 		if probe.Props.VendorID == "" {
@@ -357,12 +360,23 @@ func parseFallbackNodeProps(raw json.RawMessage, devices map[int]NodeProps) (Nod
 		}
 		probe.Props.DeviceDescription = parent.DeviceDescription
 	}
-	jabraLike := isJabraNode(probe)
-	if !jabraLike {
-		lower := strings.ToLower(string(raw))
-		jabraLike = strings.Contains(lower, "0b0e") || strings.Contains(lower, "jabra")
+	if isJabraNode(probe) {
+		return props, true
 	}
-	return props, jabraLike
+	// If a Jabra hardware identity field itself was malformed (e.g. non-string
+	// device.vendor.id or node.name), fail closed without scanning stream fields.
+	for _, key := range []string{
+		"node.name", "node.description", "node.nick",
+		"alsa.card_name", "device.vendor.id", "device.description",
+	} {
+		if rawVal, ok := fields[key]; ok {
+			lower := strings.ToLower(string(rawVal))
+			if strings.Contains(lower, "0b0e") || strings.Contains(lower, "jabra") {
+				return props, true
+			}
+		}
+	}
+	return props, false
 }
 
 func isMonitorPortProps(raw json.RawMessage) bool {

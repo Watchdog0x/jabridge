@@ -473,7 +473,7 @@ func newAudioGraph(snap *Snapshot) *audioGraph {
 // port and running-state guards. Real hardware mics and truly standalone
 // virtual sources (with no upstream graph provenance) remain valid roots.
 func (g *audioGraph) canSeedCaptureSource(n Node) bool {
-	if isHardwareAudioNode(n) {
+	if n.Props.MediaClass != "Audio/Source/Virtual" && isHardwareAudioNode(n) {
 		return true
 	}
 	if g.hasAnyIncomingLink[n.ID] {
@@ -777,11 +777,12 @@ func correlationScore(inStream, outStream Node) int {
 			return 4
 		}
 	}
-	if !conflictingExplicitAppIDs(inStream, outStream) {
-		if pidIn, okIn := validPipeWireID(inStream.Props.ProcessID); okIn {
-			if pidOut, okOut := validPipeWireID(outStream.Props.ProcessID); okOut && pidIn == pidOut {
-				return 4
-			}
+	if conflictingExplicitAppIDs(inStream, outStream) {
+		return 0
+	}
+	if pidIn, okIn := validPipeWireID(inStream.Props.ProcessID); okIn {
+		if pidOut, okOut := validPipeWireID(outStream.Props.ProcessID); okOut && pidIn == pidOut {
+			return 4
 		}
 	}
 

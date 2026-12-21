@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -576,6 +577,7 @@ func TestBusylightEffectiveTargetAndDetachPolicy(t *testing.T) {
 
 	// Switching dongle selection when only dongles are present counts as reattach.
 	prevDongles := indexDevices([]ipc.DeviceInfo{dongleA, dongleB})
+	prevDongleTarget, hasPrevDongle := effectiveBusylightTarget(prevDongles)
 	dongleAOff := dongleA
 	dongleAOff.Selected = false
 	dongleBOn := dongleB
@@ -585,18 +587,26 @@ func TestBusylightEffectiveTargetAndDetachPolicy(t *testing.T) {
 	if !hasCurr || currTarget.Instance != "d-b" {
 		t.Fatalf("selected dongle target = %+v, want d-b", currTarget)
 	}
-	if !busylightTargetReattached(prevDongles, currDongles, currTarget, hasCurr) {
+	if !busylightTargetReattached(prevDongles, currDongles, prevDongleTarget, hasPrevDongle, currTarget, hasCurr, busylightReachableTargets(currDongles)) {
 		t.Fatal("dongle selection switch was not detected as target change")
 	}
 
-	// Headset detaching while its dongle remains must NOT trigger immediate reattach hammering.
+	// Unrelated device attaching while effective headset stays unchanged must NOT count as reattach.
 	withHS := indexDevices([]ipc.DeviceInfo{dongleA, hsA})
+	withHSAndExtraDongle := indexDevices([]ipc.DeviceInfo{dongleA, dongleB, hsA})
+	hsTarget, hasHS := effectiveBusylightTarget(withHS)
+	hsTargetAfter, hasHSAfter := effectiveBusylightTarget(withHSAndExtraDongle)
+	if busylightTargetReattached(withHS, withHSAndExtraDongle, hsTarget, hasHS, hsTargetAfter, hasHSAfter, busylightReachableTargets(withHSAndExtraDongle)) {
+		t.Fatal("unrelated device attach falsely marked unchanged effective target as reattached")
+	}
+
+	// Headset detaching while its dongle remains must NOT trigger immediate reattach hammering.
 	onlyDongle := indexDevices([]ipc.DeviceInfo{dongleA})
 	fallbackTarget, hasFallback := effectiveBusylightTarget(onlyDongle)
 	if !hasFallback || fallbackTarget.Instance != "d-a" {
 		t.Fatalf("fallback target = %+v, want d-a", fallbackTarget)
 	}
-	if busylightTargetReattached(withHS, onlyDongle, fallbackTarget, hasFallback) {
+	if busylightTargetReattached(withHS, onlyDongle, hsTarget, hasHS, fallbackTarget, hasFallback, busylightReachableTargets(onlyDongle)) {
 		t.Fatal("headset detach fallback onto already-present dongle triggered immediate reattach")
 	}
 
@@ -609,5 +619,104 @@ func TestBusylightEffectiveTargetAndDetachPolicy(t *testing.T) {
 	ctrl.UpdateTargets(BusylightTarget{}, false, nil, false)
 	if ctrl.RetryDue() {
 		t.Fatal("RetryDue returned true with zero connected devices")
+	}
+}
+
+type resolvingTargetedSender struct {
+	mu        sync.Mutex
+	active    BusylightTarget
+	hasActive bool
+	reachable map[BusylightTarget]bool
+	calls     []targetedCall
+}
+
+func (s *resolvingTargetedSender) SetBusylight(on bool) error {
+	return s.SetBusylightTarget(BusylightTarget{}, on)
+}
+
+func (s *resolvingTargetedSender) SetBusylightTarget(target BusylightTarget, on bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = append(s.calls, targetedCall{target: target, on: on})
+	return nil
+}
+
+func (s *resolvingTargetedSender) ResolveBusylightTargets() (BusylightTarget, bool, map[BusylightTarget]bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[BusylightTarget]bool, len(s.reachable))
+	for k, v := range s.reachable {
+		out[k] = v
+	}
+	return s.active, s.hasActive, out
+}
+
+func (s *resolvingTargetedSender) snapshot() []targetedCall {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]targetedCall(nil), s.calls...)
+}
+
+func TestDaemonBusylightUsesTargetResolverAtStartup(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	// API reports a selected BT-only headset (id=1) and a fallback USB headset (id=2);
+	// resolver filters out id=1 and exposes id=2 as the sole eligible target.
+	usbTarget := BusylightTarget{ID: 2, Instance: "usb-ok"}
+	api := &identityLifecycleAPI{
+		firstRead: make(chan struct{}),
+		devices: []ipc.DeviceInfo{
+			{ID: 1, Instance: "bt-only", Name: "BT Only", IsDongle: false, Selected: true},
+			{ID: 2, Instance: "usb-ok", Name: "USB Headset", IsDongle: false, Selected: false},
+		},
+	}
+	sender := &resolvingTargetedSender{
+		active:    usbTarget,
+		hasActive: true,
+		reachable: map[BusylightTarget]bool{usbTarget: true},
+	}
+	cfg := DefaultConfig()
+	cfg.DisablePipeWire = true
+	cfg.BusylightSender = sender
+	cfg.SocketPath = filepath.Join(t.TempDir(), "busylight-resolver.sock")
+	cfg.PIDPath = cfg.SocketPath + ".pid"
+
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, cfg, func(ctx context.Context) { <-ctx.Done() }, api) }()
+
+	dialCtx, stopDial := context.WithTimeout(ctx, 2*time.Second)
+	client, err := ipc.DialWithRetry(dialCtx, cfg.SocketPath)
+	stopDial()
+	if err != nil {
+		cancel()
+		<-done
+		t.Fatalf("dial daemon: %v", err)
+	}
+
+	var status ipc.BusylightStatus
+	if err := client.Call(ctx, "device.busylight", map[string]string{"mode": "on"}, &status); err != nil {
+		_ = client.Close()
+		cancel()
+		<-done
+		t.Fatalf("set busylight on: %v", err)
+	}
+	calls := sender.snapshot()
+	if len(calls) != 1 || calls[0] != (targetedCall{target: usbTarget, on: true}) {
+		_ = client.Close()
+		cancel()
+		<-done
+		t.Fatalf("startup targeted write = %+v, want [%+v]", calls, targetedCall{target: usbTarget, on: true})
+	}
+
+	_ = client.Close()
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("daemon run err = %v", err)
+	}
+	calls = sender.snapshot()
+	if len(calls) != 2 || calls[1] != (targetedCall{target: usbTarget, on: false}) {
+		t.Fatalf("shutdown targeted write = %+v, want off on %+v", calls, usbTarget)
 	}
 }

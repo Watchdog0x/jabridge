@@ -2450,8 +2450,29 @@ func verifyBusylightPresenceReadback(h *hidrawConn, dest byte, want bool) error 
 }
 
 // jabraBusylightSender sends busylight commands via GNP.
-// Implements daemon.BusylightSender and daemon.TargetedBusylightSender.
+// Implements daemon.BusylightSender, daemon.TargetedBusylightSender,
+// and daemon.BusylightTargetResolver.
 type jabraBusylightSender struct{}
+
+func (s *jabraBusylightSender) ResolveBusylightTargets() (daemon.BusylightTarget, bool, map[daemon.BusylightTarget]bool) {
+	snaps := deviceSnapshots()
+	reachable := make(map[daemon.BusylightTarget]bool, len(snaps))
+	for _, dev := range snaps {
+		if dev == nil {
+			continue
+		}
+		if _, valid := resolveBusylightTarget(dev); valid {
+			reachable[daemon.BusylightTarget{ID: dev.deviceID, Instance: dev.instance}] = true
+		}
+	}
+	target, err := selectBusylightTarget()
+	if err != nil || target.device == nil {
+		return daemon.BusylightTarget{}, false, reachable
+	}
+	active := daemon.BusylightTarget{ID: target.device.deviceID, Instance: target.device.instance}
+	reachable[active] = true
+	return active, true, reachable
+}
 
 func (s *jabraBusylightSender) SetBusylight(on bool) error {
 	target, err := selectBusylightTarget()

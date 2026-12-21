@@ -668,6 +668,46 @@ func TestDetectCallHardenedProvenanceCorrelationAndRoles(t *testing.T) {
 		t.Fatal("Flatpak PID namespace collision falsely correlated conflicting AppIDs")
 	}
 
+	// Finding #8: Two unrelated Flatpak Electron apps with unrecognized differing AppIDs,
+	// ProcessBinary=electron, and container PID 2 must NOT correlate via PID, generic engine, or Communication role.
+	unrecognizedFlatpakElectron := &Snapshot{
+		Nodes: []Node{
+			{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeDescription: "Desk Mic"}},
+			{ID: 2, State: "running", Props: NodeProps{MediaClass: "Audio/Sink", NodeName: "alsa_output.usb-0b0e_Jabra_Link_380-00.analog-stereo"}},
+			{ID: 3, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppID: "org.example.AppA", ProcessBinary: "/app/bin/electron", ProcessID: "2", MediaRole: "Communication"}},
+			{ID: 4, State: "running", Props: NodeProps{MediaClass: "Stream/Output/Audio", AppID: "org.example.AppB", ProcessBinary: "/app/bin/electron", ProcessID: "2", MediaRole: "Communication"}},
+		},
+		Links: []Link{
+			{OutputNodeID: 1, InputNodeID: 3, State: "active"},
+			{OutputNodeID: 4, InputNodeID: 2, State: "active"},
+		},
+	}
+	if DetectCall(unrecognizedFlatpakElectron).InCall {
+		t.Fatal("conflicting unrecognized Flatpak AppIDs correlated via electron engine / Communication role")
+	}
+
+	// Finding #7: Explicit Audio/Source/Virtual carrying hardware-like metadata (DeviceID/alsa_)
+	// must STILL obey provenance guards and not bypass sink monitor filtering.
+	virtualWithHwMeta := &Snapshot{
+		Nodes: []Node{
+			{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Sink", NodeName: "alsa_output.usb-0b0e_Jabra_Link_380-00.analog-stereo", DeviceID: 5, DeviceAPI: "alsa"}},
+			{ID: 2, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", NodeName: "loopback-cap", LinkGroup: "loop-hw"}},
+			{ID: 3, State: "running", Props: NodeProps{MediaClass: "Audio/Source/Virtual", NodeName: "alsa_virtual_loop", DeviceID: 5, LinkGroup: "loop-hw"}},
+			{ID: 4, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppName: "Brave"}},
+			{ID: 5, State: "running", Props: NodeProps{MediaClass: "Stream/Output/Audio", AppName: "Brave"}},
+		},
+		MonitorPorts:    map[int]bool{101: true},
+		HasPortMetadata: true,
+		Links: []Link{
+			{ID: 10, OutputNodeID: 5, InputNodeID: 1, State: "active"},
+			{ID: 11, OutputNodeID: 1, OutputPortID: 101, InputNodeID: 2, State: "active"},
+			{ID: 12, OutputNodeID: 3, InputNodeID: 4, State: "active"},
+		},
+	}
+	if DetectCall(virtualWithHwMeta).InCall {
+		t.Fatal("Audio/Source/Virtual with hardware metadata bypassed provenance guard")
+	}
+
 	// Finding #13 & #14: Reject link-group hop into hardware source and reject unknown OutputPortID on Audio/Duplex when port metadata exists.
 	hwLinkGroup := &Snapshot{
 		Nodes: []Node{

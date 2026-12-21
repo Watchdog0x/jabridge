@@ -795,3 +795,301 @@ func TestBusylightRapidCallFlipDuringInFlightOffDoesNotPulseOn(t *testing.T) {
 type busylightTestFunc func(on bool) error
 
 func (f busylightTestFunc) SetBusylight(on bool) error { return f(on) }
+
+type perTargetMockSender struct {
+	mu           sync.Mutex
+	calls        []targetedCall
+	untargeted   []bool
+	errByTarget  map[BusylightTarget]error
+	blockTarget  BusylightTarget
+	blockStarted chan struct{}
+	blockRelease chan struct{}
+	blockedOnce  bool
+}
+
+func (m *perTargetMockSender) SetBusylight(on bool) error {
+	m.mu.Lock()
+	m.untargeted = append(m.untargeted, on)
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *perTargetMockSender) SetBusylightTarget(target BusylightTarget, on bool) error {
+	m.mu.Lock()
+	m.calls = append(m.calls, targetedCall{target: target, on: on})
+	err := m.errByTarget[target]
+	shouldBlock := !m.blockedOnce && m.blockRelease != nil && target == m.blockTarget && on
+	if shouldBlock {
+		m.blockedOnce = true
+	}
+	m.mu.Unlock()
+	if shouldBlock {
+		m.blockStarted <- struct{}{}
+		<-m.blockRelease
+	}
+	return err
+}
+
+func (m *perTargetMockSender) snapshot() ([]targetedCall, []bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]targetedCall(nil), m.calls...), append([]bool(nil), m.untargeted...)
+}
+
+func TestBusylightStaleCleanupFailureDoesNotStarveActiveOrBypassBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hsA := BusylightTarget{ID: 2, Instance: "hs-a"}
+		hsB := BusylightTarget{ID: 5, Instance: "hs-b"}
+		both := map[BusylightTarget]bool{hsA: true, hsB: true}
+
+		sender := &perTargetMockSender{errByTarget: map[BusylightTarget]error{}}
+		ctrl := NewBusylightController(sender)
+		defer ctrl.Shutdown()
+
+		ctrl.UpdateTargets(hsA, true, both, false)
+		ctrl.OnCallStateChange(pipewire.CallState{InCall: true, AppName: "Discord"})
+
+		// Fail A:OFF while switching selection to B: B:ON must still execute immediately!
+		sender.mu.Lock()
+		sender.errByTarget[hsA] = errors.New("headset A busy")
+		sender.mu.Unlock()
+		if !ctrl.UpdateTargets(hsB, true, both, true) {
+			t.Fatal("expected immediate sync on target switch")
+		}
+		ctrl.Sync()
+
+		if !ctrl.IsOn() {
+			t.Fatal("active headset B was starved by failing stale headset A cleanup")
+		}
+		calls, _ := sender.snapshot()
+		if len(calls) != 3 || calls[1] != (targetedCall{hsA, false}) || calls[2] != (targetedCall{hsB, true}) {
+			t.Fatalf("calls = %+v, want [A:on A:off(fail) B:on]", calls)
+		}
+
+		// Repeated unchanged 500ms watchState ticks must NOT reset stale backoff or hammer A:OFF.
+		time.Sleep(500 * time.Millisecond)
+		if ctrl.UpdateTargets(hsB, true, both, false) {
+			t.Fatal("unchanged UpdateTargets tick bypassed stale cleanup backoff")
+		}
+		if ctrl.RetryDue() {
+			t.Fatal("RetryDue returned true during stale cleanup backoff")
+		}
+		ctrl.Sync()
+		calls, _ = sender.snapshot()
+		if len(calls) != 3 {
+			t.Fatalf("stale headset A was hammered during backoff: %+v", calls)
+		}
+
+		// Once the 2s stale backoff elapses, A:OFF retries and succeeds.
+		sender.mu.Lock()
+		delete(sender.errByTarget, hsA)
+		sender.mu.Unlock()
+		time.Sleep(1500 * time.Millisecond)
+		if !ctrl.RetryDue() {
+			t.Fatal("expected RetryDue after 2s stale backoff")
+		}
+		ctrl.Sync()
+		calls, _ = sender.snapshot()
+		if len(calls) != 4 || calls[3] != (targetedCall{hsA, false}) {
+			t.Fatalf("calls after stale backoff = %+v, want A:off", calls)
+		}
+	})
+}
+
+func TestBusylightStaleGenCompletionForCurrentTargetDoesNotOrphanLED(t *testing.T) {
+	hsA := BusylightTarget{ID: 2, Instance: "hs-a"}
+	onlyA := map[BusylightTarget]bool{hsA: true}
+
+	sender := &perTargetMockSender{
+		errByTarget:  map[BusylightTarget]error{},
+		blockTarget:  hsA,
+		blockStarted: make(chan struct{}, 1),
+		blockRelease: make(chan struct{}),
+	}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(sender.blockRelease) }) }
+	ctrl := NewBusylightControllerWithOptions(sender, BusylightOptions{Holdoff: 0})
+	defer ctrl.Shutdown()
+	defer release()
+
+	ctrl.UpdateTargets(hsA, true, onlyA, false)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ctrl.OnCallStateChange(pipewire.CallState{InCall: true, AppName: "Zoom"})
+	}()
+
+	select {
+	case <-sender.blockStarted:
+	case <-time.After(time.Second):
+		t.Fatal("A:ON write did not start")
+	}
+
+	// Simulate targetGen bump on A while A:ON is in flight, followed by call ending before A:ON returns.
+	ctrl.UpdateTargets(hsA, true, onlyA, true)
+	ctrl.UpdateCallState(pipewire.CallState{InCall: false})
+	release()
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("OnCallStateChange did not finish")
+	}
+
+	if ctrl.IsOn() {
+		t.Fatal("headset A remained lit after call ended during targetGen-bumped A:ON")
+	}
+	calls, _ := sender.snapshot()
+	if len(calls) != 2 || calls[0] != (targetedCall{hsA, true}) || calls[1] != (targetedCall{hsA, false}) {
+		t.Fatalf("calls = %+v, want [A:on A:off]", calls)
+	}
+}
+
+func TestBusylightUntargetedStartupWriteCleanedUpOnShutdown(t *testing.T) {
+	t.Run("shutdown-clears-untargeted-write", func(t *testing.T) {
+		sender := &perTargetMockSender{errByTarget: map[BusylightTarget]error{}}
+		ctrl := NewBusylightControllerWithOptions(sender, BusylightOptions{Holdoff: 0})
+
+		// Untargeted ON write succeeds before UpdateTargets ever runs.
+		if err := ctrl.SetMode(BusylightOn); err != nil {
+			t.Fatal(err)
+		}
+		ctrl.Shutdown()
+
+		_, untargeted := sender.snapshot()
+		if len(untargeted) != 2 || !untargeted[0] || untargeted[1] {
+			t.Fatalf("untargeted calls = %v, want [true false] (shutdown must clear untargeted ON)", untargeted)
+		}
+	})
+
+	t.Run("first-update-targets-preserves-lit-obligation-without-backoff", func(t *testing.T) {
+		sender := &perTargetMockSender{errByTarget: map[BusylightTarget]error{}}
+		ctrl := NewBusylightControllerWithOptions(sender, BusylightOptions{Holdoff: 0})
+		defer ctrl.Shutdown()
+
+		if err := ctrl.SetMode(BusylightOn); err != nil {
+			t.Fatal(err)
+		}
+		hsA := BusylightTarget{ID: 2, Instance: "hs-a"}
+		if !ctrl.UpdateTargets(hsA, true, map[BusylightTarget]bool{hsA: true}, false) {
+			t.Fatal("first UpdateTargets did not schedule immediate target binding without 2s delay")
+		}
+		if !ctrl.IsOn() {
+			t.Fatal("first UpdateTargets overwrote untargeted lightOn=true with false")
+		}
+		ctrl.Sync()
+		calls, _ := sender.snapshot()
+		if len(calls) != 1 || calls[0] != (targetedCall{hsA, true}) {
+			t.Fatalf("targeted calls = %+v, want [hs-a:on]", calls)
+		}
+		ctrl.Shutdown()
+		calls, _ = sender.snapshot()
+		if len(calls) != 2 || calls[1] != (targetedCall{hsA, false}) {
+			t.Fatalf("calls after shutdown = %+v, want [hs-a:on hs-a:off]", calls)
+		}
+	})
+}
+
+func TestBusylightSetModeMidWriteDetachPreservesDetachedState(t *testing.T) {
+	hsA := BusylightTarget{ID: 2, Instance: "hs-a"}
+	onlyA := map[BusylightTarget]bool{hsA: true}
+
+	sender := &perTargetMockSender{
+		errByTarget:  map[BusylightTarget]error{},
+		blockTarget:  hsA,
+		blockStarted: make(chan struct{}, 1),
+		blockRelease: make(chan struct{}),
+	}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(sender.blockRelease) }) }
+	ctrl := NewBusylightControllerWithOptions(sender, BusylightOptions{Holdoff: 0})
+	defer ctrl.Shutdown()
+	defer release()
+
+	ctrl.UpdateTargets(hsA, true, onlyA, false)
+	done := make(chan error, 1)
+	go func() {
+		done <- ctrl.SetMode(BusylightOn)
+	}()
+
+	select {
+	case <-sender.blockStarted:
+	case <-time.After(time.Second):
+		t.Fatal("SetMode A:ON did not start")
+	}
+
+	// All headsets detach while SetMode(BusylightOn) write is in flight.
+	ctrl.MarkHeadsetsDetached()
+	release()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("SetMode err = %v, want nil", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("SetMode did not finish")
+	}
+
+	if ctrl.IsOn() {
+		t.Fatal("SetMode completion on mismatched targetGen overwrote detached lightOn state")
+	}
+	if ctrl.RetryDue() {
+		t.Fatal("SetMode completion cleared detached flag on targetGen mismatch")
+	}
+	calls, untargeted := sender.snapshot()
+	if len(calls) != 1 || len(untargeted) != 0 {
+		t.Fatalf("unexpected extra HID writes after detach: targeted=%+v untargeted=%v", calls, untargeted)
+	}
+}
+
+func TestBusylightStaleWriteCompletionPreservesDetachFallbackBackoff(t *testing.T) {
+	hsA := BusylightTarget{ID: 2, Instance: "hs-a"}
+	dongle := BusylightTarget{ID: 1, Instance: "dongle-1"}
+	both := map[BusylightTarget]bool{hsA: true, dongle: true}
+	onlyDongle := map[BusylightTarget]bool{dongle: true}
+
+	sender := &perTargetMockSender{
+		errByTarget:  map[BusylightTarget]error{},
+		blockTarget:  hsA,
+		blockStarted: make(chan struct{}, 1),
+		blockRelease: make(chan struct{}),
+	}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(sender.blockRelease) }) }
+	ctrl := NewBusylightControllerWithOptions(sender, BusylightOptions{Holdoff: 0})
+	defer ctrl.Shutdown()
+	defer release()
+
+	ctrl.UpdateTargets(hsA, true, both, false)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ctrl.OnCallStateChange(pipewire.CallState{InCall: true, AppName: "Slack"})
+	}()
+
+	select {
+	case <-sender.blockStarted:
+	case <-time.After(time.Second):
+		t.Fatal("A:ON did not start")
+	}
+
+	// Headset A detaches mid-write leaving fallback dongle with 2s backoff.
+	ctrl.UpdateTargets(dongle, true, onlyDongle, false)
+	release()
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("OnCallStateChange did not finish")
+	}
+
+	// Stale A:ON completion must NOT erase the 2s detach fallback delay or hammer dongle immediately.
+	calls, _ := sender.snapshot()
+	if len(calls) != 1 || calls[0] != (targetedCall{hsA, true}) {
+		t.Fatalf("calls = %+v, want only stale [A:on] without immediate dongle write", calls)
+	}
+	if ctrl.RetryDue() {
+		t.Fatal("RetryDue bypassed detach fallback delay after stale completion")
+	}
+}

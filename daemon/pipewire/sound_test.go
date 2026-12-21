@@ -632,11 +632,16 @@ func TestWatchAudioHelperProcess(t *testing.T) {
 func TestWatchAudioOnceKillsChildAndDisconnectsOnScanError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	var states []bool
-	var mu sync.Mutex
+	var (
+		changes atomic.Int32
+		states  []bool
+		mu      sync.Mutex
+	)
 	done := make(chan bool, 1)
 	go func() {
-		fatal := runWatchAudioOnce(ctx, func() {}, func(connected bool) {
+		fatal := runWatchAudioOnce(ctx, func() {
+			changes.Add(1)
+		}, func(connected bool) {
 			mu.Lock()
 			states = append(states, connected)
 			mu.Unlock()
@@ -656,10 +661,13 @@ func TestWatchAudioOnceKillsChildAndDisconnectsOnScanError(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("runWatchAudioOnce hung on child after scanner error")
 	}
+	if got := changes.Load(); got != 1 {
+		t.Fatalf("changes before scan error = %d, want 1", got)
+	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(states) == 0 || states[len(states)-1] {
-		t.Fatalf("final watch states = %v, want final state false", states)
+	if len(states) != 2 || !states[0] || states[1] {
+		t.Fatalf("watch states = %v, want [true false]", states)
 	}
 }
 

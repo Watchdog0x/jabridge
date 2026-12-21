@@ -433,14 +433,14 @@ func runWatchAudioOnce(
 
 func (c *SoundController) Run(ctx context.Context, needsFastRefresh func() bool) {
 	changes := make(chan struct{}, 1)
-	var watchConnected atomic.Bool
-	var everDisconnected atomic.Bool
-	var initialRefreshStarted atomic.Bool
-	watchSignaled := make(chan struct{})
-	var signalWatchOnce sync.Once
-	signalWatch := func() {
-		signalWatchOnce.Do(func() { close(watchSignaled) })
-	}
+	var (
+		watchConnected        atomic.Bool
+		startupMu             sync.Mutex
+		everDisconnected      bool
+		initialRefreshStarted bool
+		watchSignaled         = make(chan struct{})
+		signaled              bool
+	)
 	onChange := func() {
 		select {
 		case changes <- struct{}{}:
@@ -448,15 +448,21 @@ func (c *SoundController) Run(ctx context.Context, needsFastRefresh func() bool)
 		}
 	}
 	onState := func(connected bool) {
+		startupMu.Lock()
+		var needReconcile bool
 		if !connected {
 			watchConnected.Store(false)
-			everDisconnected.Store(true)
-			signalWatch()
-			return
+			everDisconnected = true
+		} else {
+			wasConnected := watchConnected.Swap(true)
+			needReconcile = !wasConnected && (everDisconnected || initialRefreshStarted)
 		}
-		wasConnected := watchConnected.Swap(true)
-		signalWatch()
-		if !wasConnected && (everDisconnected.Load() || initialRefreshStarted.Load()) {
+		if !signaled {
+			signaled = true
+			close(watchSignaled)
+		}
+		startupMu.Unlock()
+		if needReconcile {
 			onChange()
 		}
 	}
@@ -476,7 +482,9 @@ func (c *SoundController) Run(ctx context.Context, needsFastRefresh func() bool)
 		<-watchDone
 		return
 	}
-	initialRefreshStarted.Store(true)
+	startupMu.Lock()
+	initialRefreshStarted = true
+	startupMu.Unlock()
 	c.pollSound(ctx, needsFastRefresh, changes, watchConnected.Load)
 	<-watchDone // Reap the subscription before service shutdown.
 }

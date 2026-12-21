@@ -144,6 +144,11 @@ func Run(ctx context.Context, cfg Config, pollFunc func(context.Context), api ip
 
 	// Start PipeWire monitor for meeting detection + busylight
 	d.busylight = NewBusylightController(cfg.BusylightSender)
+	initialDevices := indexDevices(api.ListDevices())
+	initialTarget, hasInitialTarget, initialReachable := d.resolveBusylightTargets(initialDevices)
+	if _, hasResolver := cfg.BusylightSender.(BusylightTargetResolver); hasResolver || len(initialDevices) > 0 {
+		d.busylight.UpdateTargets(initialTarget, hasInitialTarget, initialReachable, false)
+	}
 	d.busylightSyncCh = make(chan struct{}, 1)
 	d.busylightDone = make(chan struct{})
 	go func() { defer close(d.busylightDone); d.runBusylightWorker(pollContext) }()
@@ -202,7 +207,10 @@ func Run(ctx context.Context, cfg Config, pollFunc func(context.Context), api ip
 		defer history.CapturePanic(history.Event{Component: "service", Action: "run"})
 		pollFunc(pollContext)
 	}()
-	go func() { defer close(d.watchDone); d.watchState(pollContext) }()
+	go func() {
+		defer close(d.watchDone)
+		d.watchState(pollContext, initialDevices, initialTarget, hasInitialTarget)
+	}()
 
 	// Accept connections
 	go func() { defer close(d.acceptDone); d.acceptLoop() }()
@@ -300,15 +308,17 @@ func (d *Daemon) handleConnection(conn net.Conn) {
 	ipc.HandleConnectionWithBus(conn, d.api, d.events, d.cfg.IdleTimeout)
 }
 
-func (d *Daemon) watchState(ctx context.Context) {
+func (d *Daemon) watchState(
+	ctx context.Context,
+	initialDevices map[uint16]ipc.DeviceInfo,
+	prevTarget BusylightTarget,
+	hasPrevTarget bool,
+) {
 	defer history.CapturePanic(history.Event{Component: "service", Action: "run"})
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
-	previousDevices := indexDevices(d.api.ListDevices())
-	if d.busylight != nil && len(previousDevices) > 0 {
-		target, hasTarget := effectiveBusylightTarget(previousDevices)
-		d.busylight.UpdateTargets(target, hasTarget, busylightReachableTargets(previousDevices), false)
-	}
+	previousDevices := initialDevices
+	_, hasResolver := d.cfg.BusylightSender.(BusylightTargetResolver)
 	previousPairing := d.api.GetPairingList()
 	for {
 		select {
@@ -318,18 +328,23 @@ func (d *Daemon) watchState(ctx context.Context) {
 			currentDevices := indexDevices(d.api.ListDevices())
 			d.publishDeviceState(previousDevices, currentDevices)
 			if d.busylight != nil {
-				currTarget, hasCurr := effectiveBusylightTarget(currentDevices)
-				reattach := busylightTargetReattached(previousDevices, currentDevices, currTarget, hasCurr)
-				if len(previousDevices) > 0 || len(currentDevices) > 0 {
-					if d.busylight.UpdateTargets(currTarget, hasCurr, busylightReachableTargets(currentDevices), reattach) {
+				currTarget, hasCurrTarget, currReachable := d.resolveBusylightTargets(currentDevices)
+				reattach := busylightTargetReattached(
+					previousDevices, currentDevices,
+					prevTarget, hasPrevTarget,
+					currTarget, hasCurrTarget,
+					currReachable,
+				)
+				if hasResolver || len(previousDevices) > 0 || len(currentDevices) > 0 {
+					if d.busylight.UpdateTargets(currTarget, hasCurrTarget, currReachable, reattach) {
 						d.triggerBusylightSync()
-					} else if hasCurr && d.busylight.RetryDue() {
+					} else if d.busylight.RetryDue() {
 						d.triggerBusylightSync()
 					}
 				} else if d.busylight.RetryDue() {
-					// Untargeted test/nilAPI mode with zero tracked devices still honours RetryDue only when not target-tracked.
 					d.triggerBusylightSync()
 				}
+				prevTarget, hasPrevTarget = currTarget, hasCurrTarget
 			}
 			previousDevices = currentDevices
 			currentPairing := d.api.GetPairingList()
@@ -370,6 +385,14 @@ func (d *Daemon) runBusylightWorker(ctx context.Context) {
 			d.busylight.Sync()
 		}
 	}
+}
+
+func (d *Daemon) resolveBusylightTargets(devices map[uint16]ipc.DeviceInfo) (BusylightTarget, bool, map[BusylightTarget]bool) {
+	if resolver, ok := d.cfg.BusylightSender.(BusylightTargetResolver); ok {
+		return resolver.ResolveBusylightTargets()
+	}
+	target, hasTarget := effectiveBusylightTarget(devices)
+	return target, hasTarget, busylightReachableTargets(devices)
 }
 
 func busylightReachableTargets(devices map[uint16]ipc.DeviceInfo) map[BusylightTarget]bool {
@@ -422,36 +445,36 @@ func effectiveBusylightTarget(devices map[uint16]ipc.DeviceInfo) (BusylightTarge
 	return BusylightTarget{}, false
 }
 
-// busylightTargetReattached returns true when a device attached, replaced its
-// identity, or changed selection to a new active busylight target. It returns
-// false when a headset simply detached leaving an already-present dongle.
+// busylightTargetReattached returns true only when the effective busylight
+// target itself is newly attached, replaced its identity, or changed to a new
+// active target. An unrelated device attaching while the effective target stays
+// unchanged returns false, as does a headset detaching onto an existing dongle.
 func busylightTargetReattached(
 	previous, current map[uint16]ipc.DeviceInfo,
+	prevTarget BusylightTarget,
+	hasPrev bool,
 	currTarget BusylightTarget,
 	hasCurr bool,
+	currReachable map[BusylightTarget]bool,
 ) bool {
 	if !hasCurr {
 		return false
 	}
-	for id, dev := range current {
-		old, existed := previous[id]
-		if !existed || deviceIdentityChanged(old, dev) {
-			return true
-		}
-	}
-	prevTarget, hasPrev := effectiveBusylightTarget(previous)
 	if !hasPrev {
 		return true
 	}
 	if prevTarget == currTarget {
+		oldDev, oldOK := previous[currTarget.ID]
+		currDev, currOK := current[currTarget.ID]
+		if oldOK && currOK {
+			return deviceIdentityChanged(oldDev, currDev)
+		}
 		return false
 	}
-	prevDev := previous[prevTarget.ID]
-	currDev := current[currTarget.ID]
-	// Switching from a detached headset to an already-present fallback dongle is
-	// a detach fallback, not a newly attached or user-selected target.
-	if !prevDev.IsDongle && currDev.IsDongle {
-		if _, prevStillPresent := current[prevTarget.ID]; !prevStillPresent {
+	prevDev, prevOK := previous[prevTarget.ID]
+	currDev, currOK := current[currTarget.ID]
+	if prevOK && currOK && !prevDev.IsDongle && currDev.IsDongle {
+		if _, prevStillPresent := current[prevTarget.ID]; !prevStillPresent || !currReachable[prevTarget] {
 			return false
 		}
 	}

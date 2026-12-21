@@ -309,6 +309,51 @@ func TestParseSnapshotFlexibleTypesAndMalformedNonJabraIsolation(t *testing.T) {
 		t.Fatalf("MonitorPorts = %+v, want 60 & 62 true and 61 false", snap.MonitorPorts)
 	}
 
+	// Malformed unrelated stream or video camera mentioning "Jabra" must NOT abort snapshot.
+	jabraTitleStream := []byte(`[
+		{"id": 1, "type": "PipeWire:Interface:Node", "info": {
+			"state": "running",
+			"props": {
+				"media.class": "Audio/Source",
+				"node.name": "alsa_input.usb-0b0e_Jabra_Link_380-00.mono-fallback"
+			}
+		}},
+		{"id": 2, "type": "PipeWire:Interface:Node", "info": {
+			"state": "running",
+			"props": {
+				"media.class": "Stream/Output/Audio",
+				"application.name": "Firefox",
+				"media.name": "Jabra Evolve2 85 review (0b0e)",
+				"device.id": "malformed"
+			}
+		}},
+		{"id": 3, "type": "PipeWire:Interface:Node", "info": {
+			"state": "idle",
+			"props": {
+				"media.class": "Video/Source",
+				"node.name": "v4l2_input.usb-0b0e_Jabra_PanaCast-00",
+				"device.id": "malformed"
+			}
+		}}
+	]`)
+	if parsed, err := ParseSnapshot(jabraTitleStream); err != nil || len(parsed.Nodes) != 3 {
+		t.Fatalf("malformed stream/video node mentioning Jabra aborted snapshot: parsed=%+v err=%v", parsed, err)
+	}
+
+	// Malformed Jabra audio node where vendor.id itself is malformed must still fail closed.
+	badVendorJabra := []byte(`[
+		{"id": 1, "type": "PipeWire:Interface:Node", "info": {
+			"state": "running",
+			"props": {
+				"media.class": "Audio/Sink",
+				"device.vendor.id": ["0x0b0e"]
+			}
+		}}
+	]`)
+	if _, err := ParseSnapshot(badVendorJabra); err == nil {
+		t.Fatal("malformed Jabra audio node with non-string vendor ID did not fail closed")
+	}
+
 	// Malformed Jabra hardware node must still fail closed.
 	badJabra := []byte(`[
 		{"id": 1, "type": "PipeWire:Interface:Node", "info": {
