@@ -248,26 +248,41 @@ func TestBusylightAutoSyncRollsBackOnHardwareError(t *testing.T) {
 }
 
 func TestBusylightShutdownTurnsOffActiveLight(t *testing.T) {
-	sender := &mockSender{}
-	ctrl := NewBusylightController(sender)
+	t.Run("noop-when-off-and-terminal", func(t *testing.T) {
+		sender := &mockSender{}
+		ctrl := NewBusylightController(sender)
 
-	// No-op when light is already off.
-	ctrl.Shutdown()
-	if len(sender.calls) != 0 {
-		t.Fatalf("shutdown sent command while light was off: %v", sender.calls)
-	}
+		ctrl.Shutdown()
+		ctrl.Shutdown() // idempotent
+		if calls := sender.snapshot(); len(calls) != 0 {
+			t.Fatalf("shutdown sent command while light was off: %v", calls)
+		}
+		if err := ctrl.SetMode(BusylightOn); !errors.Is(err, errBusylightClosed) {
+			t.Fatalf("SetMode after Shutdown = %v, want errBusylightClosed", err)
+		}
+		ctrl.OnCallStateChange(pipewire.CallState{InCall: true, AppName: "Zoom"})
+		ctrl.OnDeviceAttached()
+		ctrl.Sync()
+		if calls := sender.snapshot(); len(calls) != 0 {
+			t.Fatalf("post-shutdown calls sent HID commands: %v", calls)
+		}
+	})
 
-	// Turns off when light is on.
-	if err := ctrl.SetMode(BusylightOn); err != nil {
-		t.Fatal(err)
-	}
-	ctrl.Shutdown()
-	if ctrl.IsOn() {
-		t.Fatal("light remained on after shutdown")
-	}
-	if len(sender.calls) != 2 || !sender.calls[0] || sender.calls[1] {
-		t.Fatalf("sender calls = %v, want [true false]", sender.calls)
-	}
+	t.Run("turns-off-active-light", func(t *testing.T) {
+		sender := &mockSender{}
+		ctrl := NewBusylightController(sender)
+
+		if err := ctrl.SetMode(BusylightOn); err != nil {
+			t.Fatal(err)
+		}
+		ctrl.Shutdown()
+		if ctrl.IsOn() {
+			t.Fatal("light remained on after shutdown")
+		}
+		if calls := sender.snapshot(); len(calls) != 2 || !calls[0] || calls[1] {
+			t.Fatalf("sender calls = %v, want [true false]", calls)
+		}
+	})
 }
 
 func TestBusylightHoldoffCancelledOnReconnect(t *testing.T) {
@@ -455,7 +470,10 @@ func TestBusylightStatusNeverBlocksDuringSlowHIDAndReconcilesBriefCall(t *testin
 		release: make(chan struct{}),
 	}
 	ctrl := NewBusylightControllerWithOptions(sender, BusylightOptions{Holdoff: 4 * time.Second})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(sender.release) }) }
 	defer ctrl.Shutdown()
+	defer release()
 
 	done := make(chan struct{})
 	go func() {
@@ -484,9 +502,15 @@ func TestBusylightStatusNeverBlocksDuringSlowHIDAndReconcilesBriefCall(t *testin
 		t.Fatal("Status() blocked on in-flight HID write")
 	}
 
-	// Brief call ends while the initial ON write is still in flight.
-	ctrl.UpdateCallState(pipewire.CallState{InCall: false})
-	close(sender.release)
+	// Brief call ends while the initial ON write is still in flight; UpdateCallState must not block.
+	updateDone := make(chan bool, 1)
+	go func() { updateDone <- ctrl.UpdateCallState(pipewire.CallState{InCall: false}) }()
+	select {
+	case <-updateDone:
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("UpdateCallState() blocked on in-flight HID write")
+	}
+	release()
 
 	select {
 	case <-done:
@@ -502,3 +526,272 @@ func TestBusylightStatusNeverBlocksDuringSlowHIDAndReconcilesBriefCall(t *testin
 		t.Fatalf("sender calls = %v, want [true false]", calls)
 	}
 }
+
+func TestBusylightFailedForcedOnPreservesLightOnAndStillTurnsOff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sender := &mockSender{}
+		ctrl := NewBusylightController(sender)
+		defer ctrl.Shutdown()
+
+		ctrl.OnCallStateChange(pipewire.CallState{InCall: true, AppName: "Zoom"})
+		if !ctrl.IsOn() {
+			t.Fatal("light should be ON")
+		}
+
+		// A failed forced re-apply on attach must NOT corrupt lightOn to false.
+		sender.setErr(errors.New("transient hid error"))
+		ctrl.OnDeviceAttached()
+		if !ctrl.IsOn() {
+			t.Fatal("failed forced ON corrupted confirmed lightOn to false")
+		}
+		// Backoff retries the dirty ON sync once backoff elapses.
+		time.Sleep(2 * time.Second)
+		if !ctrl.RetryDue() {
+			t.Fatal("expected RetryDue after failed forced ON")
+		}
+
+		// When the call ends, OFF must still be sent so the LED is never orphaned ON.
+		sender.setErr(nil)
+		ctrl.OnCallStateChange(pipewire.CallState{InCall: false})
+		time.Sleep(DefaultBusylightHoldoff)
+		synctest.Wait()
+		if ctrl.IsOn() {
+			t.Fatal("light was not turned OFF after call ended following failed forced ON")
+		}
+		calls := sender.snapshot()
+		if len(calls) != 3 || !calls[0] || !calls[1] || calls[2] {
+			t.Fatalf("calls = %v, want [true true false]", calls)
+		}
+	})
+}
+
+type targetedCall struct {
+	target BusylightTarget
+	on     bool
+}
+
+type targetedMockSender struct {
+	mu    sync.Mutex
+	calls []targetedCall
+	err   error
+}
+
+func (m *targetedMockSender) SetBusylight(on bool) error {
+	return m.SetBusylightTarget(BusylightTarget{}, on)
+}
+
+func (m *targetedMockSender) SetBusylightTarget(target BusylightTarget, on bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls = append(m.calls, targetedCall{target: target, on: on})
+	return m.err
+}
+
+func (m *targetedMockSender) snapshot() []targetedCall {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]targetedCall(nil), m.calls...)
+}
+
+func TestBusylightTargetedSelectionSwitchTurnsOffPreviousHeadset(t *testing.T) {
+	sender := &targetedMockSender{}
+	ctrl := NewBusylightControllerWithOptions(sender, BusylightOptions{Holdoff: 0})
+
+	hsA := BusylightTarget{ID: 2, Instance: "hs-a"}
+	hsB := BusylightTarget{ID: 5, Instance: "hs-b"}
+	both := map[BusylightTarget]bool{hsA: true, hsB: true}
+
+	ctrl.UpdateTargets(hsA, true, both, false)
+	ctrl.OnCallStateChange(pipewire.CallState{InCall: true, AppName: "Discord"})
+	if !ctrl.IsOn() {
+		t.Fatal("headset A should be ON")
+	}
+
+	// User switches selected headset from A to B while A is still connected.
+	if !ctrl.UpdateTargets(hsB, true, both, true) {
+		t.Fatal("expected immediate sync when switching selected headset")
+	}
+	ctrl.Sync()
+
+	calls := sender.snapshot()
+	if len(calls) != 3 {
+		t.Fatalf("calls = %+v, want [A:on A:off B:on]", calls)
+	}
+	if calls[0] != (targetedCall{hsA, true}) || calls[1] != (targetedCall{hsA, false}) || calls[2] != (targetedCall{hsB, true}) {
+		t.Fatalf("calls = %+v, want [A:on A:off B:on]", calls)
+	}
+
+	// Shutdown turns B off cleanly.
+	ctrl.Shutdown()
+	calls = sender.snapshot()
+	if len(calls) != 4 || calls[3] != (targetedCall{hsB, false}) {
+		t.Fatalf("calls after shutdown = %+v, want B:off", calls)
+	}
+}
+
+func TestBusylightInFlightWriteDoesNotOverwriteDetach(t *testing.T) {
+	sender := &blockingBusylightSender{
+		started: make(chan bool, 1),
+		release: make(chan struct{}),
+	}
+	ctrl := NewBusylightControllerWithOptions(sender, BusylightOptions{Holdoff: 4 * time.Second})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(sender.release) }) }
+	defer ctrl.Shutdown()
+	defer release()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ctrl.OnCallStateChange(pipewire.CallState{InCall: true, AppName: "Teams"})
+	}()
+
+	select {
+	case <-sender.started:
+	case <-time.After(time.Second):
+		t.Fatal("write did not start")
+	}
+
+	// Detach while ON write is in flight.
+	ctrl.MarkHeadsetsDetached()
+	release()
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("OnCallStateChange did not return")
+	}
+	if ctrl.IsOn() {
+		t.Fatal("stale pre-detach ON completion overwrote detached lightOn state")
+	}
+}
+
+type scriptedSender struct {
+	mu      sync.Mutex
+	results []error
+	calls   []bool
+	onCall  func(idx int, on bool)
+}
+
+func (s *scriptedSender) SetBusylight(on bool) error {
+	s.mu.Lock()
+	idx := len(s.calls)
+	s.calls = append(s.calls, on)
+	var err error
+	if idx < len(s.results) {
+		err = s.results[idx]
+	}
+	hook := s.onCall
+	s.mu.Unlock()
+	if hook != nil {
+		hook(idx, on)
+	}
+	return err
+}
+
+func TestBusylightSetModeAutoReturnsReconcileError(t *testing.T) {
+	var ctrl *BusylightController
+	reconcileErr := errors.New("reconcile HID failure")
+	sender := &scriptedSender{
+		results: []error{nil, reconcileErr},
+		onCall: func(idx int, _ bool) {
+			if idx == 0 {
+				// Call ends mid-write while SetMode(BusylightAuto) is turning ON.
+				ctrl.UpdateCallState(pipewire.CallState{InCall: false})
+			}
+		},
+	}
+	ctrl = NewBusylightControllerWithOptions(sender, BusylightOptions{Holdoff: 0})
+	defer ctrl.Shutdown()
+
+	if err := ctrl.SetMode(BusylightOff); err != nil {
+		t.Fatal(err)
+	}
+	// Reset scripted results for SetMode(BusylightAuto): ON succeeds, reconcile OFF fails.
+	sender.mu.Lock()
+	sender.calls = nil
+	sender.results = []error{nil, reconcileErr}
+	sender.mu.Unlock()
+	ctrl.UpdateCallState(pipewire.CallState{InCall: true, AppName: "Zoom"})
+
+	err := ctrl.SetMode(BusylightAuto)
+	if !errors.Is(err, reconcileErr) {
+		t.Fatalf("SetMode(Auto) reconcile err = %v, want %v", err, reconcileErr)
+	}
+	if ctrl.Mode() != BusylightAuto {
+		t.Fatalf("mode = %v, want auto", ctrl.Mode())
+	}
+}
+
+func TestBusylightRapidCallFlipDuringInFlightOffDoesNotPulseOn(t *testing.T) {
+	startedOff := make(chan struct{}, 1)
+	releaseOff := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseOff) }) }
+
+	var callsMu sync.Mutex
+	var calls []bool
+	sender := busylightTestFunc(func(on bool) error {
+		callsMu.Lock()
+		calls = append(calls, on)
+		callsMu.Unlock()
+		if !on {
+			select {
+			case startedOff <- struct{}{}:
+			default:
+			}
+			<-releaseOff
+		}
+		return nil
+	})
+	ctrl := NewBusylightControllerWithOptions(sender, BusylightOptions{Holdoff: 4 * time.Second})
+	defer ctrl.Shutdown()
+	defer release()
+
+	ctrl.OnCallStateChange(pipewire.CallState{InCall: true, AppName: "Zoom"})
+
+	// Start turning OFF (via holdoff=0 or explicit SetMode(Auto) after call ends).
+	ctrl.mu.Lock()
+	ctrl.holdoff = 0
+	ctrl.mu.Unlock()
+
+	offDone := make(chan struct{})
+	go func() {
+		defer close(offDone)
+		ctrl.OnCallStateChange(pipewire.CallState{InCall: false})
+	}()
+
+	select {
+	case <-startedOff:
+	case <-time.After(time.Second):
+		t.Fatal("OFF write did not start")
+	}
+
+	// Restore 4s holdoff, then simulate a brief call start + end while OFF is still in flight.
+	ctrl.mu.Lock()
+	ctrl.holdoff = 4 * time.Second
+	ctrl.mu.Unlock()
+	ctrl.UpdateCallState(pipewire.CallState{InCall: true, AppName: "Zoom"})
+	ctrl.UpdateCallState(pipewire.CallState{InCall: false})
+	release()
+
+	select {
+	case <-offDone:
+	case <-time.After(time.Second):
+		t.Fatal("OFF write did not finish")
+	}
+
+	if ctrl.IsOn() {
+		t.Fatal("brief call during in-flight OFF pulsed light back ON")
+	}
+	callsMu.Lock()
+	got := append([]bool(nil), calls...)
+	callsMu.Unlock()
+	if len(got) != 2 || !got[0] || got[1] {
+		t.Fatalf("calls = %v, want [true false] (no extra ON pulse)", got)
+	}
+}
+
+type busylightTestFunc func(on bool) error
+
+func (f busylightTestFunc) SetBusylight(on bool) error { return f(on) }

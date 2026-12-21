@@ -24,6 +24,7 @@ type soundFixture struct {
 	writes       [][]string
 	down         bool
 	snapCalls    int
+	snapTimes    []time.Time
 	recycleAt    int
 	ignoreWrites bool
 }
@@ -46,6 +47,7 @@ func (f *soundFixture) snapshot(ctx context.Context) (*Snapshot, error) {
 		return nil, errors.New("PRIVATE_BACKEND_ERROR")
 	}
 	f.snapCalls++
+	f.snapTimes = append(f.snapTimes, time.Now())
 	if f.snapCalls == f.recycleAt {
 		f.snap.Nodes[0].Props.ObjectSerial = "999"
 	}
@@ -224,6 +226,7 @@ func TestIdleAudioWakesImmediatelyOnWatchEventAndCoalescesBursts(t *testing.T) {
 		if got := snapshots(); got != 1 {
 			t.Fatalf("idle snapshots after 5s = %d, want 1", got)
 		}
+		burstAt := time.Now()
 		for range 10 {
 			events <- struct{}{}
 		}
@@ -232,8 +235,14 @@ func TestIdleAudioWakesImmediatelyOnWatchEventAndCoalescesBursts(t *testing.T) {
 		if got := snapshots(); got != 2 {
 			t.Fatalf("snapshots 80ms after burst = %d, want 2", got)
 		}
+		f.mu.Lock()
+		wakeDelay := f.snapTimes[1].Sub(burstAt)
+		f.mu.Unlock()
+		if wakeDelay <= 0 || wakeDelay >= 100*time.Millisecond {
+			t.Fatalf("event wakeup delay = %v, want (0, 100ms)", wakeDelay)
+		}
 
-		// Sustained event flood over 1s must stay rate-limited (~5Hz max).
+		// Sustained event flood over 1s must stay rate-limited (>=200ms spacing).
 		beforeFlood := snapshots()
 		for range 50 {
 			events <- struct{}{}
@@ -242,14 +251,112 @@ func TestIdleAudioWakesImmediatelyOnWatchEventAndCoalescesBursts(t *testing.T) {
 		}
 		time.Sleep(250 * time.Millisecond)
 		synctest.Wait()
-		floodDelta := snapshots() - beforeFlood
-		if floodDelta < 4 || floodDelta > 8 {
-			t.Fatalf("flood snapshots = %d over 1s, want between 4 and 8", floodDelta)
+		f.mu.Lock()
+		floodTimes := append([]time.Time(nil), f.snapTimes[beforeFlood:]...)
+		f.mu.Unlock()
+		if len(floodTimes) < 4 || len(floodTimes) > 8 {
+			t.Fatalf("flood snapshots = %d over 1s, want between 4 and 8", len(floodTimes))
+		}
+		for i := 1; i < len(floodTimes); i++ {
+			gap := floodTimes[i].Sub(floodTimes[i-1])
+			if gap < soundMinEventRefreshGap {
+				t.Fatalf("flood refresh gap[%d] = %v, want >= %v", i, gap, soundMinEventRefreshGap)
+			}
 		}
 
 		cancel()
 		<-done
 	})
+}
+
+func TestSoundControllerReconcilesWhenWatchConnectsAfterInitialRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newSoundFixture()
+		f.snap.Nodes = f.snap.Nodes[:2]
+		f.snap.Nodes[0].State = "suspended"
+		f.snap.Nodes[1].State = "suspended"
+		c := NewSoundController(SoundBackend{
+			Snapshot: f.snapshot,
+			Command:  f.command,
+			Watch: func(ctx context.Context, _ func(), onState func(bool)) {
+				// Simulate pactl taking 300ms to finish subscribing after Run starts.
+				time.Sleep(300 * time.Millisecond)
+				onState(true)
+				<-ctx.Done()
+			},
+		}, nil, nil)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			c.Run(ctx, nil)
+		}()
+
+		// At 150ms, startup wait expired and initial snapshot ran.
+		time.Sleep(150 * time.Millisecond)
+		synctest.Wait()
+		f.mu.Lock()
+		firstCount := f.snapCalls
+		f.mu.Unlock()
+		if firstCount != 1 {
+			t.Fatalf("initial snapshots at 150ms = %d, want 1", firstCount)
+		}
+
+		// Once watch connects at 300ms, a reconcile snapshot must run promptly (~350ms)
+		// instead of waiting 30s.
+		time.Sleep(300 * time.Millisecond)
+		synctest.Wait()
+		f.mu.Lock()
+		reconciledCount := f.snapCalls
+		f.mu.Unlock()
+		if reconciledCount != 2 {
+			t.Fatalf("snapshots after delayed initial watch connect = %d, want 2", reconciledCount)
+		}
+
+		cancel()
+		<-done
+	})
+}
+
+func TestSoundControllerNotifiesGraphBeforeSlowVolumeReads(t *testing.T) {
+	f := newSoundFixture()
+	graphSeen := make(chan struct{}, 1)
+	releaseVolume := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseVolume) }) }
+	defer release()
+
+	c := NewSoundController(SoundBackend{
+		Snapshot: f.snapshot,
+		Command: func(ctx context.Context, args ...string) (string, error) {
+			select {
+			case <-releaseVolume:
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+			return f.command(ctx, args...)
+		},
+	}, nil, func(*Snapshot) {
+		select {
+		case graphSeen <- struct{}{}:
+		default:
+		}
+	})
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.Refresh(context.Background())
+	}()
+
+	select {
+	case <-graphSeen:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("graph callback waited for slow get-volume commands")
+	}
+	release()
+	<-done
 }
 
 func TestSoundControllerRunAllowsNilNeedsFastRefresh(t *testing.T) {
@@ -512,8 +619,47 @@ func TestWatchAudioHelperProcess(t *testing.T) {
 		fmt.Println("Event 'remove' on client #42")
 		time.Sleep(30 * time.Second)
 		os.Exit(0)
+	case "oversized":
+		fmt.Println("Event 'change' on sink #10")
+		fmt.Println(strings.Repeat("x", 80*1024))
+		time.Sleep(30 * time.Second)
+		os.Exit(0)
 	default:
 		os.Exit(2)
+	}
+}
+
+func TestWatchAudioOnceKillsChildAndDisconnectsOnScanError(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var states []bool
+	var mu sync.Mutex
+	done := make(chan bool, 1)
+	go func() {
+		fatal := runWatchAudioOnce(ctx, func() {}, func(connected bool) {
+			mu.Lock()
+			states = append(states, connected)
+			mu.Unlock()
+		}, func(cmdCtx context.Context) *exec.Cmd {
+			cmd := exec.CommandContext(cmdCtx, os.Args[0], "-test.run=^TestWatchAudioHelperProcess$")
+			cmd.Env = append(os.Environ(), "GO_WANT_WATCH_AUDIO_HELPER=1", "WATCH_AUDIO_MODE=oversized")
+			return cmd
+		})
+		done <- fatal
+	}()
+
+	select {
+	case fatal := <-done:
+		if fatal {
+			t.Fatal("scan error reported fatal instead of retryable")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("runWatchAudioOnce hung on child after scanner error")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(states) == 0 || states[len(states)-1] {
+		t.Fatalf("final watch states = %v, want final state false", states)
 	}
 }
 

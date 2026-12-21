@@ -58,29 +58,28 @@ func DefaultConfig() Config {
 
 // Daemon is the long-running service.
 type Daemon struct {
-	cfg               Config
-	listener          net.Listener
-	stopPoll          context.CancelFunc
-	pollDone          chan struct{}
-	watchDone         chan struct{}
-	acceptDone        chan struct{}
-	clientsMu         sync.Mutex
-	clients           map[net.Conn]struct{}
-	clientWG          sync.WaitGroup
-	done              chan struct{}
-	api               ipc.API
-	sound             *pipewire.SoundController
-	soundDone         chan struct{}
-	busylight         *BusylightController
-	busylightAttachCh chan struct{}
-	busylightSyncCh   chan struct{}
-	busylightDone     chan struct{}
-	stopOnce          sync.Once
-	buttons           *buttons.Controller
-	buttonsDone       chan struct{}
-	musicQuietUntil   atomic.Int64
-	connSlots         chan struct{}
-	events            *ipc.EventBus
+	cfg             Config
+	listener        net.Listener
+	stopPoll        context.CancelFunc
+	pollDone        chan struct{}
+	watchDone       chan struct{}
+	acceptDone      chan struct{}
+	clientsMu       sync.Mutex
+	clients         map[net.Conn]struct{}
+	clientWG        sync.WaitGroup
+	done            chan struct{}
+	api             ipc.API
+	sound           *pipewire.SoundController
+	soundDone       chan struct{}
+	busylight       *BusylightController
+	busylightSyncCh chan struct{}
+	busylightDone   chan struct{}
+	stopOnce        sync.Once
+	buttons         *buttons.Controller
+	buttonsDone     chan struct{}
+	musicQuietUntil atomic.Int64
+	connSlots       chan struct{}
+	events          *ipc.EventBus
 }
 
 // Start runs the service until SIGTERM or SIGINT.
@@ -145,7 +144,6 @@ func Run(ctx context.Context, cfg Config, pollFunc func(context.Context), api ip
 
 	// Start PipeWire monitor for meeting detection + busylight
 	d.busylight = NewBusylightController(cfg.BusylightSender)
-	d.busylightAttachCh = make(chan struct{}, 1)
 	d.busylightSyncCh = make(chan struct{}, 1)
 	d.busylightDone = make(chan struct{})
 	go func() { defer close(d.busylightDone); d.runBusylightWorker(pollContext) }()
@@ -160,10 +158,15 @@ func Run(ctx context.Context, cfg Config, pollFunc func(context.Context), api ip
 		inCall := false
 		callApp := ""
 		d.sound = pipewire.NewSoundController(cfg.SoundBackend, func(state pipewire.SoundState) { d.events.Publish("sound.changed", state) }, func(snapshot *pipewire.Snapshot) {
-			d.musicQuietUntil.Store(0)
+			var quietUntil int64
 			if microphoneQuiet(snapshot) {
-				d.musicQuietUntil.Store(time.Now().Add(3 * time.Second).UnixNano())
+				snapAt := snapshot.Time
+				if snapAt.IsZero() {
+					snapAt = time.Now()
+				}
+				quietUntil = snapAt.Add(3 * time.Second).UnixNano()
 			}
+			d.musicQuietUntil.Store(quietUntil)
 			state := pipewire.DetectCall(snapshot)
 			nextApp := ""
 			if state.InCall {
@@ -302,6 +305,10 @@ func (d *Daemon) watchState(ctx context.Context) {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	previousDevices := indexDevices(d.api.ListDevices())
+	if d.busylight != nil && len(previousDevices) > 0 {
+		target, hasTarget := effectiveBusylightTarget(previousDevices)
+		d.busylight.UpdateTargets(target, hasTarget, busylightReachableTargets(previousDevices), false)
+	}
 	previousPairing := d.api.GetPairingList()
 	for {
 		select {
@@ -311,13 +318,16 @@ func (d *Daemon) watchState(ctx context.Context) {
 			currentDevices := indexDevices(d.api.ListDevices())
 			d.publishDeviceState(previousDevices, currentDevices)
 			if d.busylight != nil {
-				attachedOrSelected, allHeadsetsGone := busylightTargetChanged(previousDevices, currentDevices)
-				if allHeadsetsGone {
-					d.busylight.MarkHeadsetsDetached()
-				}
-				if attachedOrSelected {
-					d.triggerBusylightAttach()
+				currTarget, hasCurr := effectiveBusylightTarget(currentDevices)
+				reattach := busylightTargetReattached(previousDevices, currentDevices, currTarget, hasCurr)
+				if len(previousDevices) > 0 || len(currentDevices) > 0 {
+					if d.busylight.UpdateTargets(currTarget, hasCurr, busylightReachableTargets(currentDevices), reattach) {
+						d.triggerBusylightSync()
+					} else if hasCurr && d.busylight.RetryDue() {
+						d.triggerBusylightSync()
+					}
 				} else if d.busylight.RetryDue() {
+					// Untargeted test/nilAPI mode with zero tracked devices still honours RetryDue only when not target-tracked.
 					d.triggerBusylightSync()
 				}
 			}
@@ -350,75 +360,102 @@ func (d *Daemon) triggerBusylightSync() {
 	}
 }
 
-func (d *Daemon) triggerBusylightAttach() {
-	if d.busylightAttachCh == nil {
-		return
-	}
-	select {
-	case d.busylightAttachCh <- struct{}{}:
-	default:
-	}
-}
-
 func (d *Daemon) runBusylightWorker(ctx context.Context) {
 	defer history.CapturePanic(history.Event{Component: "service", Action: "run"})
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-d.busylightAttachCh:
-			select {
-			case <-d.busylightSyncCh:
-			default:
-			}
-			d.busylight.OnDeviceAttached()
 		case <-d.busylightSyncCh:
-			select {
-			case <-d.busylightAttachCh:
-				d.busylight.OnDeviceAttached()
-			default:
-				d.busylight.Sync()
-			}
+			d.busylight.Sync()
 		}
 	}
 }
 
-func busylightTargetChanged(previous, current map[uint16]ipc.DeviceInfo) (attachedOrSelected bool, allHeadsetsGone bool) {
-	prevHeadsets := 0
-	var prevSelectedHeadset ipc.DeviceInfo
-	hasPrevSelectedHeadset := false
-	for _, dev := range previous {
-		if !dev.IsDongle {
-			prevHeadsets++
-			if dev.Selected {
-				prevSelectedHeadset = dev
-				hasPrevSelectedHeadset = true
+func busylightReachableTargets(devices map[uint16]ipc.DeviceInfo) map[BusylightTarget]bool {
+	if len(devices) == 0 {
+		return nil
+	}
+	out := make(map[BusylightTarget]bool, len(devices))
+	for _, dev := range devices {
+		out[BusylightTarget{ID: dev.ID, Instance: dev.Instance}] = true
+	}
+	return out
+}
+
+// effectiveBusylightTarget mirrors selectBusylightTarget priority:
+// selected headset -> lowest-ID headset -> selected dongle -> lowest-ID dongle.
+func effectiveBusylightTarget(devices map[uint16]ipc.DeviceInfo) (BusylightTarget, bool) {
+	pick := func(wantDongle, wantSelected bool) (BusylightTarget, bool) {
+		var best ipc.DeviceInfo
+		found := false
+		for _, dev := range devices {
+			if dev.IsDongle != wantDongle {
+				continue
 			}
+			if wantSelected && !dev.Selected {
+				continue
+			}
+			if !found || dev.ID < best.ID {
+				best = dev
+				found = true
+			}
+		}
+		if !found {
+			return BusylightTarget{}, false
+		}
+		return BusylightTarget{ID: best.ID, Instance: best.Instance}, true
+	}
+	for _, tier := range []struct {
+		dongle   bool
+		selected bool
+	}{
+		{dongle: false, selected: true},
+		{dongle: false, selected: false},
+		{dongle: true, selected: true},
+		{dongle: true, selected: false},
+	} {
+		if target, ok := pick(tier.dongle, tier.selected); ok {
+			return target, true
 		}
 	}
-	currHeadsets := 0
-	var currSelectedHeadset ipc.DeviceInfo
-	hasCurrSelectedHeadset := false
+	return BusylightTarget{}, false
+}
+
+// busylightTargetReattached returns true when a device attached, replaced its
+// identity, or changed selection to a new active busylight target. It returns
+// false when a headset simply detached leaving an already-present dongle.
+func busylightTargetReattached(
+	previous, current map[uint16]ipc.DeviceInfo,
+	currTarget BusylightTarget,
+	hasCurr bool,
+) bool {
+	if !hasCurr {
+		return false
+	}
 	for id, dev := range current {
-		if !dev.IsDongle {
-			currHeadsets++
-			if dev.Selected {
-				currSelectedHeadset = dev
-				hasCurrSelectedHeadset = true
-			}
-		}
 		old, existed := previous[id]
 		if !existed || deviceIdentityChanged(old, dev) {
-			attachedOrSelected = true
+			return true
 		}
 	}
-	if hasCurrSelectedHeadset && (!hasPrevSelectedHeadset ||
-		prevSelectedHeadset.ID != currSelectedHeadset.ID ||
-		deviceIdentityChanged(prevSelectedHeadset, currSelectedHeadset)) {
-		attachedOrSelected = true
+	prevTarget, hasPrev := effectiveBusylightTarget(previous)
+	if !hasPrev {
+		return true
 	}
-	allHeadsetsGone = prevHeadsets > 0 && currHeadsets == 0
-	return attachedOrSelected, allHeadsetsGone
+	if prevTarget == currTarget {
+		return false
+	}
+	prevDev := previous[prevTarget.ID]
+	currDev := current[currTarget.ID]
+	// Switching from a detached headset to an already-present fallback dongle is
+	// a detach fallback, not a newly attached or user-selected target.
+	if !prevDev.IsDongle && currDev.IsDongle {
+		if _, prevStillPresent := current[prevTarget.ID]; !prevStillPresent {
+			return false
+		}
+	}
+	return true
 }
 
 func publishDeviceChanges(bus *ipc.EventBus, previous, current map[uint16]ipc.DeviceInfo) {

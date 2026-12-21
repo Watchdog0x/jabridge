@@ -24,7 +24,7 @@ type Node struct {
 }
 
 // FlexString unmarshals PipeWire JSON properties that may be encoded as
-// strings, numbers, or null (for example client.id and application.process.id).
+// strings, numbers, booleans, or null.
 type FlexString string
 
 func (f *FlexString) UnmarshalJSON(data []byte) error {
@@ -41,6 +41,15 @@ func (f *FlexString) UnmarshalJSON(data []byte) error {
 		*f = FlexString(s)
 		return nil
 	}
+	var b bool
+	if err := json.Unmarshal(data, &b); err == nil {
+		if b {
+			*f = "true"
+		} else {
+			*f = "false"
+		}
+		return nil
+	}
 	var num json.Number
 	if err := json.Unmarshal(data, &num); err != nil {
 		return err
@@ -50,7 +59,7 @@ func (f *FlexString) UnmarshalJSON(data []byte) error {
 }
 
 // FlexBool unmarshals PipeWire JSON boolean properties that may be encoded as
-// booleans, "true"/"false" strings, or null (for example port.monitor).
+// booleans, numeric 0/1, "true"/"false" strings, or null (for example port.monitor).
 type FlexBool bool
 
 func (f *FlexBool) UnmarshalJSON(data []byte) error {
@@ -63,6 +72,19 @@ func (f *FlexBool) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &b); err == nil {
 		*f = FlexBool(b)
 		return nil
+	}
+	var num json.Number
+	if err := json.Unmarshal(data, &num); err == nil {
+		switch num.String() {
+		case "1":
+			*f = true
+			return nil
+		case "0":
+			*f = false
+			return nil
+		default:
+			return fmt.Errorf("invalid PipeWire numeric boolean %q", num.String())
+		}
 	}
 	var s string
 	if err := json.Unmarshal(data, &s); err != nil {
@@ -84,7 +106,7 @@ type NodeProps struct {
 	Rate              json.Number `json:"audio.rate"`
 	ProfileName       string      `json:"device.profile.name"`
 	MediaClass        string      `json:"media.class"`
-	MediaName         string      `json:"media.name"`
+	MediaName         FlexString  `json:"media.name"`
 	AppName           string      `json:"application.name"`
 	AppID             string      `json:"application.id"`
 	ProcessBinary     string      `json:"application.process.binary"`
@@ -94,7 +116,7 @@ type NodeProps struct {
 	NodeName          string      `json:"node.name"`
 	NodeDescription   string      `json:"node.description"`
 	NodeNick          string      `json:"node.nick"`
-	LinkGroup         string      `json:"node.link-group"`
+	LinkGroup         FlexString  `json:"node.link-group"`
 	CardName          string      `json:"alsa.card_name"`
 	DeviceID          int         `json:"device.id"`
 	ObjectSerial      json.Number `json:"object.serial"`
@@ -106,8 +128,8 @@ type NodeProps struct {
 }
 
 type portProps struct {
-	Monitor  FlexBool `json:"port.monitor"`
-	PortName string   `json:"port.name"`
+	Monitor  FlexBool   `json:"port.monitor"`
+	PortName FlexString `json:"port.name"`
 }
 
 // Link is a PipeWire graph link connecting two nodes.
@@ -122,14 +144,15 @@ type Link struct {
 
 // Snapshot is a point-in-time view of the PipeWire graph.
 type Snapshot struct {
-	Devices       map[int]AudioDevice
-	Nodes         []Node
-	Links         []Link
-	MonitorPorts  map[int]bool
-	Time          time.Time
-	Cookie        json.Number
-	DefaultSink   string // private PipeWire name, never exposed over sound IPC
-	DefaultSource string
+	Devices         map[int]AudioDevice
+	Nodes           []Node
+	Links           []Link
+	MonitorPorts    map[int]bool
+	HasPortMetadata bool
+	Time            time.Time
+	Cookie          json.Number
+	DefaultSink     string // private PipeWire name, never exposed over sound IPC
+	DefaultSource   string
 }
 
 // pwDumpObject is the raw JSON structure from pw-dump.
@@ -165,12 +188,18 @@ func TakeSnapshot() (*Snapshot, error) {
 func TakeSnapshotContext(parent context.Context) (*Snapshot, error) {
 	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 	defer cancel()
+	capturedAt := time.Now()
 	cmd := exec.CommandContext(ctx, "pw-dump")
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("PipeWire unavailable; check PipeWire and pw-dump")
 	}
-	return ParseSnapshot(out)
+	snap, err := ParseSnapshot(out)
+	if err != nil {
+		return nil, err
+	}
+	snap.Time = capturedAt
+	return snap, nil
 }
 
 // ParseSnapshot parses raw pw-dump JSON into a Snapshot.
@@ -235,7 +264,11 @@ func ParseSnapshot(data []byte) (*Snapshot, error) {
 			var props NodeProps
 			if obj.Info.Props != nil {
 				if err := json.Unmarshal(obj.Info.Props, &props); err != nil {
-					return nil, fmt.Errorf("parse PipeWire node %d properties: %w", obj.ID, err)
+					fallback, jabraLike := parseFallbackNodeProps(obj.Info.Props, devices)
+					if jabraLike {
+						return nil, fmt.Errorf("parse PipeWire node %d properties: %w", obj.ID, err)
+					}
+					props = fallback
 				}
 			}
 			if parent, ok := devices[props.DeviceID]; ok {
@@ -260,13 +293,8 @@ func ParseSnapshot(data []byte) (*Snapshot, error) {
 				Props: props,
 			})
 		case obj.Type == "PipeWire:Interface:Port":
-			var props portProps
-			if obj.Info.Props != nil {
-				if err := json.Unmarshal(obj.Info.Props, &props); err != nil {
-					return nil, fmt.Errorf("parse PipeWire port %d properties: %w", obj.ID, err)
-				}
-			}
-			if bool(props.Monitor) || strings.HasPrefix(strings.ToLower(strings.TrimSpace(props.PortName)), "monitor_") {
+			snap.HasPortMetadata = true
+			if obj.Info.Props != nil && isMonitorPortProps(obj.Info.Props) {
 				if snap.MonitorPorts == nil {
 					snap.MonitorPorts = make(map[int]bool)
 				}
@@ -284,6 +312,77 @@ func ParseSnapshot(data []byte) (*Snapshot, error) {
 		}
 	}
 	return snap, nil
+}
+
+func parseFallbackNodeProps(raw json.RawMessage, devices map[int]NodeProps) (NodeProps, bool) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		// Unparseable JSON object; fail closed only if raw text looks like Jabra.
+		lower := strings.ToLower(string(raw))
+		return NodeProps{}, strings.Contains(lower, "0b0e") || strings.Contains(lower, "jabra")
+	}
+	var props NodeProps
+	unmarshalField := func(key string, dst any) {
+		if value, ok := fields[key]; ok {
+			_ = json.Unmarshal(value, dst)
+		}
+	}
+	unmarshalField("media.class", &props.MediaClass)
+	unmarshalField("media.name", &props.MediaName)
+	unmarshalField("media.role", &props.MediaRole)
+	unmarshalField("application.name", &props.AppName)
+	unmarshalField("application.id", &props.AppID)
+	unmarshalField("application.process.binary", &props.ProcessBinary)
+	unmarshalField("application.process.id", &props.ProcessID)
+	unmarshalField("client.id", &props.ClientID)
+	unmarshalField("node.name", &props.NodeName)
+	unmarshalField("node.description", &props.NodeDescription)
+	unmarshalField("node.nick", &props.NodeNick)
+	unmarshalField("node.link-group", &props.LinkGroup)
+	unmarshalField("alsa.card_name", &props.CardName)
+	unmarshalField("device.id", &props.DeviceID)
+	unmarshalField("device.api", &props.DeviceAPI)
+	unmarshalField("device.bus", &props.DeviceBus)
+	unmarshalField("device.vendor.id", &props.VendorID)
+	unmarshalField("device.product.id", &props.ProductID)
+	unmarshalField("device.description", &props.DeviceDescription)
+	unmarshalField("object.serial", &props.ObjectSerial)
+	unmarshalField("audio.channels", &props.Channels)
+	unmarshalField("audio.rate", &props.Rate)
+
+	probe := Node{Props: props}
+	if parent, ok := devices[props.DeviceID]; ok {
+		if probe.Props.VendorID == "" {
+			probe.Props.VendorID = parent.VendorID
+		}
+		probe.Props.DeviceDescription = parent.DeviceDescription
+	}
+	jabraLike := isJabraNode(probe)
+	if !jabraLike {
+		lower := strings.ToLower(string(raw))
+		jabraLike = strings.Contains(lower, "0b0e") || strings.Contains(lower, "jabra")
+	}
+	return props, jabraLike
+}
+
+func isMonitorPortProps(raw json.RawMessage) bool {
+	var props portProps
+	if err := json.Unmarshal(raw, &props); err == nil {
+		return bool(props.Monitor) || strings.HasPrefix(strings.ToLower(strings.TrimSpace(string(props.PortName))), "monitor_")
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return false
+	}
+	var mon FlexBool
+	if value, ok := fields["port.monitor"]; ok && json.Unmarshal(value, &mon) == nil && bool(mon) {
+		return true
+	}
+	var name FlexString
+	if value, ok := fields["port.name"]; ok && json.Unmarshal(value, &name) == nil {
+		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(string(name))), "monitor_")
+	}
+	return false
 }
 
 // JabraSourceNodes returns all Jabra microphone/source nodes.

@@ -510,6 +510,12 @@ func TestDaemonBusylightResyncsOnHeadsetAttach(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, cfg, func(ctx context.Context) { <-ctx.Done() }, api) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
 
 	dialCtx, stopDial := context.WithTimeout(ctx, 2*time.Second)
 	client, err := ipc.DialWithRetry(dialCtx, cfg.SocketPath)
@@ -518,6 +524,12 @@ func TestDaemonBusylightResyncsOnHeadsetAttach(t *testing.T) {
 		t.Fatalf("dial daemon: %v", err)
 	}
 	defer func() { _ = client.Close() }()
+
+	select {
+	case <-api.firstRead:
+	case <-ctx.Done():
+		t.Fatal("watchState did not read initial devices")
+	}
 
 	// Turn busylight ON manually.
 	var status ipc.BusylightStatus
@@ -547,9 +559,55 @@ func TestDaemonBusylightResyncsOnHeadsetAttach(t *testing.T) {
 	if calls := sender.snapshot(); !calls[1] {
 		t.Fatalf("re-applied call was %v, want true", calls)
 	}
+}
 
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatalf("daemon run returned error: %v", err)
+func TestBusylightEffectiveTargetAndDetachPolicy(t *testing.T) {
+	dongleA := ipc.DeviceInfo{ID: 1, Instance: "d-a", IsDongle: true, Selected: true}
+	dongleB := ipc.DeviceInfo{ID: 2, Instance: "d-b", IsDongle: true, Selected: false}
+	hsA := ipc.DeviceInfo{ID: 3, Instance: "h-a", IsDongle: false, Selected: true}
+	hsB := ipc.DeviceInfo{ID: 4, Instance: "h-b", IsDongle: false, Selected: false}
+
+	// Selected headset wins over unselected headset and dongles.
+	devs := indexDevices([]ipc.DeviceInfo{dongleA, hsA, hsB})
+	got, ok := effectiveBusylightTarget(devs)
+	if !ok || got != (BusylightTarget{ID: 3, Instance: "h-a"}) {
+		t.Fatalf("effective target = %+v, ok=%v, want h-a", got, ok)
+	}
+
+	// Switching dongle selection when only dongles are present counts as reattach.
+	prevDongles := indexDevices([]ipc.DeviceInfo{dongleA, dongleB})
+	dongleAOff := dongleA
+	dongleAOff.Selected = false
+	dongleBOn := dongleB
+	dongleBOn.Selected = true
+	currDongles := indexDevices([]ipc.DeviceInfo{dongleAOff, dongleBOn})
+	currTarget, hasCurr := effectiveBusylightTarget(currDongles)
+	if !hasCurr || currTarget.Instance != "d-b" {
+		t.Fatalf("selected dongle target = %+v, want d-b", currTarget)
+	}
+	if !busylightTargetReattached(prevDongles, currDongles, currTarget, hasCurr) {
+		t.Fatal("dongle selection switch was not detected as target change")
+	}
+
+	// Headset detaching while its dongle remains must NOT trigger immediate reattach hammering.
+	withHS := indexDevices([]ipc.DeviceInfo{dongleA, hsA})
+	onlyDongle := indexDevices([]ipc.DeviceInfo{dongleA})
+	fallbackTarget, hasFallback := effectiveBusylightTarget(onlyDongle)
+	if !hasFallback || fallbackTarget.Instance != "d-a" {
+		t.Fatalf("fallback target = %+v, want d-a", fallbackTarget)
+	}
+	if busylightTargetReattached(withHS, onlyDongle, fallbackTarget, hasFallback) {
+		t.Fatal("headset detach fallback onto already-present dongle triggered immediate reattach")
+	}
+
+	// Zero devices remaining disables RetryDue once tracked.
+	sender := &mockSender{}
+	ctrl := NewBusylightController(sender)
+	defer ctrl.Shutdown()
+	ctrl.UpdateTargets(BusylightTarget{ID: 1, Instance: "d-a"}, true, busylightReachableTargets(onlyDongle), false)
+	ctrl.UpdateCallState(pipewire.CallState{InCall: true, AppName: "Zoom"})
+	ctrl.UpdateTargets(BusylightTarget{}, false, nil, false)
+	if ctrl.RetryDue() {
+		t.Fatal("RetryDue returned true with zero connected devices")
 	}
 }

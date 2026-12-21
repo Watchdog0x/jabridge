@@ -495,3 +495,209 @@ func TestDetectCallCaseBCorrelationAndExpandedApps(t *testing.T) {
 		}
 	}
 }
+
+func TestDetectCallHardenedProvenanceCorrelationAndRoles(t *testing.T) {
+	// Finding #4a: Virtual source fed ONLY by a sink monitor loopback must NOT trigger Case B.
+	sinkMonitorLoopback := &Snapshot{
+		Nodes: []Node{
+			{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Sink", NodeName: "alsa_output.usb-0b0e_Jabra_Link_380-00.analog-stereo", DeviceID: 5, DeviceAPI: "alsa"}},
+			{ID: 2, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", NodeName: "loopback-capture", LinkGroup: "loop-1"}},
+			{ID: 3, State: "running", Props: NodeProps{MediaClass: "Audio/Source/Virtual", NodeName: "loopback-virtual-mic", LinkGroup: "loop-1"}},
+			{ID: 4, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppName: "Brave"}},
+			{ID: 5, State: "running", Props: NodeProps{MediaClass: "Stream/Output/Audio", AppName: "Brave"}},
+		},
+		MonitorPorts:    map[int]bool{101: true},
+		HasPortMetadata: true,
+		Links: []Link{
+			{ID: 10, OutputNodeID: 5, InputNodeID: 1, State: "active"},
+			{ID: 11, OutputNodeID: 1, OutputPortID: 101, InputNodeID: 2, State: "active"},
+			{ID: 12, OutputNodeID: 3, InputNodeID: 4, State: "active"},
+		},
+	}
+	if DetectCall(sinkMonitorLoopback).InCall {
+		t.Fatal("sink monitor loopback virtual source bypassed monitor guard in Case B")
+	}
+
+	// Finding #4b: Virtual source fed by a SUSPENDED upstream filter must NOT be seeded independently.
+	suspendedUpstreamVirtual := &Snapshot{
+		Nodes: []Node{
+			{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeName: "alsa_input.usb-desk-mic", DeviceID: 7, DeviceAPI: "alsa"}},
+			{ID: 2, State: "running", Props: NodeProps{MediaClass: "Audio/Sink", NodeName: "alsa_output.usb-0b0e_Jabra_Link_380-00.analog-stereo", DeviceID: 5, DeviceAPI: "alsa"}},
+			{ID: 3, State: "suspended", Props: NodeProps{MediaClass: "Audio/Filter", NodeName: "ee_sie_rnnoise"}},
+			{ID: 4, State: "running", Props: NodeProps{MediaClass: "Audio/Source/Virtual", NodeName: "easyeffects_source"}},
+			{ID: 5, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppName: "Discord"}},
+			{ID: 6, State: "running", Props: NodeProps{MediaClass: "Stream/Output/Audio", AppName: "Discord"}},
+		},
+		Links: []Link{
+			{ID: 10, OutputNodeID: 1, InputNodeID: 3, State: "active"},
+			{ID: 11, OutputNodeID: 3, InputNodeID: 4, State: "active"},
+			{ID: 12, OutputNodeID: 4, InputNodeID: 5, State: "active"},
+			{ID: 13, OutputNodeID: 6, InputNodeID: 2, State: "active"},
+		},
+	}
+	if DetectCall(suspendedUpstreamVirtual).InCall {
+		t.Fatal("virtual source with suspended upstream filter bypassed running-state guard")
+	}
+
+	// Finding #4c: Standalone virtual mic (no upstream link or link-group) still works in Case B.
+	standaloneVirtualMic := &Snapshot{
+		Nodes: []Node{
+			{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Source/Virtual", NodeName: "droidcam_mic"}},
+			{ID: 2, State: "running", Props: NodeProps{MediaClass: "Audio/Sink", NodeName: "alsa_output.usb-0b0e_Jabra_Link_380-00.analog-stereo"}},
+			{ID: 3, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppName: "Discord"}},
+			{ID: 4, State: "running", Props: NodeProps{MediaClass: "Stream/Output/Audio", AppName: "Discord"}},
+		},
+		Links: []Link{
+			{OutputNodeID: 1, InputNodeID: 3, State: "active"},
+			{OutputNodeID: 4, InputNodeID: 2, State: "active"},
+		},
+	}
+	if !DetectCall(standaloneVirtualMic).InCall {
+		t.Fatal("standalone virtual microphone did not match Case B")
+	}
+
+	// Finding #5a: Non-call explicit media.role values on playback stream must NOT trigger Case B.
+	for _, role := range []string{"Video", "Movie", "Game", "Notification", "Event", "Test"} {
+		snap := &Snapshot{
+			Nodes: []Node{
+				{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeDescription: "Desk Mic"}},
+				{ID: 2, State: "running", Props: NodeProps{MediaClass: "Audio/Sink", NodeName: "alsa_output.usb-0b0e_Jabra_Link_380-00.analog-stereo"}},
+				{ID: 3, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppName: "Brave"}},
+				{ID: 4, State: "running", Props: NodeProps{MediaClass: "Stream/Output/Audio", AppName: "Brave", MediaRole: role}},
+			},
+			Links: []Link{
+				{OutputNodeID: 1, InputNodeID: 3, State: "active"},
+				{OutputNodeID: 4, InputNodeID: 2, State: "active"},
+			},
+		}
+		if DetectCall(snap).InCall {
+			t.Fatalf("non-call playback media.role=%q triggered Case B", role)
+		}
+	}
+
+	// Finding #5b: Flatpak Discord with NodeName=Chromium must NOT match unrelated Chromium playback.
+	flatpakDiscordVsChromium := &Snapshot{
+		Nodes: []Node{
+			{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeDescription: "Desk Mic"}},
+			{ID: 2, State: "running", Props: NodeProps{MediaClass: "Audio/Sink", NodeName: "alsa_output.usb-0b0e_Jabra_Link_380-00.analog-stereo"}},
+			{ID: 3, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppID: "com.discordapp.Discord", NodeName: "Chromium"}},
+			{ID: 4, State: "running", Props: NodeProps{MediaClass: "Stream/Output/Audio", AppName: "Chromium"}},
+		},
+		Links: []Link{
+			{OutputNodeID: 1, InputNodeID: 3, State: "active"},
+			{OutputNodeID: 4, InputNodeID: 2, State: "active"},
+		},
+	}
+	if DetectCall(flatpakDiscordVsChromium).InCall {
+		t.Fatal("Flatpak Discord with NodeName=Chromium falsely matched unrelated Chromium playback")
+	}
+
+	// Finding #5c: Generic "Electron" must NOT correlate with standalone browser Brave,
+	// while it still correlates with Electron app Discord; Chromium mic + Brave YouTube blocked.
+	electronVsBrave := &Snapshot{
+		Nodes: []Node{
+			{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeDescription: "Desk Mic"}},
+			{ID: 2, State: "running", Props: NodeProps{MediaClass: "Audio/Sink", NodeName: "alsa_output.usb-0b0e_Jabra_Link_380-00.analog-stereo"}},
+			{ID: 3, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppName: "Electron"}},
+			{ID: 4, State: "running", Props: NodeProps{MediaClass: "Stream/Output/Audio", AppName: "Brave"}},
+		},
+		Links: []Link{
+			{OutputNodeID: 1, InputNodeID: 3, State: "active"},
+			{OutputNodeID: 4, InputNodeID: 2, State: "active"},
+		},
+	}
+	if DetectCall(electronVsBrave).InCall {
+		t.Fatal("generic Electron capture falsely correlated with standalone browser Brave")
+	}
+	electronVsBrave.Nodes[3].Props.AppName = "Discord"
+	if !DetectCall(electronVsBrave).InCall {
+		t.Fatal("generic Electron capture failed to correlate with Discord")
+	}
+
+	// Finding #15: Case B selects highest-ranked correlation (same PID Zoom > lower-ID Discord).
+	ranked := &Snapshot{
+		Nodes: []Node{
+			{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeDescription: "Desk Mic"}},
+			{ID: 2, State: "running", Props: NodeProps{MediaClass: "Audio/Sink", NodeName: "alsa_output.usb-0b0e_Jabra_Link_380-00.analog-stereo"}},
+			{ID: 3, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppName: "Discord"}},
+			{ID: 4, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppName: "Zoom", ProcessID: "5000"}},
+			{ID: 5, State: "running", Props: NodeProps{MediaClass: "Stream/Output/Audio", AppName: "Zoom", ProcessID: "5000", MediaRole: "Communication"}},
+		},
+		Links: []Link{
+			{OutputNodeID: 1, InputNodeID: 3, State: "active"},
+			{OutputNodeID: 1, InputNodeID: 4, State: "active"},
+			{OutputNodeID: 5, InputNodeID: 2, State: "active"},
+		},
+	}
+	if got := DetectCall(ranked); !got.InCall || got.AppName != "Zoom" {
+		t.Fatalf("ranked Case B = %+v, want Zoom", got)
+	}
+
+	// Finding #16: Sentinel IDs (0, -1, SPA_ID_INVALID) and conflicting Flatpak AppIDs with matching container PID must NOT correlate.
+	for _, badID := range []FlexString{"0", "-1", "4294967295"} {
+		sentinel := &Snapshot{
+			Nodes: []Node{
+				{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeDescription: "Desk Mic"}},
+				{ID: 2, State: "running", Props: NodeProps{MediaClass: "Audio/Sink", NodeName: "alsa_output.usb-0b0e_Jabra_Link_380-00.analog-stereo"}},
+				{ID: 3, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppName: "Discord", ProcessID: badID, ClientID: badID}},
+				{ID: 4, State: "running", Props: NodeProps{MediaClass: "Stream/Output/Audio", AppName: "Firefox", ProcessID: badID, ClientID: badID}},
+			},
+			Links: []Link{
+				{OutputNodeID: 1, InputNodeID: 3, State: "active"},
+				{OutputNodeID: 4, InputNodeID: 2, State: "active"},
+			},
+		}
+		if DetectCall(sentinel).InCall {
+			t.Fatalf("sentinel ID %q falsely correlated unrelated streams", badID)
+		}
+	}
+
+	flatpakPIDCollision := &Snapshot{
+		Nodes: []Node{
+			{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeDescription: "Desk Mic"}},
+			{ID: 2, State: "running", Props: NodeProps{MediaClass: "Audio/Sink", NodeName: "alsa_output.usb-0b0e_Jabra_Link_380-00.analog-stereo"}},
+			{ID: 3, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppName: "Discord", AppID: "com.discordapp.Discord", ProcessID: "2"}},
+			{ID: 4, State: "running", Props: NodeProps{MediaClass: "Stream/Output/Audio", AppName: "Firefox", AppID: "org.mozilla.firefox", ProcessID: "2"}},
+		},
+		Links: []Link{
+			{OutputNodeID: 1, InputNodeID: 3, State: "active"},
+			{OutputNodeID: 4, InputNodeID: 2, State: "active"},
+		},
+	}
+	if DetectCall(flatpakPIDCollision).InCall {
+		t.Fatal("Flatpak PID namespace collision falsely correlated conflicting AppIDs")
+	}
+
+	// Finding #13 & #14: Reject link-group hop into hardware source and reject unknown OutputPortID on Audio/Duplex when port metadata exists.
+	hwLinkGroup := &Snapshot{
+		Nodes: []Node{
+			{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeName: "alsa_input.usb-0b0e_Jabra_Link_380-00.mono-fallback", DeviceID: 5, DeviceAPI: "alsa"}},
+			{ID: 2, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", NodeName: "capture.odd", LinkGroup: "shared-hw"}},
+			{ID: 3, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeName: "alsa_input.usb-other", DeviceID: 9, DeviceAPI: "alsa", LinkGroup: "shared-hw"}},
+			{ID: 4, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppName: "Discord"}},
+		},
+		Links: []Link{
+			{OutputNodeID: 1, InputNodeID: 2, State: "active"},
+			{OutputNodeID: 3, InputNodeID: 4, State: "active"},
+		},
+	}
+	if DetectCall(hwLinkGroup).InCall {
+		t.Fatal("capture link-group hop crossed into unrelated hardware source")
+	}
+
+	duplexUnknownPort := &Snapshot{
+		Nodes: []Node{
+			{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeName: "alsa_input.usb-0b0e_Jabra_Link_380-00.mono-fallback", DeviceID: 5, DeviceAPI: "alsa"}},
+			{ID: 2, State: "running", Props: NodeProps{MediaClass: "Audio/Duplex", NodeName: "virtual_duplex"}},
+			{ID: 3, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppName: "Discord"}},
+		},
+		HasPortMetadata: true,
+		Links: []Link{
+			{OutputNodeID: 1, OutputPortID: 10, InputNodeID: 2, State: "active"},
+			{OutputNodeID: 2, OutputPortID: 0, InputNodeID: 3, State: "active"},
+		},
+	}
+	if DetectCall(duplexUnknownPort).InCall {
+		t.Fatal("unknown OutputPortID out of Audio/Duplex passed when port metadata was present")
+	}
+}

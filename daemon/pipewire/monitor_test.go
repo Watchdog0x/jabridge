@@ -252,3 +252,75 @@ func TestParseSnapshotExtractsGraphMetadataAndMonitorPorts(t *testing.T) {
 		t.Fatalf("Links = %+v, want port IDs 51 -> 54", snap.Links)
 	}
 }
+
+func TestParseSnapshotFlexibleTypesAndMalformedNonJabraIsolation(t *testing.T) {
+	// Numeric 0/1 port.monitor, numeric media.name / node.link-group, boolean FlexString,
+	// and malformed optional properties on unrelated ports/nodes must not break snapshot parsing.
+	raw := []byte(`[
+		{"id": 1, "type": "PipeWire:Interface:Node", "info": {
+			"state": "running",
+			"props": {
+				"media.class": "Audio/Source",
+				"node.name": "alsa_input.usb-0b0e_Jabra_Link_380-00.mono-fallback",
+				"media.name": 12345,
+				"node.link-group": 77,
+				"client.id": true
+			}
+		}},
+		{"id": 2, "type": "PipeWire:Interface:Node", "info": {
+			"state": "running",
+			"props": {
+				"media.class": "Stream/Input/Audio",
+				"application.name": "Discord",
+				"device.id": "not-an-int"
+			}
+		}},
+		{"id": 60, "type": "PipeWire:Interface:Port", "info": {
+			"direction": "out",
+			"props": {"port.name": "out_0", "port.monitor": 1}
+		}},
+		{"id": 61, "type": "PipeWire:Interface:Port", "info": {
+			"direction": "out",
+			"props": {"port.name": "out_1", "port.monitor": 0}
+		}},
+		{"id": 62, "type": "PipeWire:Interface:Port", "info": {
+			"direction": "out",
+			"props": {"port.name": "monitor_weird", "port.monitor": {"nested": true}}
+		}}
+	]`)
+
+	snap, err := ParseSnapshot(raw)
+	if err != nil {
+		t.Fatalf("ParseSnapshot failed on resilient non-Jabra/port properties: %v", err)
+	}
+	if !snap.HasPortMetadata {
+		t.Fatal("HasPortMetadata = false, want true")
+	}
+	if len(snap.Nodes) != 2 {
+		t.Fatalf("nodes = %d, want 2", len(snap.Nodes))
+	}
+	if snap.Nodes[0].Props.MediaName != "12345" || snap.Nodes[0].Props.LinkGroup != "77" || snap.Nodes[0].Props.ClientID != "true" {
+		t.Fatalf("flex string props = %+v", snap.Nodes[0].Props)
+	}
+	if snap.Nodes[1].Props.AppName != "Discord" {
+		t.Fatalf("fallback parsed non-Jabra node = %+v, want AppName=Discord", snap.Nodes[1].Props)
+	}
+	if !snap.MonitorPorts[60] || snap.MonitorPorts[61] || !snap.MonitorPorts[62] {
+		t.Fatalf("MonitorPorts = %+v, want 60 & 62 true and 61 false", snap.MonitorPorts)
+	}
+
+	// Malformed Jabra hardware node must still fail closed.
+	badJabra := []byte(`[
+		{"id": 1, "type": "PipeWire:Interface:Node", "info": {
+			"state": "running",
+			"props": {
+				"media.class": "Audio/Source",
+				"node.name": "alsa_input.usb-0b0e_Jabra_Link_380-00.mono-fallback",
+				"device.id": "broken"
+			}
+		}}
+	]`)
+	if _, err := ParseSnapshot(badJabra); err == nil {
+		t.Fatal("malformed Jabra hardware node was not rejected")
+	}
+}

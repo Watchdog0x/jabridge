@@ -8,9 +8,11 @@ package pipewire
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -160,8 +162,8 @@ var commAppFamily = map[string]string{
 }
 
 // Families whose apps use Chromium / Electron WebRTC engines and can emit a
-// metadata-sparse "WEBRTC VoiceEngine" / "Electron" counterpart stream.
-var chromiumEngineFamilies = map[string]bool{
+// metadata-sparse "WEBRTC VoiceEngine" counterpart stream.
+var webrtcEngineFamilies = map[string]bool{
 	"chrome":     true,
 	"chromium":   true,
 	"brave":      true,
@@ -184,8 +186,41 @@ var chromiumEngineFamilies = map[string]bool{
 	"beeper":     true,
 	"rambox":     true,
 	"ferdium":    true,
-	"webrtc":     true,
-	"electron":   true,
+}
+
+// Electron application families (strictly excluding standalone browsers so a
+// generic "electron" stream never correlates with Chrome/Brave/Edge YouTube).
+var electronAppFamilies = map[string]bool{
+	"teams":      true,
+	"discord":    true,
+	"vesktop":    true,
+	"equibop":    true,
+	"armcord":    true,
+	"webcord":    true,
+	"slack":      true,
+	"signal":     true,
+	"element":    true,
+	"cinny":      true,
+	"jitsi":      true,
+	"whatsapp":   true,
+	"zulip":      true,
+	"mattermost": true,
+	"beeper":     true,
+	"rambox":     true,
+	"ferdium":    true,
+}
+
+var nonCallOutputRoles = map[string]bool{
+	"music":         true,
+	"video":         true,
+	"movie":         true,
+	"game":          true,
+	"notification":  true,
+	"event":         true,
+	"test":          true,
+	"production":    true,
+	"accessibility": true,
+	"a11y":          true,
 }
 
 const maxGraphDepth = 12
@@ -328,7 +363,8 @@ func DetectCall(snap *Snapshot) CallState {
 		if jabraSourceSet[n.ID] || nonJabraSourceSet[n.ID] {
 			continue
 		}
-		if (n.Props.MediaClass == "Audio/Source" || n.Props.MediaClass == "Audio/Source/Virtual") && isNodeRunning(n) {
+		if (n.Props.MediaClass == "Audio/Source" || n.Props.MediaClass == "Audio/Source/Virtual") &&
+			isNodeRunning(n) && graph.canSeedCaptureSource(n) {
 			nonJabraSourceSet[n.ID] = true
 			nonJabraSourceIDs = append(nonJabraSourceIDs, n.ID)
 		}
@@ -346,15 +382,28 @@ func DetectCall(snap *Snapshot) CallState {
 		return CallState{}
 	}
 
+	bestScore := 0
+	var bestIn Node
+	var bestOut Node
 	for _, inStream := range captureStreams {
 		for _, outStream := range playbackStreams {
-			if streamsCorrelated(inStream, outStream) {
-				return CallState{
-					InCall:  true,
-					AppName: callDisplayApp(inStream),
-					Since:   time.Now(),
-				}
+			score := correlationScore(inStream, outStream)
+			if score == 0 {
+				continue
 			}
+			if score > bestScore ||
+				(score == bestScore && (inStream.ID < bestIn.ID || (inStream.ID == bestIn.ID && outStream.ID < bestOut.ID))) {
+				bestScore = score
+				bestIn = inStream
+				bestOut = outStream
+			}
+		}
+	}
+	if bestScore > 0 {
+		return CallState{
+			InCall:  true,
+			AppName: callDisplayApp(bestIn),
+			Since:   time.Now(),
 		}
 	}
 
@@ -362,24 +411,28 @@ func DetectCall(snap *Snapshot) CallState {
 }
 
 type audioGraph struct {
-	nodesByID      map[int]Node
-	outLinks       map[int][]Link
-	inLinks        map[int][]Link
-	linkGroupNodes map[string][]Node
-	monitorPorts   map[int]bool
+	nodesByID          map[int]Node
+	outLinks           map[int][]Link
+	inLinks            map[int][]Link
+	hasAnyIncomingLink map[int]bool
+	linkGroupNodes     map[string][]Node
+	monitorPorts       map[int]bool
+	hasPortInfo        bool
 }
 
 func newAudioGraph(snap *Snapshot) *audioGraph {
 	g := &audioGraph{
-		nodesByID:      make(map[int]Node, len(snap.Nodes)),
-		outLinks:       make(map[int][]Link),
-		inLinks:        make(map[int][]Link),
-		linkGroupNodes: make(map[string][]Node),
-		monitorPorts:   snap.MonitorPorts,
+		nodesByID:          make(map[int]Node, len(snap.Nodes)),
+		outLinks:           make(map[int][]Link),
+		inLinks:            make(map[int][]Link),
+		hasAnyIncomingLink: make(map[int]bool),
+		linkGroupNodes:     make(map[string][]Node),
+		monitorPorts:       snap.MonitorPorts,
+		hasPortInfo:        snap.HasPortMetadata || len(snap.MonitorPorts) > 0,
 	}
 	for _, n := range snap.Nodes {
 		g.nodesByID[n.ID] = n
-		if group := strings.TrimSpace(n.Props.LinkGroup); group != "" {
+		if group := strings.TrimSpace(string(n.Props.LinkGroup)); group != "" {
 			g.linkGroupNodes[group] = append(g.linkGroupNodes[group], n)
 		}
 	}
@@ -389,6 +442,7 @@ func newAudioGraph(snap *Snapshot) *audioGraph {
 		})
 	}
 	for _, link := range snap.Links {
+		g.hasAnyIncomingLink[link.InputNodeID] = true
 		if !strings.EqualFold(link.State, "active") {
 			continue
 		}
@@ -414,6 +468,27 @@ func newAudioGraph(snap *Snapshot) *audioGraph {
 	return g
 }
 
+// canSeedCaptureSource prevents virtual/non-hardware sources that are fed by
+// upstream links or a filter/loopback node.link-group from bypassing monitor
+// port and running-state guards. Real hardware mics and truly standalone
+// virtual sources (with no upstream graph provenance) remain valid roots.
+func (g *audioGraph) canSeedCaptureSource(n Node) bool {
+	if isHardwareAudioNode(n) {
+		return true
+	}
+	if g.hasAnyIncomingLink[n.ID] {
+		return false
+	}
+	if group := strings.TrimSpace(string(n.Props.LinkGroup)); group != "" {
+		for _, peer := range g.linkGroupNodes[group] {
+			if peer.ID != n.ID && peer.Props.MediaClass == "Stream/Input/Audio" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 type graphStep struct {
 	nodeID int
 	depth  int
@@ -421,7 +496,7 @@ type graphStep struct {
 
 // findReachableCaptureStreams performs a bounded, cycle-safe forward BFS from
 // running source nodes through active non-monitor links and implicit filter-chain
-// node.link-group capture->source hops to running communication capture streams.
+// node.link-group capture->virtual-source hops to running communication capture streams.
 func (g *audioGraph) findReachableCaptureStreams(startIDs []int) []Node {
 	sortedStarts := append([]int(nil), startIDs...)
 	sort.Ints(sortedStarts)
@@ -444,8 +519,14 @@ func (g *audioGraph) findReachableCaptureStreams(startIDs []int) []Node {
 			continue
 		}
 
+		currNode := g.nodesByID[curr.nodeID]
 		for _, link := range g.outLinks[curr.nodeID] {
 			if link.OutputPortID != 0 && g.monitorPorts[link.OutputPortID] {
+				continue
+			}
+			// When port metadata is present, reject unknown OutputPortID on
+			// monitor-capable Audio/Duplex intermediates.
+			if g.hasPortInfo && link.OutputPortID == 0 && currNode.Props.MediaClass == "Audio/Duplex" {
 				continue
 			}
 			next, ok := g.nodesByID[link.InputNodeID]
@@ -465,13 +546,12 @@ func (g *audioGraph) findReachableCaptureStreams(startIDs []int) []Node {
 
 		// PipeWire filter-chain, loopback, and echo-cancel pair their capture
 		// Stream/Input/Audio node with a virtual Audio/Source via node.link-group
-		// without an explicit Link object. Restrict hops strictly to source/duplex
-		// peers so echo-cancel playback paths stay isolated.
-		currNode, ok := g.nodesByID[curr.nodeID]
-		if !ok || currNode.Props.MediaClass != "Stream/Input/Audio" {
+		// without an explicit Link object. Restrict hops strictly to virtual
+		// source/duplex peers so hardware sources and echo-cancel playback stay isolated.
+		if currNode.Props.MediaClass != "Stream/Input/Audio" {
 			continue
 		}
-		group := strings.TrimSpace(currNode.Props.LinkGroup)
+		group := strings.TrimSpace(string(currNode.Props.LinkGroup))
 		if group == "" {
 			continue
 		}
@@ -479,9 +559,7 @@ func (g *audioGraph) findReachableCaptureStreams(startIDs []int) []Node {
 			if peer.ID == currNode.ID || visited[peer.ID] || !isNodeRunning(peer) {
 				continue
 			}
-			if peer.Props.MediaClass == "Audio/Source" ||
-				peer.Props.MediaClass == "Audio/Source/Virtual" ||
-				peer.Props.MediaClass == "Audio/Duplex" {
+			if isVirtualSource(peer) || isVirtualDuplex(peer) {
 				visited[peer.ID] = true
 				queue = append(queue, graphStep{nodeID: peer.ID, depth: curr.depth + 1})
 			}
@@ -523,6 +601,9 @@ func (g *audioGraph) findReachablePlaybackStreams(startIDs []int) []Node {
 			if link.OutputPortID != 0 && g.monitorPorts[link.OutputPortID] && !isVirtualSink(prev) {
 				continue
 			}
+			if g.hasPortInfo && link.OutputPortID == 0 && prev.Props.MediaClass == "Audio/Duplex" {
+				continue
+			}
 			if isCommunicationOutputStream(prev) {
 				visited[prev.ID] = true
 				matched = append(matched, prev)
@@ -535,12 +616,12 @@ func (g *audioGraph) findReachablePlaybackStreams(startIDs []int) []Node {
 		}
 
 		// Reverse implicit hop for output filter-chains and echo-cancel:
-		// Stream/Output/Audio playback leg -> virtual Audio/Sink in same node.link-group.
+		// Stream/Output/Audio playback leg -> virtual Audio/Sink/Duplex in same node.link-group.
 		currNode, ok := g.nodesByID[curr.nodeID]
 		if !ok || currNode.Props.MediaClass != "Stream/Output/Audio" {
 			continue
 		}
-		group := strings.TrimSpace(currNode.Props.LinkGroup)
+		group := strings.TrimSpace(string(currNode.Props.LinkGroup))
 		if group == "" {
 			continue
 		}
@@ -548,7 +629,7 @@ func (g *audioGraph) findReachablePlaybackStreams(startIDs []int) []Node {
 			if peer.ID == currNode.ID || visited[peer.ID] || !isNodeRunning(peer) {
 				continue
 			}
-			if isVirtualSink(peer) || peer.Props.MediaClass == "Audio/Duplex" {
+			if isVirtualSink(peer) || isVirtualDuplex(peer) {
 				visited[peer.ID] = true
 				queue = append(queue, graphStep{nodeID: peer.ID, depth: curr.depth + 1})
 			}
@@ -580,10 +661,23 @@ func isVirtualSink(n Node) bool {
 	return !isHardwareAudioNode(n) && !isJabraNode(n)
 }
 
+func isVirtualSource(n Node) bool {
+	if n.Props.MediaClass != "Audio/Source" && n.Props.MediaClass != "Audio/Source/Virtual" {
+		return false
+	}
+	return !isHardwareAudioNode(n) && !isJabraNode(n)
+}
+
+func isVirtualDuplex(n Node) bool {
+	return n.Props.MediaClass == "Audio/Duplex" && !isHardwareAudioNode(n) && !isJabraNode(n)
+}
+
 func isCaptureIntermediate(n Node) bool {
 	switch n.Props.MediaClass {
-	case "Audio/Source", "Audio/Source/Virtual", "Audio/Duplex", "Audio/Filter", "Stream/Input/Audio":
+	case "Audio/Source", "Audio/Source/Virtual", "Audio/Filter", "Stream/Input/Audio":
 		return true
+	case "Audio/Duplex":
+		return isVirtualDuplex(n)
 	case "":
 		return strings.EqualFold(n.Props.MediaRole, "dsp")
 	default:
@@ -596,7 +690,9 @@ func isPlaybackIntermediate(n Node) bool {
 	switch n.Props.MediaClass {
 	case "Audio/Sink", "Audio/Sink/Virtual":
 		return isVirtualSink(n)
-	case "Audio/Duplex", "Audio/Filter", "Stream/Output/Audio":
+	case "Audio/Duplex":
+		return isVirtualDuplex(n)
+	case "Audio/Filter", "Stream/Output/Audio":
 		return true
 	case "":
 		return strings.EqualFold(n.Props.MediaRole, "dsp")
@@ -606,78 +702,115 @@ func isPlaybackIntermediate(n Node) bool {
 	}
 }
 
-func streamsCorrelated(inStream, outStream Node) bool {
-	if pid := strings.TrimSpace(string(inStream.Props.ProcessID)); pid != "" &&
-		pid == strings.TrimSpace(string(outStream.Props.ProcessID)) {
-		return true
-	}
-	if cid := strings.TrimSpace(string(inStream.Props.ClientID)); cid != "" &&
-		cid == strings.TrimSpace(string(outStream.Props.ClientID)) {
-		return true
-	}
-	if strings.EqualFold(outStream.Props.MediaRole, "communication") {
-		return true
-	}
-	inFams := streamAppFamilies(inStream)
-	outFams := streamAppFamilies(outStream)
-	for fam := range inFams {
-		if outFams[fam] {
-			return true
-		}
-	}
-	if isGenericEngineOnly(inFams) && hasChromiumEngineFamily(outFams) {
-		return true
-	}
-	if isGenericEngineOnly(outFams) && hasChromiumEngineFamily(inFams) {
-		return true
-	}
-	return false
+type streamIdentity struct {
+	specific string
+	generic  string // "webrtc" or "electron" when specific == ""
 }
 
-func streamAppFamilies(n Node) map[string]bool {
-	specific := make(map[string]bool)
-	generic := make(map[string]bool)
-	for _, candidate := range []string{
-		n.Props.AppName,
-		binaryBaseName(n.Props.ProcessBinary),
+// resolveStreamIdentity picks one authoritative app identity in strict precedence:
+// AppID > specific ProcessBinary > specific AppName > specific NodeName > generic engine.
+// This prevents Flatpak apps with a generic Chromium/Electron NodeName from
+// inheriting an unrelated browser family.
+func resolveStreamIdentity(n Node) streamIdentity {
+	candidates := []string{
 		n.Props.AppID,
+		binaryBaseName(n.Props.ProcessBinary),
+		n.Props.AppName,
 		n.Props.NodeName,
-	} {
-		fam, ok := lookupCommAppFamily(candidate)
+	}
+	generic := ""
+	for _, raw := range candidates {
+		fam, ok := lookupCommAppFamily(raw)
 		if !ok {
 			continue
 		}
 		if fam == "webrtc" || fam == "electron" {
-			generic[fam] = true
-		} else {
-			specific[fam] = true
+			if generic == "" {
+				generic = fam
+			}
+			continue
 		}
+		return streamIdentity{specific: fam}
 	}
-	if len(specific) > 0 {
-		return specific
-	}
-	return generic
+	return streamIdentity{generic: generic}
 }
 
-func isGenericEngineOnly(fams map[string]bool) bool {
-	if len(fams) == 0 {
+func validPipeWireID(raw FlexString) (uint64, bool) {
+	s := strings.TrimSpace(string(raw))
+	if s == "" {
+		return 0, false
+	}
+	val, err := strconv.ParseUint(s, 10, 64)
+	if err != nil || val == 0 || val >= math.MaxUint32 {
+		return 0, false
+	}
+	return val, true
+}
+
+func conflictingExplicitAppIDs(a, b Node) bool {
+	idA := strings.TrimSpace(a.Props.AppID)
+	idB := strings.TrimSpace(b.Props.AppID)
+	return idA != "" && idB != "" && !strings.EqualFold(idA, idB)
+}
+
+func engineMatchesSpecificFamily(engine, specific string) bool {
+	switch engine {
+	case "webrtc":
+		return webrtcEngineFamilies[specific]
+	case "electron":
+		return electronAppFamilies[specific]
+	default:
 		return false
 	}
-	for fam := range fams {
-		if fam != "webrtc" && fam != "electron" {
-			return false
-		}
-	}
-	return true
 }
 
-func hasChromiumEngineFamily(fams map[string]bool) bool {
-	for fam := range fams {
-		if chromiumEngineFamilies[fam] {
-			return true
+// correlationScore ranks Case B (capture, playback) candidate pairs:
+//
+//	4: valid host ClientID match, or valid ProcessID match without conflicting AppIDs
+//	3: matching authoritative specific app family
+//	2: compatible generic engine fallback (webrtc -> Chromium/Electron; electron -> Electron apps only)
+//	1: Communication role match without conflicting specific app families
+//	0: uncorrelated
+func correlationScore(inStream, outStream Node) int {
+	if cidIn, okIn := validPipeWireID(inStream.Props.ClientID); okIn {
+		if cidOut, okOut := validPipeWireID(outStream.Props.ClientID); okOut && cidIn == cidOut {
+			return 4
 		}
 	}
-	return false
+	if !conflictingExplicitAppIDs(inStream, outStream) {
+		if pidIn, okIn := validPipeWireID(inStream.Props.ProcessID); okIn {
+			if pidOut, okOut := validPipeWireID(outStream.Props.ProcessID); okOut && pidIn == pidOut {
+				return 4
+			}
+		}
+	}
+
+	inID := resolveStreamIdentity(inStream)
+	outID := resolveStreamIdentity(outStream)
+
+	if inID.specific != "" && outID.specific != "" {
+		if inID.specific == outID.specific {
+			return 3
+		}
+		// Conflicting explicit specific families (e.g. Discord capture + Chrome playback).
+		return 0
+	}
+
+	if inID.specific == "" && outID.specific != "" && engineMatchesSpecificFamily(inID.generic, outID.specific) {
+		return 2
+	}
+	if outID.specific == "" && inID.specific != "" && engineMatchesSpecificFamily(outID.generic, inID.specific) {
+		return 2
+	}
+	if inID.specific == "" && outID.specific == "" && inID.generic != "" && inID.generic == outID.generic {
+		return 2
+	}
+
+	if strings.EqualFold(outStream.Props.MediaRole, "communication") {
+		return 1
+	}
+
+	return 0
 }
 
 // isCommunicationStream returns true if the capture stream looks like a voice/video call.
@@ -691,6 +824,12 @@ func isCommunicationStream(n Node) bool {
 // isCommunicationOutputStream returns true if the playback stream looks like a voice/video call.
 func isCommunicationOutputStream(n Node) bool {
 	if n.Props.MediaClass != "Stream/Output/Audio" || !isNodeRunning(n) {
+		return false
+	}
+	if strings.EqualFold(n.Props.MediaRole, "communication") {
+		return true
+	}
+	if nonCallOutputRoles[strings.ToLower(strings.TrimSpace(n.Props.MediaRole))] {
 		return false
 	}
 	return isCommunicationApp(n)
