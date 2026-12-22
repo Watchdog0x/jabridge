@@ -1512,3 +1512,96 @@ func TestBusylightUntargetedOnDuringFirstDiscoveryStillTurnsOffWhenCallEnds(t *t
 		t.Fatalf("targeted calls = %+v, want [hs-a:off] cleanup", calls)
 	}
 }
+
+func TestBusylightUntargetedFirstDiscoveryTracksLitTargetAcrossSwitchAfterTransientOffFailure(t *testing.T) {
+	hsA := BusylightTarget{ID: 2, Instance: "hs-a"}
+	hsB := BusylightTarget{ID: 5, Instance: "hs-b"}
+	onlyA := map[BusylightTarget]bool{hsA: true}
+	both := map[BusylightTarget]bool{hsA: true, hsB: true}
+
+	t.Run("mid-write-discovery", func(t *testing.T) {
+		blockRelease := make(chan struct{})
+		var releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(blockRelease) }) }
+		sender := &perTargetMockSender{
+			errByTarget:     map[BusylightTarget]error{hsA: errors.New("transient A busy")},
+			blockUntargeted: true,
+			blockStarted:    make(chan struct{}, 1),
+			blockRelease:    blockRelease,
+		}
+		ctrl := NewBusylightControllerWithOptions(sender, BusylightOptions{Holdoff: 0})
+		defer ctrl.Shutdown()
+		defer release()
+
+		ctrl.UpdateTargets(BusylightTarget{}, false, nil, false)
+		if err := ctrl.SetMode(BusylightOff); err != nil {
+			t.Fatal(err)
+		}
+		ctrl.UpdateCallState(pipewire.CallState{InCall: true, AppName: "Teams"})
+
+		done := make(chan error, 1)
+		go func() {
+			done <- ctrl.SetMode(BusylightAuto)
+		}()
+		<-sender.blockStarted
+
+		// Discover A and end call before untargeted ON returns; A:OFF transiently fails.
+		ctrl.UpdateTargets(hsA, true, onlyA, true)
+		ctrl.UpdateCallState(pipewire.CallState{InCall: false})
+		release()
+		if err := <-done; err == nil {
+			t.Fatal("expected transient A:OFF reconcile error")
+		}
+
+		// User switches to B while A recovers: stale cleanup must still send A:OFF.
+		sender.mu.Lock()
+		delete(sender.errByTarget, hsA)
+		sender.mu.Unlock()
+		if !ctrl.UpdateTargets(hsB, true, both, true) {
+			t.Fatal("expected immediate stale cleanup sync for A when switching to B")
+		}
+		ctrl.Sync()
+
+		calls, _ := sender.snapshot()
+		if len(calls) != 2 || calls[0] != (targetedCall{hsA, false}) || calls[1] != (targetedCall{hsA, false}) {
+			t.Fatalf("calls = %+v, want [hs-a:off(fail) hs-a:off(cleanup)]", calls)
+		}
+	})
+
+	t.Run("post-write-update-targets", func(t *testing.T) {
+		sender := &perTargetMockSender{
+			errByTarget: map[BusylightTarget]error{hsA: errors.New("transient A busy")},
+		}
+		ctrl := NewBusylightControllerWithOptions(sender, BusylightOptions{Holdoff: 0})
+		defer ctrl.Shutdown()
+
+		// Untargeted ON succeeds before discovery, then call ends and A is discovered.
+		ctrl.UpdateTargets(BusylightTarget{}, false, nil, false)
+		if err := ctrl.SetMode(BusylightOn); err != nil {
+			t.Fatal(err)
+		}
+		ctrl.mu.Lock()
+		ctrl.mode = BusylightAuto
+		ctrl.desiredOn = false
+		ctrl.mu.Unlock()
+
+		if !ctrl.UpdateTargets(hsA, true, onlyA, false) {
+			t.Fatal("expected immediate sync to turn off preserved untargeted light on A")
+		}
+		ctrl.Sync() // A:OFF fails transiently
+
+		// Switch to B while A recovers: A must remain tracked in litTargets and get turned OFF.
+		sender.mu.Lock()
+		delete(sender.errByTarget, hsA)
+		sender.mu.Unlock()
+		if !ctrl.UpdateTargets(hsB, true, both, true) {
+			t.Fatal("expected stale cleanup sync for A after switching to B")
+		}
+		ctrl.Sync()
+
+		calls, _ := sender.snapshot()
+		if len(calls) != 2 || calls[0] != (targetedCall{hsA, false}) || calls[1] != (targetedCall{hsA, false}) {
+			t.Fatalf("calls = %+v, want [hs-a:off(fail) hs-a:off(cleanup)]", calls)
+		}
+	})
+}

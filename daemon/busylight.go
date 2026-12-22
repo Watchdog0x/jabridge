@@ -422,11 +422,15 @@ func (c *BusylightController) UpdateTargets(
 			// was bound, syncing it onto the newly discovered target without a 2s delay.
 			preservedUntargeted = true
 			c.lightOn = true
+			if _, targeted := c.targetedSender(); targeted {
+				c.litTargets[active] = true
+			}
 			if c.desiredOn {
 				c.syncDirty = true
 			}
 			c.resetRetryLocked()
 		} else {
+			c.syncDirty = false
 			if _, targeted := c.targetedSender(); targeted {
 				c.lightOn = c.litTargets[active]
 			} else {
@@ -790,6 +794,9 @@ func (c *BusylightController) recordWriteSuccessLocked(
 			if c.hasTarget {
 				c.lightOn = true
 				c.syncDirty = true
+				if targeted && (!c.hasTargetTrack || c.reachable[c.currentTarget]) {
+					c.litTargets[c.currentTarget] = true
+				}
 			}
 		} else {
 			c.untargetedLit = false
