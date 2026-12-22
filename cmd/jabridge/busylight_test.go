@@ -494,3 +494,68 @@ func TestBusylightCLIAndCompletion(t *testing.T) {
 type busylightFuncSender func(on bool) error
 
 func (f busylightFuncSender) SetBusylight(on bool) error { return f(on) }
+
+func TestSetBusylightTargetAddressesSpecificInstanceEvenWhenAnotherSelected(t *testing.T) {
+	t.Setenv(experimentalWritesEnv, "")
+	headsetA := &jabra_DeviceInfo{
+		deviceID: 2, instance: "inst-a", productID: 0x0e36, deviceName: "Headset A",
+		deviceConnection: deviceConnectionType_USB, hidrawPath: "/dev/hidraw-a",
+		gnpDestination: 8, gnpDestinationKnown: true,
+	}
+	headsetB := &jabra_DeviceInfo{
+		deviceID: 5, instance: "inst-b", productID: 0x24b9, deviceName: "Headset B",
+		deviceConnection: deviceConnectionType_USB, hidrawPath: "/dev/hidraw-b",
+		gnpDestination: 8, gnpDestinationKnown: true,
+	}
+	// Headset B is currently selected, but we explicitly target Headset A to turn it off.
+	withDeviceState(t, devices{2: headsetA, 5: headsetB}, 5, -1)
+
+	packets := startFakeBusylightHID(t, "/dev/hidraw-a", func(pkt busylightPacket) (byte, byte, []byte) {
+		if pkt.dest == 8 && pkt.class == gnpClassStatus && pkt.op == gnpOpBusyStatePresence {
+			if pkt.flags == gnpFlagCmd {
+				return 0xff, 0, nil
+			}
+			return gnpClassStatus, gnpOpBusyStatePresence, []byte{0}
+		}
+		return 0xfe, 0x03, nil
+	})
+
+	sender := &jabraBusylightSender{}
+	if err := sender.SetBusylightTarget(daemon.BusylightTarget{ID: 2, Instance: "inst-a"}, false); err != nil {
+		t.Fatalf("SetBusylightTarget(headset A, false) failed: %v", err)
+	}
+	got := packets()
+	if len(got) != 2 || !bytes.Equal(got[0].payload, []byte{0, 1}) {
+		t.Fatalf("headset A packets = %+v, want OFF write + readback", got)
+	}
+
+	// Stale instance must be rejected instead of writing to a reused ID.
+	err := sender.SetBusylightTarget(daemon.BusylightTarget{ID: 2, Instance: "stale-inst"}, false)
+	if !errors.Is(err, ErrNotSupported) {
+		t.Fatalf("stale instance err = %v, want ErrNotSupported", err)
+	}
+}
+
+func TestResolveBusylightTargetsFiltersIneligibleDevices(t *testing.T) {
+	// Selected BT-only headset has no hidraw transport; fallback USB headset does.
+	btOnly := &jabra_DeviceInfo{
+		deviceID: 1, instance: "bt-only", productID: 0x24b9, deviceName: "BT Only",
+		deviceConnection: deviceConnectionType_BT, parentDeviceID: 99,
+	}
+	usbEligible := &jabra_DeviceInfo{
+		deviceID: 2, instance: "usb-ok", productID: 0x0e36, deviceName: "USB Headset",
+		deviceConnection: deviceConnectionType_USB, hidrawPath: "/dev/hidraw-ok",
+	}
+	withDeviceState(t, devices{1: btOnly, 2: usbEligible}, 1, -1)
+
+	active, hasActive, reachable := (&jabraBusylightSender{}).ResolveBusylightTargets()
+	if !hasActive || active != (daemon.BusylightTarget{ID: 2, Instance: "usb-ok"}) {
+		t.Fatalf("resolved active = %+v, hasActive=%v, want usb-ok", active, hasActive)
+	}
+	if reachable[daemon.BusylightTarget{ID: 1, Instance: "bt-only"}] {
+		t.Fatalf("ineligible BT-only device included in reachable: %+v", reachable)
+	}
+	if !reachable[daemon.BusylightTarget{ID: 2, Instance: "usb-ok"}] {
+		t.Fatalf("eligible USB headset missing from reachable: %+v", reachable)
+	}
+}

@@ -256,6 +256,11 @@ func (c *SoundController) refreshLocked(ctx context.Context) {
 		}
 		return
 	}
+	// Notify graph consumers (call detection, busylight, mic quiet guard)
+	// immediately after taking the snapshot, before slow wpctl volume reads.
+	if c.graph != nil {
+		c.graph(snap)
+	}
 	state := SoundState{Available: true, InCall: DetectCall(snap).InCall, Nodes: []SoundNode{}}
 	var candidates []Node
 	for _, node := range snap.Nodes {
@@ -296,9 +301,6 @@ func (c *SoundController) refreshLocked(ctx context.Context) {
 	}
 	wg.Wait()
 	c.store(state)
-	if c.graph != nil {
-		c.graph(snap)
-	}
 }
 func (c *SoundController) Refresh(ctx context.Context) {
 	c.opMu.Lock()
@@ -306,7 +308,11 @@ func (c *SoundController) Refresh(ctx context.Context) {
 	c.refreshLocked(ctx)
 }
 
-const watchAudioRetryDelay = 30 * time.Second
+const (
+	watchAudioRetryDelay    = 30 * time.Second
+	watchAudioConnectSettle = 250 * time.Millisecond
+	watchAudioStartupWait   = 100 * time.Millisecond
+)
 
 func shouldIgnoreWatchAudioLine(line string) bool {
 	return strings.Contains(line, " on client ")
@@ -367,7 +373,9 @@ func runWatchAudioOnce(
 	onState func(connected bool),
 	newCmd func(context.Context) *exec.Cmd,
 ) (fatal bool) {
-	cmd := newCmd(ctx)
+	attemptCtx, cancelAttempt := context.WithCancel(ctx)
+	defer cancelAttempt()
+	cmd := newCmd(attemptCtx)
 	if cmd == nil {
 		return true
 	}
@@ -381,22 +389,58 @@ func runWatchAudioOnce(
 	if err := cmd.Start(); err != nil {
 		return errors.Is(err, exec.ErrNotFound)
 	}
-	onState(true)
+	var (
+		stateMu   sync.Mutex
+		connected bool
+		ended     bool
+	)
+	markConnected := func() {
+		stateMu.Lock()
+		if ended || connected {
+			stateMu.Unlock()
+			return
+		}
+		connected = true
+		onState(true)
+		stateMu.Unlock()
+	}
+	settleTimer := time.AfterFunc(watchAudioConnectSettle, func() {
+		if attemptCtx.Err() == nil {
+			markConnected()
+		}
+	})
+	defer func() {
+		settleTimer.Stop()
+		cancelAttempt()
+		stateMu.Lock()
+		ended = true
+		onState(false)
+		stateMu.Unlock()
+		_ = out.Close()
+		_ = cmd.Wait()
+	}()
 	scanner := bufio.NewScanner(out)
+	scanner.Buffer(make([]byte, 4096), 64*1024)
 	for scanner.Scan() {
+		markConnected()
 		if shouldIgnoreWatchAudioLine(scanner.Text()) {
 			continue
 		}
 		onChange()
 	}
-	_ = cmd.Wait()
 	return false
 }
 
 func (c *SoundController) Run(ctx context.Context, needsFastRefresh func() bool) {
 	changes := make(chan struct{}, 1)
-	var watchConnected atomic.Bool
-	var everDisconnected atomic.Bool
+	var (
+		watchConnected        atomic.Bool
+		startupMu             sync.Mutex
+		everDisconnected      bool
+		initialRefreshStarted bool
+		watchSignaled         = make(chan struct{})
+		signaled              bool
+	)
 	onChange := func() {
 		select {
 		case changes <- struct{}{}:
@@ -404,13 +448,21 @@ func (c *SoundController) Run(ctx context.Context, needsFastRefresh func() bool)
 		}
 	}
 	onState := func(connected bool) {
+		startupMu.Lock()
+		var needReconcile bool
 		if !connected {
 			watchConnected.Store(false)
-			everDisconnected.Store(true)
-			return
+			everDisconnected = true
+		} else {
+			wasConnected := watchConnected.Swap(true)
+			needReconcile = !wasConnected && (everDisconnected || initialRefreshStarted)
 		}
-		wasConnected := watchConnected.Swap(true)
-		if !wasConnected && everDisconnected.Load() {
+		if !signaled {
+			signaled = true
+			close(watchSignaled)
+		}
+		startupMu.Unlock()
+		if needReconcile {
 			onChange()
 		}
 	}
@@ -420,9 +472,29 @@ func (c *SoundController) Run(ctx context.Context, needsFastRefresh func() bool)
 		defer onState(false)
 		c.backend.Watch(ctx, onChange, onState)
 	}()
+	startupTimer := time.NewTimer(watchAudioStartupWait)
+	select {
+	case <-watchSignaled:
+		startupTimer.Stop()
+	case <-startupTimer.C:
+	case <-ctx.Done():
+		startupTimer.Stop()
+		<-watchDone
+		return
+	}
+	startupMu.Lock()
+	initialRefreshStarted = true
+	startupMu.Unlock()
 	c.pollSound(ctx, needsFastRefresh, changes, watchConnected.Load)
 	<-watchDone // Reap the subscription before service shutdown.
 }
+
+const (
+	soundFastPollInterval   = 2 * time.Second
+	soundIdlePollInterval   = 30 * time.Second
+	soundEventCoalesceWait  = 50 * time.Millisecond
+	soundMinEventRefreshGap = 200 * time.Millisecond
+)
 
 func (c *SoundController) pollSound(
 	ctx context.Context,
@@ -431,28 +503,98 @@ func (c *SoundController) pollSound(
 	watchConnected func() bool,
 ) {
 	c.Refresh(ctx)
-	nextFull := time.Now().Add(30 * time.Second)
-	ticker := time.NewTicker(2 * time.Second)
+	nextFull := time.Now().Add(soundIdlePollInterval)
+	ticker := time.NewTicker(soundFastPollInterval)
 	defer ticker.Stop()
+
+	var (
+		coalesceTimer    *time.Timer
+		coalesceC        <-chan time.Time
+		lastEventRefresh time.Time
+	)
+	stopCoalesce := func() {
+		if coalesceTimer == nil {
+			return
+		}
+		if !coalesceTimer.Stop() && coalesceC != nil {
+			select {
+			case <-coalesceTimer.C:
+			default:
+			}
+		}
+		coalesceC = nil
+	}
+	defer stopCoalesce()
+
+	drainChanges := func() {
+		select {
+		case <-changes:
+		default:
+		}
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-changes:
+			if coalesceC != nil {
+				continue
+			}
+			delay := soundEventCoalesceWait
+			if !lastEventRefresh.IsZero() {
+				if since := time.Since(lastEventRefresh); since < soundMinEventRefreshGap {
+					if wait := soundMinEventRefreshGap - since; wait > delay {
+						delay = wait
+					}
+				}
+			}
+			if coalesceTimer == nil {
+				coalesceTimer = time.NewTimer(delay)
+			} else {
+				coalesceTimer.Reset(delay)
+			}
+			coalesceC = coalesceTimer.C
+		case <-coalesceC:
+			coalesceC = nil
+			if ctx.Err() != nil {
+				return
+			}
+			drainChanges()
+			c.Refresh(ctx)
+			now := time.Now()
+			lastEventRefresh = now
+			nextFull = now.Add(soundIdlePollInterval)
+			ticker.Reset(soundFastPollInterval)
 		case now := <-ticker.C:
 			// Coalesce event bursts. A disconnected subscription (no Pulse
 			// server, restart, or missing pactl) restores two-second polling.
-			select {
-			case <-changes:
-			default:
-				if now.Before(nextFull) &&
-					(watchConnected != nil && watchConnected()) &&
-					(needsFastRefresh == nil || !needsFastRefresh()) &&
-					c.audioIdle() {
-					continue
+			pendingEvent := coalesceC != nil
+			if !pendingEvent {
+				select {
+				case <-changes:
+					pendingEvent = true
+				default:
 				}
 			}
+			if !pendingEvent &&
+				now.Before(nextFull) &&
+				(watchConnected != nil && watchConnected()) &&
+				(needsFastRefresh == nil || !needsFastRefresh()) &&
+				c.audioIdle() {
+				continue
+			}
+			stopCoalesce()
+			if ctx.Err() != nil {
+				return
+			}
+			drainChanges()
 			c.Refresh(ctx)
-			nextFull = now.Add(30 * time.Second)
+			refreshedAt := time.Now()
+			if pendingEvent {
+				lastEventRefresh = refreshedAt
+			}
+			nextFull = refreshedAt.Add(soundIdlePollInterval)
 		}
 	}
 }

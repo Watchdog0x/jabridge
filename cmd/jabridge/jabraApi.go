@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Watchdog0x/jabridge/daemon"
 	firmwaretool "github.com/Watchdog0x/jabridge/internal/firmware"
 	"github.com/Watchdog0x/jabridge/internal/headsetvolume"
 	"golang.org/x/sys/unix"
@@ -2449,15 +2450,68 @@ func verifyBusylightPresenceReadback(h *hidrawConn, dest byte, want bool) error 
 }
 
 // jabraBusylightSender sends busylight commands via GNP.
-// Implements daemon.BusylightSender interface.
+// Implements daemon.BusylightSender, daemon.TargetedBusylightSender,
+// and daemon.BusylightTargetResolver.
 type jabraBusylightSender struct{}
+
+func (s *jabraBusylightSender) ResolveBusylightTargets() (daemon.BusylightTarget, bool, map[daemon.BusylightTarget]bool) {
+	snaps := deviceSnapshots()
+	reachable := make(map[daemon.BusylightTarget]bool, len(snaps))
+	for _, dev := range snaps {
+		if dev == nil {
+			continue
+		}
+		if _, valid := resolveBusylightTarget(dev); valid {
+			reachable[daemon.BusylightTarget{ID: dev.deviceID, Instance: dev.instance}] = true
+		}
+	}
+	target, err := selectBusylightTarget()
+	if err != nil || target.device == nil {
+		return daemon.BusylightTarget{}, false, reachable
+	}
+	active := daemon.BusylightTarget{ID: target.device.deviceID, Instance: target.device.instance}
+	reachable[active] = true
+	return active, true, reachable
+}
 
 func (s *jabraBusylightSender) SetBusylight(on bool) error {
 	target, err := selectBusylightTarget()
 	if err != nil {
 		return err
 	}
+	return sendBusylightTarget(target, on)
+}
 
+func (s *jabraBusylightSender) SetBusylightTarget(target daemon.BusylightTarget, on bool) error {
+	dev := findDeviceForBusylightTarget(target)
+	if dev == nil {
+		return fmt.Errorf("busylight: target device %d is no longer connected: %w", target.ID, ErrNotSupported)
+	}
+	resolved, valid := resolveBusylightTarget(dev)
+	if !valid {
+		return fmt.Errorf("busylight: target device %d has no management interface: %w", target.ID, ErrNotSupported)
+	}
+	return sendBusylightTarget(resolved, on)
+}
+
+func findDeviceForBusylightTarget(target daemon.BusylightTarget) *jabra_DeviceInfo {
+	if dev := deviceForID(target.ID); dev != nil {
+		if target.Instance == "" || dev.instance == target.Instance {
+			return dev
+		}
+	}
+	if target.Instance == "" {
+		return nil
+	}
+	for _, dev := range deviceSnapshots() {
+		if dev != nil && dev.instance == target.Instance {
+			return dev
+		}
+	}
+	return nil
+}
+
+func sendBusylightTarget(target busylightTarget, on bool) error {
 	h, err := openDeviceHidrawResult(target.transport)
 	if err != nil {
 		return fmt.Errorf("busylight: %w", err)
