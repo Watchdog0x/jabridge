@@ -655,17 +655,23 @@ func isHardwareAudioNode(n Node) bool {
 }
 
 func isVirtualSink(n Node) bool {
-	if n.Props.MediaClass != "Audio/Sink" && n.Props.MediaClass != "Audio/Sink/Virtual" {
+	if isJabraNode(n) {
 		return false
 	}
-	return !isHardwareAudioNode(n) && !isJabraNode(n)
+	if n.Props.MediaClass == "Audio/Sink/Virtual" {
+		return true
+	}
+	return n.Props.MediaClass == "Audio/Sink" && !isHardwareAudioNode(n)
 }
 
 func isVirtualSource(n Node) bool {
-	if n.Props.MediaClass != "Audio/Source" && n.Props.MediaClass != "Audio/Source/Virtual" {
+	if isJabraNode(n) {
 		return false
 	}
-	return !isHardwareAudioNode(n) && !isJabraNode(n)
+	if n.Props.MediaClass == "Audio/Source/Virtual" {
+		return true
+	}
+	return n.Props.MediaClass == "Audio/Source" && !isHardwareAudioNode(n)
 }
 
 func isVirtualDuplex(n Node) bool {

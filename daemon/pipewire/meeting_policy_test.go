@@ -708,6 +708,31 @@ func TestDetectCallHardenedProvenanceCorrelationAndRoles(t *testing.T) {
 		t.Fatal("Audio/Source/Virtual with hardware metadata bypassed provenance guard")
 	}
 
+	// Pass 3 Finding #4: Legitimate capture & playback paths through explicit
+	// Audio/Source/Virtual and Audio/Sink/Virtual carrying DeviceID must STILL
+	// be reachable via node.link-group.
+	legitVirtualWithHwMeta := &Snapshot{
+		Nodes: []Node{
+			{ID: 1, State: "running", Props: NodeProps{MediaClass: "Audio/Source", NodeName: "alsa_input.usb-Blue_Yeti-00.mono-fallback", DeviceID: 3}},
+			{ID: 2, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", NodeName: "rnnoise_capture", LinkGroup: "rnnoise-hw"}},
+			{ID: 3, State: "running", Props: NodeProps{MediaClass: "Audio/Source/Virtual", NodeName: "alsa_virtual_rnnoise", DeviceID: 5, LinkGroup: "rnnoise-hw"}},
+			{ID: 4, State: "running", Props: NodeProps{MediaClass: "Stream/Input/Audio", AppName: "Brave", ClientID: "42"}},
+			{ID: 5, State: "running", Props: NodeProps{MediaClass: "Stream/Output/Audio", AppName: "Brave", ClientID: "42"}},
+			{ID: 6, State: "running", Props: NodeProps{MediaClass: "Audio/Sink/Virtual", NodeName: "alsa_virtual_eq", DeviceID: 7, LinkGroup: "eq-out"}},
+			{ID: 7, State: "running", Props: NodeProps{MediaClass: "Stream/Output/Audio", NodeName: "eq_playback", LinkGroup: "eq-out"}},
+			{ID: 8, State: "running", Props: NodeProps{MediaClass: "Audio/Sink", NodeName: "alsa_output.usb-0b0e_Jabra_Link_380-00.analog-stereo", DeviceID: 9}},
+		},
+		Links: []Link{
+			{ID: 10, OutputNodeID: 1, InputNodeID: 2, State: "active"},
+			{ID: 11, OutputNodeID: 3, InputNodeID: 4, State: "active"},
+			{ID: 12, OutputNodeID: 5, InputNodeID: 6, State: "active"},
+			{ID: 13, OutputNodeID: 7, InputNodeID: 8, State: "active"},
+		},
+	}
+	if state := DetectCall(legitVirtualWithHwMeta); !state.InCall || state.AppName != "Brave" {
+		t.Fatalf("legitimate capture/playback path via explicit virtual nodes with DeviceID lost: %+v", state)
+	}
+
 	// Finding #13 & #14: Reject link-group hop into hardware source and reject unknown OutputPortID on Audio/Duplex when port metadata exists.
 	hwLinkGroup := &Snapshot{
 		Nodes: []Node{

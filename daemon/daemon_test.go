@@ -610,6 +610,13 @@ func TestBusylightEffectiveTargetAndDetachPolicy(t *testing.T) {
 		t.Fatal("headset detach fallback onto already-present dongle triggered immediate reattach")
 	}
 
+	// Headset disappearing on the SAME tick a brand-new dongle attaches MUST count as reattach.
+	onlyNewDongle := indexDevices([]ipc.DeviceInfo{dongleB})
+	newDongleTarget, hasNewDongle := effectiveBusylightTarget(onlyNewDongle)
+	if !busylightTargetReattached(withHS, onlyNewDongle, hsTarget, hasHS, newDongleTarget, hasNewDongle, busylightReachableTargets(onlyNewDongle)) {
+		t.Fatal("newly attached dongle on headset-detach tick was misclassified as existing fallback")
+	}
+
 	// Zero devices remaining disables RetryDue once tracked.
 	sender := &mockSender{}
 	ctrl := NewBusylightController(sender)

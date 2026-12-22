@@ -474,8 +474,11 @@ func busylightTargetReattached(
 	prevDev, prevOK := previous[prevTarget.ID]
 	currDev, currOK := current[currTarget.ID]
 	if prevOK && currOK && !prevDev.IsDongle && currDev.IsDongle {
-		if _, prevStillPresent := current[prevTarget.ID]; !prevStillPresent || !currReachable[prevTarget] {
-			return false
+		oldCurr, existed := previous[currTarget.ID]
+		if existed && !deviceIdentityChanged(oldCurr, currDev) {
+			if _, prevStillPresent := current[prevTarget.ID]; !prevStillPresent || !currReachable[prevTarget] {
+				return false
+			}
 		}
 	}
 	return true
