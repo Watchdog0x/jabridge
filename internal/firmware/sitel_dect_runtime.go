@@ -301,9 +301,9 @@ func retryDECTIdentity(ctx context.Context, probe func(context.Context) (sitelDE
 			return sitelDECTIdentity{}, fmt.Errorf("DECT components did not become ready within 15s: %w", cause)
 		}
 		if sameDECTFailure(first, last) {
-			return sitelDECTIdentity{}, fmt.Errorf("DECT components did not become ready within 15s: failure: %v: %w%s", first, cause, guidance)
+			return sitelDECTIdentity{}, fmt.Errorf("DECT components did not become ready within 15s: failure: %w: %w%s", first, cause, guidance)
 		}
-		return sitelDECTIdentity{}, fmt.Errorf("DECT components did not become ready within 15s: first failure: %v; last failure: %v: %w%s", first, last, cause, guidance)
+		return sitelDECTIdentity{}, fmt.Errorf("DECT components did not become ready within 15s: first failure: %w; last failure: %w: %w%s", first, last, cause, guidance)
 	}
 	for {
 		if err := ctx.Err(); err != nil {
@@ -373,7 +373,7 @@ func (nativeSitelDECTBackend) wait(ctx context.Context, device USBDevice, pid ui
 					continue
 				}
 				if device.Serial != "" && candidate.Serial != "" && device.Serial != candidate.Serial {
-					return USBDevice{}, errors.New("USB serial changed during DECT update")
+					return USBDevice{}, firmwareHistoryError("identity-changed", errors.New("USB serial changed during DECT update"))
 				}
 				return candidate, nil
 			}
@@ -438,7 +438,7 @@ func (b nativeSitelDECTBackend) boot(ctx context.Context, device USBDevice) (*si
 			return &sitelDECTConnection{Root: &sitelRequester{link: link, address: 1, timeout: 30 * time.Second}, Close: raw.file.Close, Validate: func() error { return validateUSBDevice(device) }}, nil
 		}
 		if waitErr := waitDFU(ready, 100*time.Millisecond); waitErr != nil {
-			return nil, fmt.Errorf("DECT bootloader did not become ready: %v: %w", err, waitErr)
+			return nil, fmt.Errorf("DECT bootloader did not become ready: %w: %w", err, waitErr)
 		}
 	}
 }

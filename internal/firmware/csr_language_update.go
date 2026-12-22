@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/Watchdog0x/jabridge/internal/history"
 )
 
 const (
@@ -85,12 +87,12 @@ func csrLanguageInstalled(connection csrLanguageConnection, plan csrLanguagePlan
 // Committing recovery is strictly read-only, including after a process dies
 // before the commit acknowledgement. The caller saves every checkpoint durably
 // and retains its archive/identity record on every error.
-func runCSRLanguageUpdate(ctx context.Context, backend csrLanguageBackend, plan csrLanguagePlan, phase string, originalAttachment string, expectedIdentity string, checkpoint func(string, csrLanguageConnection) error, progress func(uint32, uint32), recovery ...*csrLanguageRecovery) error {
+func runCSRLanguageUpdate(ctx context.Context, backend csrLanguageBackend, plan csrLanguagePlan, phase string, originalAttachment string, expectedIdentity string, checkpoint func(string, csrLanguageConnection) error, progress func(uint32, uint32), recovery ...*csrLanguageRecovery) (resultErr error) {
 	if backend == nil || checkpoint == nil || len(plan.Image) == 0 || plan.Language == 0 || plan.Preload < 1 || plan.Preload > 10 || (phase != "" && phase != csrLanguageTransferring && phase != csrLanguageCommitting) {
 		return errors.New("incomplete voice language update plan")
 	}
 	if phase != "" && (expectedIdentity == "" || originalAttachment == "") {
-		return errors.New("voice language recovery identity is incomplete")
+		return firmwareHistoryError("recovery-required", errors.New("voice language recovery identity is incomplete"))
 	}
 	if _, err := parseVersionTriplet(plan.Firmware); err != nil {
 		return err
@@ -98,6 +100,31 @@ func runCSRLanguageUpdate(ctx context.Context, backend csrLanguageBackend, plan 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	var productID uint16
+	csrEvent := func(action string) history.Event {
+		event := history.Event{Component: "firmware", Action: action, USBProduct: productID}
+		if productID != 0 {
+			event.Connection = "usb"
+		}
+		return event
+	}
+	historyStage := "csr-prepare"
+	finish := history.Begin(csrEvent(historyStage))
+	nextStage := func(action string) {
+		if historyStage == action {
+			return
+		}
+		finish(nil)
+		historyStage = action
+		finish = history.Begin(csrEvent(historyStage))
+	}
+	defer func() {
+		if value := recover(); value != nil {
+			finish(history.ErrPanic)
+			panic(value)
+		}
+		finish(resultErr)
+	}()
 	connection, err := backend.Open(ctx)
 	if err != nil {
 		if connection.Close != nil {
@@ -116,16 +143,17 @@ func runCSRLanguageUpdate(ctx context.Context, backend csrLanguageBackend, plan 
 	if err := validateCSRLanguageConnection(connection); err != nil {
 		return err
 	}
+	productID = connection.Identity.PID
 	before := connection.Identity
 	if before.Version != plan.Firmware {
-		return errors.New("install the matching headset firmware before changing its voice language")
+		return firmwareHistoryError("version-mismatch", errors.New("install the matching headset firmware before changing its voice language"))
 	}
 	if expectedIdentity != "" && extendedRecoveryIdentity(before) != expectedIdentity {
-		return errors.New("unfinished voice language update belongs to another headset")
+		return firmwareHistoryError("identity-changed", errors.New("unfinished voice language update belongs to another headset"))
 	}
 	if phase == csrLanguageCommitting {
 		if originalAttachment == "" || before.Attachment == originalAttachment {
-			return errors.New("voice language commit is unconfirmed; reconnect USB and run the same language update to check again; no update was repeated")
+			return firmwareHistoryError("recovery-required", errors.New("voice language commit is unconfirmed; reconnect USB and run the same language update to check again; no update was repeated"))
 		}
 		if csrLanguageInstalled(connection, plan) {
 			return nil
@@ -133,7 +161,7 @@ func runCSRLanguageUpdate(ctx context.Context, backend csrLanguageBackend, plan 
 		if len(recovery) == 1 && recovery[0] != nil && recovery[0].SourceLanguage == before.Language && recovery[0].SourceTunesVersion != "" && recovery[0].SourceTunesVersion == connection.TunesVersion {
 			return errCSRLanguageNotApplied
 		}
-		return errors.New("voice language state matches neither the source nor target; recovery remains read-only")
+		return firmwareHistoryError("version-mismatch", errors.New("voice language state matches neither the source nor target; recovery remains read-only"))
 	}
 	if phase == "" && csrLanguageInstalled(connection, plan) {
 		return nil
@@ -156,11 +184,16 @@ func runCSRLanguageUpdate(ctx context.Context, backend csrLanguageBackend, plan 
 	if err := checkpoint(csrLanguageTransferring, connection); err != nil {
 		return err
 	}
-	session := &csrStageTransfer{io: connection.IO}
+	nextStage("csr-transfer")
+	session := &csrStageTransfer{io: connection.IO, onVerify: func() { nextStage("csr-verify") }}
 	stage := csrExtendedStage{Partition: plan.Partition, Image: plan.Image, Version: plan.TuneVersion, Address: connection.Address, ReportSize: connection.ReportSize, ChunkBytes: extendedCSRChunkBytes, Preload: plan.Preload, Timeout: 30 * time.Second, SplitLanguage: true, Language: plan.Language}
 	if err := session.transfer(ctx, stage, progress); err != nil {
+		if history.Classify(err) == "verify-failed" {
+			nextStage("csr-verify")
+		}
 		return fmt.Errorf("voice pack transfer: %w", err)
 	}
+	nextStage("csr-commit")
 	if err := checkpoint(csrLanguageCommitting, connection); err != nil {
 		return err
 	}
@@ -179,7 +212,7 @@ func runCSRLanguageUpdate(ctx context.Context, backend csrLanguageBackend, plan 
 	}
 	serialText, err := decodeExtendedIdentityString(serial)
 	if err != nil || serialText != before.Serial {
-		return errors.New("headset identity changed before restart; recovery record kept")
+		return firmwareHistoryError("identity-changed", errors.New("headset identity changed before restart; recovery record kept"))
 	}
 	// Match Jabra's SendGNPRebootCommand: read 0x0d/0x11 first, and still send
 	// 0x0d/0x12 if the permission read is an explicit NAK or valid 1-byte non-1
@@ -200,6 +233,7 @@ func runCSRLanguageUpdate(ctx context.Context, backend csrLanguageBackend, plan 
 		return err
 	}
 	connection.Close = nil
+	nextStage("csr-reattach")
 	verify, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	connection, err = backend.Reconnect(verify, before)
@@ -214,10 +248,10 @@ func runCSRLanguageUpdate(ctx context.Context, backend csrLanguageBackend, plan 
 	}
 	after := connection.Identity
 	if after.Attachment == before.Attachment || after.Port != before.Port || after.PID != before.PID || after.Serial != before.Serial || after.Variant != before.Variant {
-		return errors.New("headset identity or USB generation changed unexpectedly; recovery record kept")
+		return firmwareHistoryError("identity-changed", errors.New("headset identity or USB generation changed unexpectedly; recovery record kept"))
 	}
 	if !csrLanguageInstalled(connection, plan) {
-		return errors.New("headset voice language or pack version did not match; recovery record kept")
+		return firmwareHistoryError("version-mismatch", errors.New("headset voice language or pack version did not match; recovery record kept"))
 	}
 	return nil
 }

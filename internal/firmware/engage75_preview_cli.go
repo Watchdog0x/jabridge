@@ -34,7 +34,7 @@ func (nativeEngage75PreviewBackend) runtime(ctx context.Context, device USBDevic
 
 func installEngage75PreviewChecked(snapshot *firmwareSnapshot, accepted bool, validateTarget func() error, preferredPID uint16, newAttempt bool) error {
 	if Engage75Compatibility != "enabled" || !accepted {
-		return errors.New("engage 75 preview requires an enabled trial build and the explicit firmware-risk flag")
+		return firmwareHistoryError("opt-in-required", errors.New("engage 75 preview requires an enabled trial build and the explicit firmware-risk flag"))
 	}
 	previous, err := loadEngage75PreviewStart(newAttempt)
 	if err != nil {

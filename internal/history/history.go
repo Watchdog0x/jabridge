@@ -98,6 +98,19 @@ func Configure(buildVersion string) {
 	active.Store(&Recorder{Dir: directory})
 }
 
+// SetActive replaces the process recorder and returns an idempotent restore
+// callback. Tests use it to capture history.Begin/Record calls in an isolated
+// directory.
+func SetActive(recorder *Recorder) func() {
+	previous := active.Swap(recorder)
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			active.Store(previous)
+		})
+	}
+}
+
 func RegisterSettings(keys ...string) {
 	for _, key := range keys {
 		settings.Store(key, true)
@@ -209,6 +222,8 @@ func EndDeferred(finish func(error), result *error) {
 
 const hidAccessErrorCodes = "hid-usb-binding hid-scan hid-no-match hid-open hid-open-permission hid-open-missing hid-open-symlink hid-open-busy hid-open-disconnected hid-identity hid-handle-type hid-handle-stat hid-handle-parent hid-info-ioctl hid-info-mismatch hid-descriptor hid-parse hid-layout hid-ambiguous hid-handshake hid-handshake-timeout"
 
+const firmwareErrorCodes = "not-docked device-busy recovery-required version-mismatch identity-changed opt-in-required verify-failed"
+
 func Classify(err error) string {
 	if err == nil {
 		return ""
@@ -219,16 +234,14 @@ func Classify(err error) string {
 	var coded interface{ HistoryCode() string }
 	if errors.As(err, &coded) {
 		code := coded.HistoryCode()
-		if code != "" && allowed(code, hidAccessErrorCodes) == code {
+		if code != "" && code != "other" && allowed(code, hidAccessErrorCodes+" "+firmwareErrorCodes+" cancelled") == code {
 			return code
 		}
 	}
 	switch {
 	case errors.Is(err, ErrPanic):
 		return "panic"
-	case errors.Is(err, context.Canceled):
-		return "cancelled"
-	case errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, unix.ETIMEDOUT):
 		return "timeout"
 	case errors.Is(err, os.ErrPermission), errors.Is(err, unix.EPERM):
 		return "permission"
@@ -249,6 +262,8 @@ func Classify(err error) string {
 		return "readback-mismatch"
 	case strings.Contains(text, "218/capabilities"):
 		return "service-capabilities"
+	case strings.Contains(text, "cancelled"), strings.Contains(text, "canceled"):
+		return "cancelled"
 	case strings.Contains(text, "timeout"), strings.Contains(text, "timed out"):
 		return "timeout"
 	case strings.Contains(text, "permission denied"):
@@ -291,7 +306,7 @@ func sanitize(event Event) Event {
 	event.Command = allowed(event.Command, "tui status battery clock diagnose debug buttons daemon --daemon -d update firmware fw settings model models headset sound audio use setup ipc service completion history --version -v version --help -h help")
 	event.Subcommand = allowed(event.Subcommand, "start status stop restart install download verify set list sync output volume mute usb dongle ping watch devices battery settings select bash clear on off music calls capabilities")
 	event.Input = allowed(event.Input, "up down enter back action-1 action-2 action-3 action-4")
-	event.Action = allowed(event.Action, "run key navigation screen action load-settings message connect reconnect request malformed close attach detach battery pairing reset select settings start stop panic debug history dfu-enter dfu-runtime dfu-transfer dfu-verify sitel-plan sitel-identify sitel-enter sitel-wait-boot sitel-open-boot sitel-prepare sitel-restart-boot sitel-transfer sitel-verify sitel-start-runtime sitel-wait-runtime sitel-activate setting-request setting-ack setting-readback button media volume volume-read audio-recovery")
+	event.Action = allowed(event.Action, "run key navigation screen action load-settings message connect reconnect request malformed close attach detach battery pairing reset select settings start stop panic debug history dfu-enter dfu-runtime dfu-transfer dfu-verify sitel-plan sitel-identify sitel-enter sitel-wait-boot sitel-open-boot sitel-prepare sitel-restart-boot sitel-transfer sitel-verify sitel-start-runtime sitel-wait-runtime sitel-activate csr-prepare csr-transfer csr-verify csr-commit csr-reattach setting-request setting-ack setting-readback button media volume volume-read audio-recovery")
 	if event.Action != "reset" {
 		event.ResetOutcome = ""
 	} else {
@@ -322,7 +337,7 @@ func sanitize(event Event) Event {
 		event.Address = 0
 	}
 	event.Method = allowed(event.Method, "service.ping service.capabilities service.shutdown history.status version devices.list device.select settings.list settings.set device.battery device.clock device.sync_clock device.firmware device.volume device.volume.get device.volume.info device.features device.reset device.reset.bound device.busylight bt.list bt.search bt.search.list bt.search.connect bt.connect bt.disconnect bt.forget bt.pair bt.autopair subscribe diagnostics.device sound.list sound.default sound.volume sound.mute sound.mode sound.recover sound.changed buttons.status buttons.configure device.button buttons.changed media.action")
-	event.Error = allowed(event.Error, "cancelled timeout permission missing already-exists read-only-filesystem disk-full history-busy disconnected device-rejected unsupported invalid-data failed panic transport-closed truncated malformed service-capabilities readback-mismatch "+hidAccessErrorCodes)
+	event.Error = allowed(event.Error, "cancelled timeout permission missing already-exists read-only-filesystem disk-full history-busy disconnected device-rejected unsupported invalid-data failed panic transport-closed truncated malformed service-capabilities readback-mismatch "+hidAccessErrorCodes+" "+firmwareErrorCodes)
 	if _, ok := settings.Load(event.Setting); !ok {
 		event.Setting = ""
 	}

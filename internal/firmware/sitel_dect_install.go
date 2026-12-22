@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+
+	"github.com/Watchdog0x/jabridge/internal/history"
 )
 
 const (
@@ -161,16 +163,16 @@ func bindSitelDECTRecovery(state *firmwareRecoveryState, identity sitelDECTIdent
 	if state == nil || identity.Base.BootPID != archive.Profile.BootPID ||
 		(identity.Headset.BootPID != 0 && identity.Headset.BootPID != archive.Profile.HeadsetImagePID) ||
 		!archive.Profile.runtime(identity.Base.PID) || identity.Headset.Address != 10 {
-		return errors.New("DECT component identity does not match the archive")
+		return firmwareHistoryError("identity-changed", errors.New("DECT component identity does not match the archive"))
 	}
 	if archive.Engage75 != nil && (identity.MMI.Address != 3 || (identity.MMI.BootPID != 0 && identity.MMI.BootPID != 0x1117) || identity.LanguageRegion != 7) {
-		return errors.New("engage 75 display or language changed")
+		return firmwareHistoryError("identity-changed", errors.New("engage 75 display or language changed"))
 	}
 	baseHash, headHash := sitelIdentityHash(identity.Base), sitelIdentityHash(identity.Headset)
 	usbHash := ""
 	if archive.Profile.USBImagePID != 0 {
 		if identity.USB.Address != 2 || (identity.USB.BootPID != 0 && identity.USB.BootPID != archive.Profile.USBImagePID) {
-			return errors.New("DECT USB controller does not match its archive")
+			return firmwareHistoryError("identity-changed", errors.New("DECT USB controller does not match its archive"))
 		}
 		usbHash = sitelIdentityHash(identity.USB)
 	}
@@ -181,10 +183,10 @@ func bindSitelDECTRecovery(state *firmwareRecoveryState, identity sitelDECTIdent
 	}
 	if state.Protocol != 0 && state.RuntimePID != 0 {
 		if err := validSitelDECTRecovery(*state); err != nil {
-			return err
+			return firmwareHistoryError("recovery-required", err)
 		}
 		if state.USBSerialSHA256 != "" && state.USBSerialSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(device.Serial))) {
-			return errors.New("DECT USB serial changed during recovery")
+			return firmwareHistoryError("identity-changed", errors.New("DECT USB serial changed during recovery"))
 		}
 		headMatch := sitelIdentityMatchesDeferred(state.SitelDECT.HeadsetIdentitySHA256, state.SitelDECT.HeadsetDeferredFields, identity.Headset)
 		if headMatch && state.SitelDECT.HeadsetDeferredFields&sitelIdentityFieldPID != 0 && identity.Headset.PID != 0 {
@@ -200,7 +202,7 @@ func bindSitelDECTRecovery(state *firmwareRecoveryState, identity sitelDECTIdent
 		headRegionMatch := state.SitelDECT.HeadsetRegion == identity.HeadsetRegion ||
 			(state.SitelDECT.HeadsetRegion == 0 && !archive.Profile.Legacy)
 		if state.USBPort != port || state.TargetIdentitySHA256 != baseHash || !headMatch || !usbMatch || state.SitelDECT.BaseRegion != identity.BaseRegion || !headRegionMatch {
-			return errors.New("DECT base, docked headset or region changed during recovery")
+			return firmwareHistoryError("identity-changed", errors.New("DECT base, docked headset or region changed during recovery"))
 		}
 		if archive.Engage75 != nil {
 			mmiMatch := sitelIdentityMatchesDeferred(state.SitelDECT.MMIIdentitySHA256, state.SitelDECT.MMIDeferredFields, identity.MMI)
@@ -208,7 +210,7 @@ func bindSitelDECTRecovery(state *firmwareRecoveryState, identity sitelDECTIdent
 				mmiMatch = identity.MMI.PID == archive.Profile.MMIImagePID
 			}
 			if !mmiMatch || state.SitelDECT.LanguageRegion != identity.LanguageRegion {
-				return errors.New("engage 75 display changed during recovery")
+				return firmwareHistoryError("identity-changed", errors.New("engage 75 display changed during recovery"))
 			}
 		}
 		return nil
@@ -217,10 +219,10 @@ func bindSitelDECTRecovery(state *firmwareRecoveryState, identity sitelDECTIdent
 		// Direct bootloader recovery observing its first post-flash runtime identity.
 		// Preserve Phase, RadioRevision and SettingsVerified while verifying USB port.
 		if err := validSitelDECTRecovery(*state); err != nil {
-			return err
+			return firmwareHistoryError("recovery-required", err)
 		}
 		if state.BootPID != archive.Profile.BootPID || state.USBPort != port {
-			return errors.New("DECT base, docked headset or region changed during recovery")
+			return firmwareHistoryError("identity-changed", errors.New("DECT base, docked headset or region changed during recovery"))
 		}
 		state.RuntimePID = identity.Base.PID
 		state.TargetIdentitySHA256 = baseHash
@@ -418,7 +420,7 @@ func prepareSitelDECTTransferPolicy(ctx context.Context, backend sitelDECTBacken
 				}
 				if info.ID != uint32(JabraVendorID)<<16|uint32(expectedPID) {
 					cancel()
-					return nil, fmt.Errorf("prepare DECT endpoint (address %d, op 0x00): DECT bootloader component image ID mismatch", address)
+					return nil, firmwareHistoryError("identity-changed", fmt.Errorf("prepare DECT endpoint (address %d, op 0x00): DECT bootloader component image ID mismatch", address))
 				}
 				if preview && info.Mode > 1 {
 					cancel()
@@ -485,10 +487,24 @@ func prepareSitelDECTTransferPolicy(ctx context.Context, backend sitelDECTBacken
 	return ordered, nil
 }
 
-func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device USBDevice, archive *sitelDECTArchive, state *firmwareRecoveryState, save func() error, progress func(byte, int, int)) error {
+func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device USBDevice, archive *sitelDECTArchive, state *firmwareRecoveryState, save func() error, progress func(byte, int, int)) (resultErr error) {
 	if backend == nil || state == nil || save == nil || state.ArchiveSHA256 == "" || device.attachment == nil || device.VendorID != JabraVendorID || device.ViaDongle {
 		return errors.New("incomplete DECT installation plan")
 	}
+	stage := "sitel-plan"
+	finish := history.Begin(history.Event{Component: "firmware", Action: stage, USBProduct: device.ProductID, Connection: "usb"})
+	nextStage := func(action string) {
+		finish(nil)
+		stage = action
+		finish = history.Begin(history.Event{Component: "firmware", Action: stage, USBProduct: device.ProductID, Connection: "usb"})
+	}
+	defer func() {
+		if value := recover(); value != nil {
+			finish(history.ErrPanic)
+			panic(value)
+		}
+		finish(resultErr)
+	}()
 	if err := archive.validate(); err != nil {
 		return err
 	}
@@ -500,15 +516,16 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 	// check compares the serial again.
 	updateMode := device.ProductID == profile.BootPID && device.Serial == ""
 	if state.USBSerialSHA256 != "" && !updateMode && state.USBSerialSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(device.Serial))) {
-		return errors.New("DECT USB serial changed during recovery")
+		return firmwareHistoryError("identity-changed", errors.New("DECT USB serial changed during recovery"))
 	}
 	if profile.runtime(device.ProductID) {
+		nextStage("sitel-identify")
 		identity, err := backend.runtime(ctx, device, archive)
 		if err != nil {
 			return fmt.Errorf("DECT runtime identity (phase %s): %w", dectInstallPhase(state.Phase), err)
 		}
 		if archive.Engage75 != nil && identity.RadioVersion == "" && (state.Protocol != 4 || state.SitelDECT == nil || state.SitelDECT.RadioRevision == 0 || state.Phase == "entering-bootloader") {
-			return errors.New("engage 75 radio version is unavailable without a bound recovery record")
+			return firmwareHistoryError("recovery-required", errors.New("engage 75 radio version is unavailable without a bound recovery record"))
 		}
 		fresh := state.Protocol == 0
 		candidate := *state
@@ -525,11 +542,11 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 		}
 		for _, image := range archive.Images {
 			if compareVersions(dectComponentVersion(identity, image.File), image.File.Version) > 0 {
-				return errors.New("a DECT component is newer than this archive; refusing a downgrade")
+				return firmwareHistoryError("version-mismatch", errors.New("a DECT component is newer than this archive; refusing a downgrade"))
 			}
 		}
 		if archive.Engage75 != nil && compareVersions(identity.RadioVersion, archive.Manifest.Version) > 0 {
-			return errors.New("engage 75 radio is newer than this archive; refusing a downgrade")
+			return firmwareHistoryError("version-mismatch", errors.New("engage 75 radio is newer than this archive; refusing a downgrade"))
 		}
 		if archive.Engage75 != nil && fresh && dectVersionsMatch(identity, archive) {
 			// Jabra's command-line updater stops once the base runs the
@@ -542,9 +559,11 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 		if err := checkpoint("entering-bootloader"); err != nil {
 			return fmt.Errorf("save DECT checkpoint (phase %s): %w", dectInstallPhase(state.Phase), err)
 		}
+		nextStage("sitel-enter")
 		if err := backend.enter(ctx, device, identity.Base.Address); err != nil {
 			return fmt.Errorf("enter DECT bootloader (phase %s, address %d, class 0x07, op 0x80): %w", dectInstallPhase(state.Phase), identity.Base.Address, err)
 		}
+		nextStage("sitel-wait-boot")
 		var next USBDevice
 		if archive.vendorSequence() {
 			next, err = enterEngage75Bootloader(ctx, backend, device, identity.Base.Address, profile.BootPID)
@@ -559,17 +578,17 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 		device = next
 	} else {
 		if device.ProductID != profile.BootPID {
-			return errors.New("DECT firmware does not match this USB device")
+			return firmwareHistoryError("identity-changed", errors.New("DECT firmware does not match this USB device"))
 		}
 		if state.Protocol != 0 || state.RuntimePID != 0 {
 			if err := validSitelDECTRecovery(*state); err != nil {
-				return err
+				return firmwareHistoryError("recovery-required", err)
 			}
 			if state.BootPID != profile.BootPID {
-				return errors.New("DECT recovery record belongs to another model")
+				return firmwareHistoryError("identity-changed", errors.New("DECT recovery record belongs to another model"))
 			}
 			if state.USBPort != filepath.Base(device.SysPath) {
-				return errors.New("DECT recovery needs its original USB port")
+				return firmwareHistoryError("recovery-required", errors.New("DECT recovery needs its original USB port"))
 			}
 		} else {
 			// Direct bootloader recovery (matching SitelHidUpdater::handleDfuAdd):
@@ -586,6 +605,7 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 	if err := checkpoint("flashing"); err != nil {
 		return fmt.Errorf("save DECT checkpoint (phase %s): %w", dectInstallPhase(state.Phase), err)
 	}
+	nextStage("sitel-open-boot")
 	connection, err := backend.boot(ctx, device)
 	if err != nil {
 		return fmt.Errorf("open DECT bootloader HP link (phase %s): %w", dectInstallPhase(state.Phase), err)
@@ -595,6 +615,7 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 			_ = connection.Close()
 		}
 	}()
+	nextStage("sitel-prepare")
 	carrier := profile.carrier()
 	data, err := connection.peer(carrier).request(ctx, 0, nil)
 	if err != nil {
@@ -605,15 +626,17 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 		return fmt.Errorf("decode DECT base bootloader info (phase %s, address %d, op 0x00): %w", dectInstallPhase(state.Phase), carrier, err)
 	}
 	if info.ID != uint32(JabraVendorID)<<16|uint32(profile.BootPID) {
-		return fmt.Errorf("DECT base bootloader identity mismatch (phase %s, address %d, op 0x00)", dectInstallPhase(state.Phase), carrier)
+		return firmwareHistoryError("identity-changed", fmt.Errorf("DECT base bootloader identity mismatch (phase %s, address %d, op 0x00)", dectInstallPhase(state.Phase), carrier))
 	}
 	if info.Mode == 1 {
+		nextStage("sitel-restart-boot")
 		_, err := connection.peer(carrier).request(ctx, 5, []byte{3})
 		if err != nil && (!connection.Root.link.lastWriteComplete || !sitelDisconnect(err)) {
 			return fmt.Errorf("switch DECT base to bootloader (phase %s, address %d, op 0x05): %w", dectInstallPhase(state.Phase), carrier, err)
 		}
 		_ = connection.Close()
 		connection = nil
+		nextStage("sitel-wait-boot")
 		wait, cancel := context.WithTimeout(ctx, 45*time.Second)
 		next, err := backend.wait(wait, device, profile.BootPID)
 		cancel()
@@ -621,15 +644,18 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 			return fmt.Errorf("wait for DECT base bootloader reconnect 0x%04x (phase %s): %w", profile.BootPID, dectInstallPhase(state.Phase), err)
 		}
 		device = next
+		nextStage("sitel-open-boot")
 		connection, err = backend.boot(ctx, device)
 		if err != nil {
 			return fmt.Errorf("reopen DECT bootloader HP link (phase %s): %w", dectInstallPhase(state.Phase), err)
 		}
+		nextStage("sitel-prepare")
 	}
 	prepared, err := prepareSitelDECTTransfer(ctx, backend, connection, archive)
 	if err != nil {
 		return fmt.Errorf("prepare DECT transfer (phase %s): %w", dectInstallPhase(state.Phase), err)
 	}
+	nextStage("sitel-transfer")
 	if archive.Engage75 != nil {
 		if err := transferEngage75Components(ctx, backend, connection, archive, prepared, state, save, progress); err != nil {
 			return fmt.Errorf("transfer Engage 75 components (phase %s): %w", dectInstallPhase(state.Phase), err)
@@ -641,6 +667,7 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 			}
 		}
 	}
+	nextStage("sitel-verify")
 	for _, image := range prepared {
 		if err := verifySitelImage(ctx, image.Peer, image.Image, image.Info.SectorSize); err != nil {
 			return fmt.Errorf("verify DECT target %d (phase %s): %w", image.Image.Target, dectInstallPhase(state.Phase), err)
@@ -649,6 +676,7 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 	if err := checkpoint("booting-runtime"); err != nil {
 		return fmt.Errorf("save DECT checkpoint (phase %s): %w", dectInstallPhase(state.Phase), err)
 	}
+	nextStage("sitel-start-runtime")
 	// Jabra's FwuBootNormal boots the docked headset (address 10) first and
 	// then the DECT base at address 1 (including Pro 920/930 where carrier is 2).
 	if _, err := connection.peer(10).request(ctx, 5, []byte{3}); err != nil {
@@ -660,6 +688,7 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 	}
 	_ = connection.Close()
 	connection = nil
+	nextStage("sitel-wait-runtime")
 	wait, cancel := context.WithTimeout(ctx, 90*time.Second)
 	device, err = backend.wait(wait, device, state.RuntimePID)
 	cancel()
@@ -669,6 +698,7 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 		}
 		return fmt.Errorf("wait for DECT runtime USB 0x%04x (phase %s): %w", state.RuntimePID, dectInstallPhase(state.Phase), err)
 	}
+	nextStage("sitel-identify")
 	post := afterRestart(backend)
 	identity, err := post.runtime(ctx, device, archive)
 	// The headset and radio re-register with the base after both restart; give
@@ -694,7 +724,7 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 		return fmt.Errorf("bind post-restart DECT identity (phase %s): %w", dectInstallPhase(state.Phase), err)
 	}
 	if !dectVersionsMatch(identity, archive) {
-		return errors.New("DECT component versions did not verify after restart")
+		return firmwareHistoryError("version-mismatch", errors.New("DECT component versions did not verify after restart"))
 	}
 	return nil
 }
@@ -733,7 +763,7 @@ func installSitelDECTChecked(snapshot *firmwareSnapshot, accepted bool, validate
 			return err
 		}
 		if err := validSitelDECTRecovery(previous); err != nil {
-			return err
+			return firmwareHistoryError("recovery-required", err)
 		}
 		previous.Attempt = state.Attempt
 		state = previous
@@ -782,7 +812,7 @@ func installSitelDECTChecked(snapshot *firmwareSnapshot, accepted bool, validate
 		}
 		fmt.Fprintf(os.Stderr, "Firmware: %s %s\nKeep the base connected and the headset docked until the update finishes. End calls and close other Jabra tools first.\n", archive.Profile.Name, archive.Manifest.Version)
 		if !confirmFirmwareAction(os.Stdin, os.Stderr, word) {
-			return errors.New("DECT firmware install cancelled")
+			return firmwareHistoryError("cancelled", errors.New("DECT firmware install cancelled"))
 		}
 	}
 	if validateTarget != nil {

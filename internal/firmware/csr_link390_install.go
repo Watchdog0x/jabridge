@@ -16,7 +16,7 @@ func flashBoundLink390CSR7(snapshot *firmwareSnapshot, device USBDevice, prepare
 		return err
 	}
 	if !link390FirmwareEnabled {
-		return errors.New("untested Link 390 firmware path is not enabled")
+		return firmwareHistoryError("opt-in-required", errors.New("untested Link 390 firmware path is not enabled"))
 	}
 	if !isLink390PID(device.ProductID) {
 		return errors.New("selected firmware target is not a Link 390")
@@ -28,7 +28,7 @@ func flashBoundLink390CSR7(snapshot *firmwareSnapshot, device USBDevice, prepare
 	phase, expected := "", ""
 	if prepared.Recovery {
 		if previous.Protocol != 7 || validLink390CSR7Recovery(previous) != nil {
-			return errors.New("the Link 390 recovery identity or phase is missing; refusing to replay writes")
+			return firmwareHistoryError("recovery-required", errors.New("the Link 390 recovery identity or phase is missing; refusing to replay writes"))
 		}
 		phase, expected = previous.Phase, previous.TargetIdentitySHA256
 	}
@@ -71,7 +71,7 @@ func checkLink390FirmwareOptIn(protocol int, manifest *BuildVector, pid uint16) 
 		return errors.New("the Link 390 monolithic firmware does not match this device")
 	}
 	if !link390FirmwareEnabled {
-		return fmt.Errorf("this Link 390 firmware format is experimental and off by default; a test build requires %s=%s", link390FirmwareEnv, link390FirmwareAck)
+		return firmwareHistoryError("opt-in-required", fmt.Errorf("this Link 390 firmware format is experimental and off by default; a test build requires %s=%s", link390FirmwareEnv, link390FirmwareAck))
 	}
 	return nil
 }

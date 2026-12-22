@@ -124,7 +124,7 @@ func (r *sitelRuntime) dectVendorPreflight(ctx context.Context, model string) er
 		return ctx.Err()
 	}
 	if err == nil && len(busy) >= 2 && binary.LittleEndian.Uint16(busy)&engage75BusyBit != 0 {
-		return fmt.Errorf("%s base is busy; end calls and stop audio first", model)
+		return firmwareHistoryError("device-busy", fmt.Errorf("%s base is busy; end calls and stop audio first", model))
 	}
 	// Jabra's IsBusy then reads the camera status at addresses 1 and 2: a
 	// non-zero first byte means busy, and a failed read ends the check as not
@@ -138,7 +138,7 @@ func (r *sitelRuntime) dectVendorPreflight(ctx context.Context, model string) er
 			break
 		}
 		if len(camera) >= 1 && camera[0] != 0 {
-			return fmt.Errorf("%s base is busy; end calls and stop audio first", model)
+			return firmwareHistoryError("device-busy", fmt.Errorf("%s base is busy; end calls and stop audio first", model))
 		}
 	}
 	docked, err := r.exchange(ctx, base, engage75DockedClass, 0x40, []byte{engage75DockedOp})
@@ -146,7 +146,7 @@ func (r *sitelRuntime) dectVendorPreflight(ctx context.Context, model string) er
 		return fmt.Errorf("%s headset dock state (class 0x%02x, op 0x%02x): %w", model, engage75DockedClass, engage75DockedOp, err)
 	}
 	if len(docked) < 1 || docked[0] == 0 {
-		return fmt.Errorf("%s headset is not docked; dock the headset in its base", model)
+		return firmwareHistoryError("not-docked", fmt.Errorf("%s headset is not docked; dock the headset in its base", model))
 	}
 	return nil
 }
@@ -251,7 +251,7 @@ func switchEngage75Headset(ctx context.Context, backend sitelDECTBackend, peer s
 				return info, fmt.Errorf("prepare DECT endpoint (address %d, decode op 0x00): %w", dectHeadsetAddress, err)
 			}
 			if info.ID != expected {
-				return info, fmt.Errorf("prepare DECT endpoint (address %d, op 0x00): DECT bootloader component image ID mismatch", dectHeadsetAddress)
+				return info, firmwareHistoryError("identity-changed", fmt.Errorf("prepare DECT endpoint (address %d, op 0x00): DECT bootloader component image ID mismatch", dectHeadsetAddress))
 			}
 			break
 		}
@@ -274,7 +274,7 @@ func engage75VendorEndpointInfo(ctx context.Context, backend sitelDECTBackend, p
 		return info, fmt.Errorf("prepare DECT endpoint (address %d, decode op 0x00): %w", address, err)
 	}
 	if info.ID != expected {
-		return info, fmt.Errorf("prepare DECT endpoint (address %d, op 0x00): DECT bootloader component image ID mismatch", address)
+		return info, firmwareHistoryError("identity-changed", fmt.Errorf("prepare DECT endpoint (address %d, op 0x00): DECT bootloader component image ID mismatch", address))
 	}
 	switch {
 	case address == dectHeadsetAddress && info.Mode == 1:

@@ -73,7 +73,7 @@ func transferEngage75ComponentsWithCheck(ctx context.Context, backend sitelDECTB
 		return fmt.Errorf("identify Engage 75 radio chip (target 23): %w", err)
 	}
 	if *radioRevision != 0 && *radioRevision != revision {
-		return errors.New("engage 75 radio changed during recovery")
+		return firmwareHistoryError("identity-changed", errors.New("engage 75 radio changed during recovery"))
 	}
 	*radioRevision = revision
 	*settingsVerified = false
@@ -102,7 +102,7 @@ func transferEngage75ComponentsWithCheck(ctx context.Context, backend sitelDECTB
 				return fmt.Errorf("prepare Engage 75 radio flash (target 23, chip %s): %w", chip, err)
 			}
 			if flash.chip != chip || flash.revision != revision {
-				return errors.New("engage 75 radio identity changed before flashing")
+				return firmwareHistoryError("identity-changed", errors.New("engage 75 radio identity changed before flashing"))
 			}
 			if err := flash.transfer(ctx, archive.Engage75.Radio[chip], func(uint16) error { return save() }, stageProgress); err != nil {
 				return fmt.Errorf("transfer Engage 75 radio flash (target 23, chip %s): %w", chip, err)
@@ -116,7 +116,7 @@ func transferEngage75ComponentsWithCheck(ctx context.Context, backend sitelDECTB
 				return fmt.Errorf("discover Engage 75 radio settings mailbox (target 24, chip %s): %w", chip, err)
 			}
 			if mailbox.chip != chip || mailbox.revision != revision {
-				return errors.New("engage 75 settings mailbox belongs to a different chip")
+				return firmwareHistoryError("identity-changed", errors.New("engage 75 settings mailbox belongs to a different chip"))
 			}
 			// Jabra's updater restarts the radio once more after finding the
 			// settings mailbox and waits 2 s before the first settings write;
@@ -139,7 +139,7 @@ func transferEngage75ComponentsWithCheck(ctx context.Context, backend sitelDECTB
 				return fmt.Errorf("reopen Engage 75 radio settings mailbox (target 24, chip %s): %w", chip, err)
 			}
 			if reopened.chip != chip || reopened.revision != revision || reopened.icb != mailbox.icb || reopened.kick != mailbox.kick {
-				return errors.New("engage 75 settings mailbox changed after radio restart")
+				return firmwareHistoryError("identity-changed", errors.New("engage 75 settings mailbox changed after radio restart"))
 			}
 			reopened.sleep = backend.sleep
 			if err := applySitelPSR(ctx, reopened, chip, archive.Engage75.Settings[chip], func(int) error { return save() }, stageProgress); err != nil {

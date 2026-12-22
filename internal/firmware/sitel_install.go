@@ -150,7 +150,7 @@ func runSitelInstall(ctx context.Context, backend sitelInstallBackend, device US
 	}
 	expectedID := uint32(JabraVendorID)<<16 | uint32(profile.BootPID)
 	if state.USBSerialSHA256 != "" && device.Serial != "" && state.USBSerialSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(device.Serial))) {
-		return errors.New("sitel recovery USB identity changed")
+		return firmwareHistoryError("identity-changed", errors.New("sitel recovery USB identity changed"))
 	}
 	checkpoint := func(phase string) error { state.Phase = phase; return save() }
 	var runtime *sitelRuntime
@@ -172,13 +172,13 @@ func runSitelInstall(ctx context.Context, backend sitelInstallBackend, device US
 			return errors.New("sitel runtime identity does not match the installation target")
 		}
 		if id.ControllerAddress != 0 && compareVersions(id.ControllerVersion, wanted) > 0 {
-			return errors.New("controller firmware is newer than this package; refusing an unsupported controller downgrade")
+			return firmwareHistoryError("version-mismatch", errors.New("controller firmware is newer than this package; refusing an unsupported controller downgrade"))
 		}
 		if state.TargetIdentitySHA256 != "" && state.TargetIdentitySHA256 != sitelIdentityHash(id) {
-			return errors.New("recovery belongs to a different Sitel headset")
+			return firmwareHistoryError("identity-changed", errors.New("recovery belongs to a different Sitel headset"))
 		}
 		if state.ControllerIdentitySHA256 != "" && !engageControllerMatches(state.ControllerIdentitySHA256, id) {
-			return errors.New("recovery controller identity changed")
+			return firmwareHistoryError("identity-changed", errors.New("recovery controller identity changed"))
 		}
 		state.TargetIdentitySHA256 = sitelIdentityHash(id)
 		state.RuntimePID = id.PID
@@ -214,7 +214,7 @@ func runSitelInstall(ctx context.Context, backend sitelInstallBackend, device US
 			}
 		}
 	} else if device.ProductID != profile.BootPID || state.Protocol != 4 || !profile.runtime(state.RuntimePID) || state.BootPID != profile.BootPID || state.TargetIdentitySHA256 == "" || state.USBPort != filepath.Base(device.SysPath) {
-		return errors.New("bootloader recovery requires the saved Sitel identity and original USB port")
+		return firmwareHistoryError("recovery-required", errors.New("bootloader recovery requires the saved Sitel identity and original USB port"))
 	}
 	{
 		if err = checkpoint("flashing"); err != nil {
@@ -299,11 +299,14 @@ func runSitelInstall(ctx context.Context, backend sitelInstallBackend, device US
 	}
 activate:
 	nextStage("sitel-activate")
-	if id.Version != wanted || sitelIdentityHash(id) != state.TargetIdentitySHA256 {
-		return errors.New("sitel headset firmware or identity did not verify after restart")
+	if sitelIdentityHash(id) != state.TargetIdentitySHA256 {
+		return firmwareHistoryError("identity-changed", errors.New("sitel headset firmware or identity did not verify after restart"))
+	}
+	if id.Version != wanted {
+		return firmwareHistoryError("version-mismatch", errors.New("sitel headset firmware or identity did not verify after restart"))
 	}
 	if state.ControllerIdentitySHA256 != "" && !engageControllerMatches(state.ControllerIdentitySHA256, id) {
-		return errors.New("sitel controller identity did not verify after restart")
+		return firmwareHistoryError("identity-changed", errors.New("sitel controller identity did not verify after restart"))
 	}
 	if err = checkpoint("controller"); err != nil {
 		return err
@@ -396,7 +399,7 @@ func installSitelChecked(snapshot *firmwareSnapshot, accepted bool, validateTarg
 		return errors.New("sitel firmware requires matching official protocol-4 metadata and checksum")
 	}
 	if previousErr == nil && previous.Protocol != 0 && previous.Protocol != 4 {
-		return errors.New("unfinished transfer uses a different firmware protocol")
+		return firmwareHistoryError("recovery-required", errors.New("unfinished transfer uses a different firmware protocol"))
 	}
 	if !accepted {
 		word := "INSTALL"
@@ -409,7 +412,7 @@ func installSitelChecked(snapshot *firmwareSnapshot, accepted bool, validateTarg
 		}
 		fmt.Fprintln(os.Stderr, "End calls and close other Jabra tools first.")
 		if !confirmFirmwareAction(os.Stdin, os.Stderr, word) {
-			return errors.New("sitel firmware install cancelled")
+			return firmwareHistoryError("cancelled", errors.New("sitel firmware install cancelled"))
 		}
 	}
 	if validateTarget != nil {

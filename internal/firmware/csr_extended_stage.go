@@ -34,12 +34,14 @@ type csrExtendedStage struct {
 }
 
 type csrStageTransfer struct {
-	io          csrStageIO
-	stage       csrExtendedStage
-	seq         byte
-	events      [][]byte
-	sent, total uint32
-	erasing     bool
+	io           csrStageIO
+	stage        csrExtendedStage
+	seq          byte
+	events       [][]byte
+	sent, total  uint32
+	erasing      bool
+	onVerify     func()
+	onVerifyFail func()
 }
 
 // transferExtendedCSRStage implements the traced per-image transfer, not a
@@ -112,14 +114,26 @@ func (session *csrStageTransfer) transfer(ctx context.Context, stage csrExtended
 			progress(session.sent, count)
 		}
 	}
+	if session.onVerify != nil {
+		session.onVerify()
+	}
 	if err := session.waitEvent(ctx, OtaEventVerifyStatus, func(body []byte) bool { return len(body) >= 2 && body[1] == 0 }); err != nil {
+		if session.onVerifyFail != nil {
+			session.onVerifyFail()
+		}
 		return err
 	}
 	version := append([]byte(nil), stage.Version[:]...)
 	if stage.Language != 0 || stage.Protocol7 || stage.SplitLanguage {
 		version = append(version, byte(stage.Language), byte(stage.Language>>8))
 	}
-	return session.command(ctx, OtaOpWriteFwVersion, version)
+	if err := session.command(ctx, OtaOpWriteFwVersion, version); err != nil {
+		if session.onVerifyFail != nil {
+			session.onVerifyFail()
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *csrStageTransfer) write(ctx context.Context, packet []byte) error {
@@ -174,7 +188,7 @@ func (s *csrStageTransfer) queue(packet []byte) error {
 			return errors.New("premature or malformed CSR verify event")
 		}
 		if body[1] != 0 {
-			return fmt.Errorf("CSR image verification failed: status %d", body[1])
+			return firmwareHistoryError("verify-failed", fmt.Errorf("CSR image verification failed: status %d", body[1]))
 		}
 	default:
 		return nil
