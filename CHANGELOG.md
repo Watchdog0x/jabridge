@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.12.0 (2026-12-22)
+
+Make PipeWire monitoring event driven even when a headset is connected, add
+multi hop call detection across audio filters and virtual devices, and harden
+automatic busylight control (#108).
+
+Keep idle PipeWire safety refreshes at 30 seconds even with a connected headset
+while waking through 50 ms coalesced `pactl subscribe` events capped at 5 Hz
+(#108). Guard the startup subscription handshake atomically, keep the
+`play-pause` music button quiet window fail closed and anchored to
+`snapshot.Time`, and run graph callbacks before slow volume reads so call state
+updates without waiting on `wpctl`.
+
+Detect calls across multi hop PipeWire audio filters and virtual devices such
+as `EasyEffects`, `RNNoise`, `filter-chain`, `echo-cancel`, and `loopback`
+using bounded cycle safe BFS and isolated `node.link-group` hops (#108).
+Support virtual sink monitors while rejecting hardware sink monitor loopbacks,
+enforce provenance guards on virtual sources, and parse optional PipeWire JSON
+fields flexibly while scoping malformed node errors to Jabra audio nodes.
+
+Add a 4 second call end holdoff debounce to automatic busylight so brief audio
+gaps do not flicker the LED, keep busylight status reads non blocking during
+HID writes, clear stale lit headsets when switching devices or shutting down,
+resync busylight state after wireless headset power cycles, and retry failed
+writes with independent per target exponential backoff (#108). Rank Case B
+capture and playback call matching using client, process, app family, engine
+family, and communication role signals with expanded Linux VoIP and Flatpak
+`application.id` support.
+
 ## 1.11.1 (2026-12-21)
 
 Reduce idle CPU and battery usage when only a Jabra Link dongle is connected
