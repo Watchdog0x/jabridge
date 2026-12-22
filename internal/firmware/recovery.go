@@ -80,13 +80,13 @@ func prepareFirmwareTransfer(path string, manifest *BuildVector) (firmwareTransf
 		return firmwareTransferPreparation{}, err
 	}
 	if previous.SitelDECTV2 != nil {
-		return firmwareTransferPreparation{}, errors.New("unfinished Engage 75 preview; automatic recovery is disabled because dock continuity must be checked")
+		return firmwareTransferPreparation{}, firmwareHistoryError("recovery-required", errors.New("unfinished Engage 75 preview; automatic recovery is disabled because dock continuity must be checked"))
 	}
 	if !sameFirmwareRecoveryTarget(previous, wanted) {
-		return firmwareTransferPreparation{}, fmt.Errorf(
+		return firmwareTransferPreparation{}, firmwareHistoryError("recovery-required", fmt.Errorf(
 			"unfinished %s %s transfer expects archive SHA-256 %s; use that exact archive before starting another update",
 			previous.ProductName, previous.FirmwareVersion, previous.ArchiveSHA256,
-		)
+		))
 	}
 	wanted.Attempt = previous.Attempt + 1
 	return firmwareTransferPreparation{State: wanted, Recovery: true}, nil

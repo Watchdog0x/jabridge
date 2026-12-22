@@ -321,7 +321,7 @@ func transferSitelImage(ctx context.Context, peer sitelRequest, image sitelPrepa
 					return fmt.Errorf("transfer target %d post-write CRC (0x%x): %w", image.Target, piece.Address, err)
 				}
 				if !match {
-					return fmt.Errorf("sitel verification failed for target %d at %x", image.Target, piece.Address)
+					return firmwareHistoryError("verify-failed", fmt.Errorf("sitel verification failed for target %d at %x", image.Target, piece.Address))
 				}
 			}
 		}
@@ -344,7 +344,7 @@ func verifySitelImage(ctx context.Context, peer sitelRequest, image sitelPrepare
 				return fmt.Errorf("final verify target %d CRC (0x%x): %w", image.Target, piece.Address, err)
 			}
 			if !match {
-				return fmt.Errorf("final Sitel image verification failed for target %d at %x", image.Target, piece.Address)
+				return firmwareHistoryError("verify-failed", fmt.Errorf("final Sitel image verification failed for target %d at %x", image.Target, piece.Address))
 			}
 		}
 	}

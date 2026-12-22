@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Watchdog0x/jabridge/internal/history"
 )
 
 const link390FirmwareEnv = "JABRIDGE_ENABLE_LINK390_CSR7_FIRMWARE"
@@ -155,13 +157,38 @@ var link390CSR7Target = csr7SingleTarget{validate: validateCSR7Connection, label
 
 // runCSR7SingleImageUpdate sends a one-file protocol-7 image to the endpoint
 // target.validate accepts, at that endpoint's own GNP address.
-func runCSR7SingleImageUpdate(ctx context.Context, backend csrExtendedBackend, image link390CSR7Image, phase, expectedIdentity string, checkpoint func(csrExtendedIdentity, string) error, progress func(uint32, uint32), target csr7SingleTarget) error {
+func runCSR7SingleImageUpdate(ctx context.Context, backend csrExtendedBackend, image link390CSR7Image, phase, expectedIdentity string, checkpoint func(csrExtendedIdentity, string) error, progress func(uint32, uint32), target csr7SingleTarget) (resultErr error) {
 	if backend == nil || checkpoint == nil || target.validate == nil || target.transferring == "" || target.committing == "" || len(image.Data) == 0 || image.Language != 0x409 || image.Preload < 1 || image.Preload > 10 || phase != "" && phase != target.transferring && phase != target.committing {
 		return fmt.Errorf("incomplete %s firmware plan", target.label)
 	}
 	if _, err := otaChunkCountForPayload(len(image.Data), 52, false); err != nil {
 		return err
 	}
+	var productID uint16
+	csrEvent := func(action string) history.Event {
+		event := history.Event{Component: "firmware", Action: action, USBProduct: productID}
+		if productID != 0 {
+			event.Connection = "usb"
+		}
+		return event
+	}
+	historyStage := "csr-prepare"
+	finish := history.Begin(csrEvent(historyStage))
+	nextStage := func(action string) {
+		if historyStage == action {
+			return
+		}
+		finish(nil)
+		historyStage = action
+		finish = history.Begin(csrEvent(historyStage))
+	}
+	defer func() {
+		if value := recover(); value != nil {
+			finish(history.ErrPanic)
+			panic(value)
+		}
+		finish(resultErr)
+	}()
 	connection, err := backend.Open(ctx)
 	if err != nil {
 		if connection.Close != nil {
@@ -180,9 +207,10 @@ func runCSR7SingleImageUpdate(ctx context.Context, backend csrExtendedBackend, i
 	if err := target.validate(connection); err != nil {
 		return err
 	}
+	productID = connection.Identity.PID
 	original := connection.Identity
 	if expectedIdentity != "" && expectedIdentity != extendedRecoveryIdentity(original) {
-		return errors.New("firmware recovery belongs to another USB device")
+		return firmwareHistoryError("identity-changed", errors.New("firmware recovery belongs to another USB device"))
 	}
 	wanted := fmt.Sprintf("%d.%d.%d", image.Version[0], image.Version[1], image.Version[2])
 	if original.Language != 0 && original.Language != image.Language {
@@ -195,14 +223,19 @@ func runCSR7SingleImageUpdate(ctx context.Context, backend csrExtendedBackend, i
 		if err := checkpoint(original, target.transferring); err != nil {
 			return err
 		}
-		session := &csrStageTransfer{io: connection.IO}
+		nextStage("csr-transfer")
+		session := &csrStageTransfer{io: connection.IO, onVerify: func() { nextStage("csr-verify") }}
 		stage := csrExtendedStage{Partition: 0, Image: image.Data, Version: image.Version, Address: connection.Address, ReportSize: connection.ReportSize, ChunkBytes: 52, Preload: image.Preload, Timeout: 30 * time.Second, Protocol7: true, Language: image.Language}
 		if err := session.transfer(ctx, stage, progress); err != nil {
+			if history.Classify(err) == "verify-failed" {
+				nextStage("csr-verify")
+			}
 			return fmt.Errorf("the %s transfer stopped; recovery record kept: %w", target.label, err)
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		nextStage("csr-commit")
 		if err := checkpoint(original, target.committing); err != nil {
 			return err
 		}
@@ -216,6 +249,7 @@ func runCSR7SingleImageUpdate(ctx context.Context, backend csrExtendedBackend, i
 		return err
 	}
 	connection.Close = nil
+	nextStage("csr-reattach")
 	// This is Jabridge's verification window, not a vendor settling delay.
 	verify, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
@@ -230,11 +264,14 @@ func runCSR7SingleImageUpdate(ctx context.Context, backend csrExtendedBackend, i
 		return err
 	}
 	after := connection.Identity
-	if after.PID != original.PID || after.Port != original.Port || after.Serial != original.Serial || after.Variant != original.Variant || after.Version != wanted {
-		return errors.New("firmware commit is unconfirmed: runtime identity or firmware version does not match; recovery record kept")
+	if after.PID != original.PID || after.Port != original.Port || after.Serial != original.Serial || after.Variant != original.Variant {
+		return firmwareHistoryError("identity-changed", errors.New("firmware commit is unconfirmed: runtime identity or firmware version does not match; recovery record kept"))
+	}
+	if after.Version != wanted {
+		return firmwareHistoryError("version-mismatch", errors.New("firmware commit is unconfirmed: runtime identity or firmware version does not match; recovery record kept"))
 	}
 	if after.Language != 0 && after.Language != image.Language {
-		return errors.New("firmware language readback does not match; recovery record kept")
+		return firmwareHistoryError("version-mismatch", errors.New("firmware language readback does not match; recovery record kept"))
 	}
 	return nil
 }

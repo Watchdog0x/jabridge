@@ -58,7 +58,7 @@ func awaitCSRReattach(ctx context.Context, original USBDevice, wanted string, st
 					continue
 				}
 				if original.Serial != "" && device.Serial != original.Serial {
-					return errors.New("reconnected firmware target has a different serial identity")
+					return firmwareHistoryError("identity-changed", errors.New("reconnected firmware target has a different serial identity"))
 				}
 				returned = true
 				readTimeout := time.Second
@@ -73,7 +73,7 @@ func awaitCSRReattach(ctx context.Context, original USBDevice, wanted string, st
 					continue
 				}
 				if version != wanted {
-					return fmt.Errorf("installed firmware reads %s, expected %s", version, wanted)
+					return firmwareHistoryError("version-mismatch", fmt.Errorf("installed firmware reads %s, expected %s", version, wanted))
 				}
 				fmt.Printf("Firmware %s installed and read back from the selected USB port.\n", version)
 				return nil
@@ -115,7 +115,7 @@ func confirmCSRCommitRecord(previous firmwareRecoveryState, attachment string, r
 		return false, fmt.Errorf("%w: firmware target has no captured attachment", errCSRCommitUnconfirmed)
 	}
 	if attachment == previous.TargetIdentitySHA256 {
-		return false, fmt.Errorf("%w and the device has not reconnected since; no commands were repeated; reconnect USB and run the same install again", errCSRCommitUnconfirmed)
+		return false, firmwareHistoryError("recovery-required", fmt.Errorf("%w and the device has not reconnected since; no commands were repeated; reconnect USB and run the same install again", errCSRCommitUnconfirmed))
 	}
 	version, err := readVersion()
 	if err != nil {

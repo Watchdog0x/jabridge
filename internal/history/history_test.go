@@ -1,6 +1,7 @@
 package history
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,11 +56,164 @@ func TestHistorySurvivesFreshRecorderAndScrubsPrivateStrings(t *testing.T) {
 }
 
 func TestFirmwareStageHistoryOmitsPrivateValues(t *testing.T) {
-	for _, action := range []string{"dfu-enter", "dfu-runtime", "dfu-transfer", "dfu-verify", "sitel-plan", "sitel-identify", "sitel-enter", "sitel-wait-boot", "sitel-open-boot", "sitel-prepare", "sitel-restart-boot", "sitel-transfer", "sitel-verify", "sitel-start-runtime", "sitel-wait-runtime", "sitel-activate"} {
+	for _, action := range []string{"dfu-enter", "dfu-runtime", "dfu-transfer", "dfu-verify", "sitel-plan", "sitel-identify", "sitel-enter", "sitel-wait-boot", "sitel-open-boot", "sitel-prepare", "sitel-restart-boot", "sitel-transfer", "sitel-verify", "sitel-start-runtime", "sitel-wait-runtime", "sitel-activate", "csr-prepare", "csr-transfer", "csr-verify", "csr-commit", "csr-reattach"} {
 		event := sanitize(Event{Component: "firmware", Action: action, Phase: "observed", USBProduct: 0x0422, Connection: "usb", Setting: "PRIVATE_SERIAL", Input: "PRIVATE_BYTES"})
 		if event.Component != "firmware" || event.Action != action || event.Setting != "" || strings.Contains(event.Input, "PRIVATE") {
 			t.Fatal(event)
 		}
+	}
+}
+
+type testCodedError struct {
+	code string
+	text string
+	err  error
+}
+
+func (e testCodedError) Error() string {
+	if e.text != "" {
+		return e.text
+	}
+	if e.err != nil {
+		return e.err.Error()
+	}
+	return "coded error"
+}
+func (e testCodedError) Unwrap() error       { return e.err }
+func (e testCodedError) HistoryCode() string { return e.code }
+
+func TestFirmwareErrorCodesAllowlistAndScrubbing(t *testing.T) {
+	allowedCodes := []string{
+		"not-docked",
+		"device-busy",
+		"recovery-required",
+		"version-mismatch",
+		"identity-changed",
+		"opt-in-required",
+		"verify-failed",
+		"cancelled",
+	}
+	r, _ := testRecorder(t)
+	for _, code := range allowedCodes {
+		err := testCodedError{code: code, text: "PRIVATE_SERIAL /tmp/secret/path Jabra Engage 75"}
+		if got := Classify(err); got != code {
+			t.Fatalf("Classify(%q) = %q, want %q", code, got, code)
+		}
+		event := sanitize(Event{Component: "firmware", Action: "csr-verify", Phase: "error", USBProduct: 0x2517, Connection: "usb", Error: code})
+		if event.Error != code {
+			t.Fatalf("sanitize scrubbed allowed firmware error code %q -> %q", code, event.Error)
+		}
+		if err := r.Append(event); err != nil {
+			t.Fatalf("Append(%q): %v", code, err)
+		}
+		if !strings.Contains(Describe(event), "error="+code) {
+			t.Fatalf("Describe missing error=%s: %s", code, Describe(event))
+		}
+	}
+
+	// Unlisted or private HistoryCode values must never pass Classify or sanitize.
+	rejectedCodes := []string{
+		"other",
+		"PRIVATE_CODE",
+		"/dev/hidraw9",
+		"SN12345678",
+		"Jabra Engage 75",
+		"custom-firmware-error",
+		"not-docked extra",
+	}
+	for _, bad := range rejectedCodes {
+		err := testCodedError{code: bad, text: "PRIVATE_TEXT /home/user/fw.zip"}
+		if got := Classify(err); got != "failed" {
+			t.Fatalf("Classify(unlisted %q) = %q, want failed", bad, got)
+		}
+		event := sanitize(Event{Component: "firmware", Action: bad, Phase: "error", Error: bad})
+		if event.Action != "other" || event.Error != "other" {
+			t.Fatalf("sanitize leaked unlisted code %q: %+v", bad, event)
+		}
+		if err := r.Append(event); err != nil {
+			t.Fatalf("Append(bad %q): %v", bad, err)
+		}
+	}
+
+	// Verify no private text ever reached disk.
+	files, err := filepath.Glob(filepath.Join(r.Dir, "*.jsonl"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("history files = %v err=%v", files, err)
+	}
+	raw, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"PRIVATE", "/dev/hidraw9", "SN12345678", "Jabra Engage 75", "custom-firmware-error"} {
+		if strings.Contains(string(raw), secret) {
+			t.Fatalf("private or unlisted value %q reached disk:\n%s", secret, string(raw))
+		}
+	}
+}
+
+func TestClassifyPreservesFallbacksAndCancellationPrecedence(t *testing.T) {
+	// context.Canceled must win over any wrapped firmware HistoryCode.
+	canceledWrapped := fmt.Errorf("stopped: %w: %w", testCodedError{code: "not-docked", text: "headset not docked"}, context.Canceled)
+	if got := Classify(canceledWrapped); got != "cancelled" {
+		t.Fatalf("Classify(canceled+coded) = %q, want cancelled", got)
+	}
+	// An allowlisted HistoryCode must win over "cancelled"/"canceled" text fallbacks.
+	for _, tc := range []struct {
+		code string
+		text string
+	}{
+		{"not-docked", "operation cancelled because headset is not docked"},
+		{"verify-failed", "transfer canceled after verification failure"},
+	} {
+		if got := Classify(testCodedError{code: tc.code, text: tc.text}); got != tc.code {
+			t.Fatalf("Classify(coded %q with cancel text) = %q, want %q", tc.code, got, tc.code)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"cancelled-prompt", errors.New("firmware install cancelled"), "cancelled"},
+		{"dect-cancelled-prompt", errors.New("DECT firmware install cancelled"), "cancelled"},
+		{"canceled-us", errors.New("context canceled"), "cancelled"},
+		{"etimedout", unix.ETIMEDOUT, "timeout"},
+		{"timeout-text", errors.New("hidraw read timed out"), "timeout"},
+		{"disconnected-text", errors.New("device disconnected"), "disconnected"},
+		{"nak-text", errors.New("device returned NAK"), "device-rejected"},
+		{"permission-text", errors.New("permission denied"), "permission"},
+	} {
+		if got := Classify(tc.err); got != tc.want {
+			t.Fatalf("%s: Classify(%v) = %q, want %q", tc.name, tc.err, got, tc.want)
+		}
+	}
+}
+
+func TestSetActiveCapturesAndRestoresProcessRecorder(t *testing.T) {
+	r, _ := testRecorder(t)
+	restore := SetActive(r)
+	t.Cleanup(restore)
+	finish := Begin(Event{Component: "firmware", Action: "csr-prepare", USBProduct: 0x2517, Connection: "usb"})
+	finish(nil)
+	restore()
+	if active.Load() != nil {
+		t.Fatal("SetActive restore did not clear active recorder")
+	}
+	// Verify restore is idempotent and does not clobber a subsequent SetActive.
+	r2, _ := testRecorder(t)
+	restore2 := SetActive(r2)
+	t.Cleanup(restore2)
+	restore()
+	if active.Load() != r2 {
+		t.Fatal("second call to restore clobbered subsequent active recorder")
+	}
+	restore2()
+	events, skipped, err := r.Read(10)
+	if err != nil || skipped != 0 || len(events) != 2 {
+		t.Fatalf("events=%+v skipped=%d err=%v", events, skipped, err)
+	}
+	if events[0].Action != "csr-prepare" || events[0].Phase != "start" || events[1].Action != "csr-prepare" || events[1].Phase != "ok" {
+		t.Fatalf("unexpected events: %+v", events)
 	}
 }
 

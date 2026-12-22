@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/Watchdog0x/jabridge/internal/history"
 )
 
 // The extended driver uses 52 data bytes even on a 64-byte report. HID report
@@ -198,7 +200,7 @@ func validateExtendedConnection(connection csrExtendedConnection) error {
 // obtain user confirmation and hold the device lease. checkpoint must durably
 // record the archive/stage before the first destructive command of each stage.
 // A checkpoint is retained on every error; only the caller clears it on success.
-func runExtendedCSRUpdate(ctx context.Context, backend csrExtendedBackend, plan csrExtendedPlan, checkpoint func(int) error, progress func(int, uint32, uint32)) error {
+func runExtendedCSRUpdate(ctx context.Context, backend csrExtendedBackend, plan csrExtendedPlan, checkpoint func(int) error, progress func(int, uint32, uint32)) (resultErr error) {
 	if backend == nil || checkpoint == nil || (plan.Protocol != 16 && plan.Protocol != 17) || len(plan.Stages) == 0 || plan.Language == 0 || plan.Preload == 0 || plan.Preload > 10 {
 		return errors.New("incomplete extended CSR install plan")
 	}
@@ -221,6 +223,31 @@ func runExtendedCSRUpdate(ctx context.Context, backend csrExtendedBackend, plan 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	var productID uint16
+	csrEvent := func(action string) history.Event {
+		event := history.Event{Component: "firmware", Action: action, USBProduct: productID}
+		if productID != 0 {
+			event.Connection = "usb"
+		}
+		return event
+	}
+	historyStage := "csr-prepare"
+	finish := history.Begin(csrEvent(historyStage))
+	nextStage := func(action string) {
+		if historyStage == action {
+			return
+		}
+		finish(nil)
+		historyStage = action
+		finish = history.Begin(csrEvent(historyStage))
+	}
+	defer func() {
+		if value := recover(); value != nil {
+			finish(history.ErrPanic)
+			panic(value)
+		}
+		finish(resultErr)
+	}()
 	connection, err := backend.Open(ctx)
 	if err != nil {
 		if connection.Close != nil {
@@ -236,6 +263,7 @@ func runExtendedCSRUpdate(ctx context.Context, backend csrExtendedBackend, plan 
 	if err := validateExtendedConnection(connection); err != nil {
 		return err
 	}
+	productID = connection.Identity.PID
 	original := connection.Identity
 	for index, stage := range plan.Stages {
 		if err := ctx.Err(); err != nil {
@@ -247,11 +275,19 @@ func runExtendedCSRUpdate(ctx context.Context, backend csrExtendedBackend, plan 
 		if err := checkpoint(index); err != nil {
 			return err
 		}
+		nextStage("csr-transfer")
 		session := &csrStageTransfer{io: connection.IO}
-		for _, image := range stage.Images {
+		for imageIdx, image := range stage.Images {
 			imgVersion := image.Version
 			if imgVersion == ([3]byte{}) {
 				imgVersion = plan.Version
+			}
+			if imageIdx == len(stage.Images)-1 {
+				session.onVerify = func() { nextStage("csr-verify") }
+				session.onVerifyFail = nil
+			} else {
+				session.onVerify = nil
+				session.onVerifyFail = func() { nextStage("csr-verify") }
 			}
 			transfer := csrExtendedStage{Partition: image.Partition, Image: image.Data, Version: imgVersion, Address: connection.Address, ReportSize: connection.ReportSize, ChunkBytes: extendedCSRChunkBytes, Preload: plan.Preload, Timeout: 30 * time.Second, SplitLanguage: image.SplitLanguage, Language: plan.Language}
 			if err := session.transfer(ctx, transfer, func(sent, total uint32) {
@@ -259,9 +295,13 @@ func runExtendedCSRUpdate(ctx context.Context, backend csrExtendedBackend, plan 
 					progress(index, sent, total)
 				}
 			}); err != nil {
+				if history.Classify(err) == "verify-failed" {
+					nextStage("csr-verify")
+				}
 				return fmt.Errorf("stage %d transfer: %w", index+1, err)
 			}
 		}
+		nextStage("csr-commit")
 		session.events = nil
 		session.sent, session.total = 0, 1 // no image events may complete a commit
 		if err := session.command(ctx, OtaOpDfuFromSquif, nil); err != nil {
@@ -289,6 +329,7 @@ func runExtendedCSRUpdate(ctx context.Context, backend csrExtendedBackend, plan 
 			return err
 		}
 		connection.Close = nil
+		nextStage("csr-reattach")
 		reconnect, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		connection, err = backend.Reconnect(reconnect, before)
 		cancel()
@@ -300,17 +341,17 @@ func runExtendedCSRUpdate(ctx context.Context, backend csrExtendedBackend, plan 
 		}
 		after := connection.Identity
 		if after.Attachment == before.Attachment || after.Port != original.Port || after.PID != original.PID || after.Serial != original.Serial || after.Variant != original.Variant {
-			return errors.New("updated device did not return with the selected identity")
+			return firmwareHistoryError("identity-changed", errors.New("updated device did not return with the selected identity"))
 		}
 		wanted := fmt.Sprintf("%d.%d.%d", plan.Version[0], plan.Version[1], plan.Version[2])
 		if stage.Kind == "language" {
 			wanted = before.Version
 		}
 		if after.Version != wanted || after.Language != plan.Language {
-			return fmt.Errorf("stage %d readback does not match expected firmware %s and language 0x%04x", index+1, wanted, plan.Language)
+			return firmwareHistoryError("version-mismatch", fmt.Errorf("stage %d readback does not match expected firmware %s and language 0x%04x", index+1, wanted, plan.Language))
 		}
 		if stage.Kind == "language" && stage.TunesVersion != "" && (after.TunesVersion != "" || before.TunesVersion != "") && after.TunesVersion != stage.TunesVersion {
-			return fmt.Errorf("stage %d readback tunes version %s does not match expected %s", index+1, after.TunesVersion, stage.TunesVersion)
+			return firmwareHistoryError("version-mismatch", fmt.Errorf("stage %d readback tunes version %s does not match expected %s", index+1, after.TunesVersion, stage.TunesVersion))
 		}
 	}
 	return nil

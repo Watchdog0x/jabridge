@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Watchdog0x/jabridge/internal/history"
 )
 
 // ── Legacy CSR/GNP protocol constants ───────────────────────────────────
@@ -658,6 +660,10 @@ func (u *CsrOtaUpdater) preloadCount() int {
 //  5. wait verifyStatus event
 //  6. writeSoftwareVersion        → wait ACK
 func (u *CsrOtaUpdater) flashPartition(p OtaPartition, version [3]byte) error {
+	return u.flashPartitionWithHooks(p, version, nil, nil)
+}
+
+func (u *CsrOtaUpdater) flashPartitionWithHooks(p OtaPartition, version [3]byte, onVerifyStart, onVerifyFail func()) error {
 	count, err := otaChunkCount(len(p.Data), u.reportSize, false)
 	if err != nil {
 		return fmt.Errorf("partition %d: %w", p.ID, err)
@@ -725,17 +731,29 @@ func (u *CsrOtaUpdater) flashPartition(p OtaPartition, version [3]byte) error {
 	// it encounters while looking for verifyStatus (opcode 0x1c).
 
 	// Step 5: wait verifyStatus (must be 0)
+	if onVerifyStart != nil {
+		onVerifyStart()
+	}
 	vs, err := u.waitEvent(OtaEventVerifyStatus, u.opts.VerifyTimeout)
 	if err != nil {
+		if onVerifyFail != nil {
+			onVerifyFail()
+		}
 		return fmt.Errorf("partition %d verifyStatus: %w", p.ID, err)
 	}
 	if len(vs) == 0 || vs[0] != 0x00 {
-		return fmt.Errorf("partition %d verifyStatus failed: %x", p.ID, vs)
+		if onVerifyFail != nil {
+			onVerifyFail()
+		}
+		return firmwareHistoryError("verify-failed", fmt.Errorf("partition %d verifyStatus failed: %x", p.ID, vs))
 	}
 
 	// Step 6: writeSoftwareVersion
 	s6 := u.nextSeq()
 	if err := u.sendCmdSeq(s6, buildCommandFull(src, s6, GnpClassCsrOta, OtaOpWriteFwVersion, []byte{version[0], version[1], version[2]}, sz)); err != nil {
+		if onVerifyFail != nil {
+			onVerifyFail()
+		}
 		return fmt.Errorf("partition %d writeSoftwareVersion: %w", p.ID, err)
 	}
 
@@ -751,7 +769,32 @@ func (u *CsrOtaUpdater) flashPartition(p OtaPartition, version [3]byte) error {
 //	#!#!#!# Transfer complete -- wait for device detach..
 //	#!#!#!# Device detached
 //	#!#!#!# Device re-attached: Jabra Evolve2 85 1.5.7
-func (u *CsrOtaUpdater) FlashAll(partitions []OtaPartition, version [3]byte) error {
+func (u *CsrOtaUpdater) FlashAll(partitions []OtaPartition, version [3]byte) (resultErr error) {
+	csrEvent := func(action string) history.Event {
+		event := history.Event{Component: "firmware", Action: action, USBProduct: u.targetPID}
+		if u.targetPID != 0 {
+			event.Connection = "usb"
+		}
+		return event
+	}
+	stage := "csr-prepare"
+	finish := history.Begin(csrEvent(stage))
+	nextStage := func(action string) {
+		if stage == action {
+			return
+		}
+		finish(nil)
+		stage = action
+		finish = history.Begin(csrEvent(stage))
+	}
+	defer func() {
+		if value := recover(); value != nil {
+			finish(history.ErrPanic)
+			panic(value)
+		}
+		finish(resultErr)
+	}()
+
 	// Validate the whole transfer before even the init commands. Checking only
 	// inside flashPartition could modify earlier partitions before rejecting one.
 	if len(partitions) == 0 {
@@ -770,12 +813,20 @@ func (u *CsrOtaUpdater) FlashAll(partitions []OtaPartition, version [3]byte) err
 	if err := u.runOtaInit(); err != nil {
 		return fmt.Errorf("OTA init: %w", err)
 	}
-	for _, p := range partitions {
-		err := u.flashPartition(p, version)
+	nextStage("csr-transfer")
+	for idx, p := range partitions {
+		var onVerifyStart, onVerifyFail func()
+		if idx == len(partitions)-1 {
+			onVerifyStart = func() { nextStage("csr-verify") }
+		} else {
+			onVerifyFail = func() { nextStage("csr-verify") }
+		}
+		err := u.flashPartitionWithHooks(p, version, onVerifyStart, onVerifyFail)
 		if err != nil {
 			return err
 		}
 	}
+	nextStage("csr-commit")
 	if u.recordCommit != nil {
 		if err := u.recordCommit(); err != nil {
 			return fmt.Errorf("record firmware commit: %w", err)
@@ -809,6 +860,7 @@ func (u *CsrOtaUpdater) FlashAll(partitions []OtaPartition, version [3]byte) err
 	if u.opts.ReattachWait <= 0 {
 		return commitErr
 	}
+	nextStage("csr-reattach")
 	return u.verifyReattach()
 }
 

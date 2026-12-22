@@ -139,7 +139,11 @@ func (p *PreparedInstall) Install() (err error) {
 	defer func() {
 		if value := recover(); value != nil {
 			if failure, ok := value.(commandFailure); ok {
-				err = errors.New(failure.message)
+				if failure.err != nil {
+					err = failure.err
+				} else {
+					err = errors.New(failure.message)
+				}
 				return
 			}
 			panic(value)

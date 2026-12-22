@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -77,5 +79,35 @@ func TestVendorControlCandidatesRequireBidirectionalVendorReports(t *testing.T) 
 	got := vendorControlCandidates(reports)
 	if len(got) != 1 || !strings.Contains(got[0], "report 2") || !strings.Contains(got[0], "input=33") || !strings.Contains(got[0], "pages=ff00") {
 		t.Fatalf("candidates = %#v", got)
+	}
+}
+
+func TestWriteHistoryReportRendersFirmwareStagesAndErrorCodes(t *testing.T) {
+	stateDir := t.TempDir()
+	t.Setenv("STATE_DIRECTORY", stateDir)
+	recorder := &history.Recorder{Dir: filepath.Join(stateDir, "history")}
+	for _, event := range []history.Event{
+		{Component: "firmware", Action: "sitel-identify", Phase: "error", Operation: 1, USBProduct: 0x1113, Connection: "usb", Error: "not-docked"},
+		{Component: "firmware", Action: "csr-verify", Phase: "error", Operation: 2, USBProduct: 0x2517, Connection: "usb", Error: "verify-failed"},
+		{Component: "firmware", Action: "csr-reattach", Phase: "error", Operation: 3, USBProduct: 0x2517, Connection: "usb", Error: "version-mismatch"},
+	} {
+		if err := recorder.Append(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	writeHistoryReport(&out)
+	text := out.String()
+	for _, want := range []string{
+		"firmware/sitel-identify error",
+		"usb=0b0e:1113 connection=usb error=not-docked",
+		"firmware/csr-verify error",
+		"usb=0b0e:2517 connection=usb error=verify-failed",
+		"firmware/csr-reattach error",
+		"usb=0b0e:2517 connection=usb error=version-mismatch",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("writeHistoryReport missing %q in:\n%s", want, text)
+		}
 	}
 }

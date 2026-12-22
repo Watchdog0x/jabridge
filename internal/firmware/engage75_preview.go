@@ -54,10 +54,10 @@ func extractEngage75Options(args []string) ([]string, engage75PreviewOptions, er
 			return nil, options, err
 		}
 		if Engage75Compatibility != "enabled" {
-			return nil, options, errors.New("engage 75 compatibility preview is disabled in this build")
+			return nil, options, firmwareHistoryError("opt-in-required", errors.New("engage 75 compatibility preview is disabled in this build"))
 		}
 		if !accepted {
-			return nil, options, fmt.Errorf("engage 75 preview also requires %s", HardwareWriteFlag)
+			return nil, options, firmwareHistoryError("opt-in-required", fmt.Errorf("engage 75 preview also requires %s", HardwareWriteFlag))
 		}
 	}
 	return remaining, options, nil
@@ -113,7 +113,10 @@ func bindEngage75Transition(previous, next USBDevice, selected engage75SelectedI
 // serial does not prove an unobservable same-model swap has not happened. Even
 // within one execution, the user must leave the headset docked throughout.
 func runEngage75Preview(ctx context.Context, backend engage75PreviewBackend, device USBDevice, archive *sitelDECTArchive, digest string, store engage75PreviewStore, progress func(byte, int, int)) (resultErr error) {
-	if Engage75Compatibility != "enabled" || requireHardwareWrites() != nil || backend == nil || store.pending == nil || store.recovery == nil || !validEngage75Digest(digest) || archive == nil || archive.Engage75 == nil || archive.Manifest.ProductName != "Jabra_Engage_75" || archive.Manifest.Version != "5.20.1" {
+	if Engage75Compatibility != "enabled" || requireHardwareWrites() != nil {
+		return firmwareHistoryError("opt-in-required", errors.New("engage 75 preview is not authorized or its plan is incomplete"))
+	}
+	if backend == nil || store.pending == nil || store.recovery == nil || !validEngage75Digest(digest) || archive == nil || archive.Engage75 == nil || archive.Manifest.ProductName != "Jabra_Engage_75" || archive.Manifest.Version != "5.20.1" {
 		return errors.New("engage 75 preview is not authorized or its plan is incomplete")
 	}
 	if err := archive.validate(); err != nil {

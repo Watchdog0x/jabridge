@@ -19,7 +19,7 @@ const CSRLanguageAcknowledgement = "I_ACCEPT_UNTESTED_LANGUAGE_UPDATE"
 
 func checkCSRLanguageOptIn() error {
 	if os.Getenv(CSRLanguageEnv) != CSRLanguageAcknowledgement {
-		return fmt.Errorf("voice language installation is experimental; testing requires %s=%s", CSRLanguageEnv, CSRLanguageAcknowledgement)
+		return firmwareHistoryError("opt-in-required", fmt.Errorf("voice language installation is experimental; testing requires %s=%s", CSRLanguageEnv, CSRLanguageAcknowledgement))
 	}
 	return nil
 }
@@ -240,10 +240,10 @@ func installCSRLanguageChecked(path string, language uint16, accepted bool, vali
 	phase, sourceAttachment, identity := "", "", ""
 	if transfer.Recovery {
 		if previousErr != nil || previous.CSRLanguage == nil || previous.Language != language || previous.CSRLanguage.TuneVersion != csrTuneVersionString(plan.TuneVersion) || previous.Protocol != 17 || previous.RuntimePID != device.ProductID {
-			return errors.New("unfinished update needs its original command, language and archive")
+			return firmwareHistoryError("recovery-required", errors.New("unfinished update needs its original command, language and archive"))
 		}
 		if previous.USBPort != filepath.Base(device.SysPath) {
-			return errors.New("reconnect the headset to its original USB port")
+			return firmwareHistoryError("recovery-required", errors.New("reconnect the headset to its original USB port"))
 		}
 		phase, sourceAttachment, identity = previous.Phase, previous.CSRLanguage.SourceAttachment, previous.TargetIdentitySHA256
 	}
@@ -258,7 +258,7 @@ func installCSRLanguageChecked(path string, language uint16, accepted bool, vali
 	}
 	if observed.Identity.Version != plan.Firmware {
 		_ = observed.Close()
-		return errors.New("voice language package must match the installed main firmware")
+		return firmwareHistoryError("version-mismatch", errors.New("voice language package must match the installed main firmware"))
 	}
 	if !readOnlyRecovery {
 		capabilities, profileErr := firmwareModelCatalog.Lookup(ctx, observed.Identity.PID, formatCSRVariantType(observed.Identity.Variant), observed.Identity.Version)
@@ -292,7 +292,7 @@ func installCSRLanguageChecked(path string, language uint16, accepted bool, vali
 			fmt.Fprintln(os.Stderr, "An earlier commit is unconfirmed. This retry will only read and verify the headset.")
 		}
 		if !confirmFirmwareAction(os.Stdin, os.Stderr, confirmation) {
-			return errors.New("voice language update cancelled")
+			return firmwareHistoryError("cancelled", errors.New("voice language update cancelled"))
 		}
 	}
 	if validateTarget != nil {

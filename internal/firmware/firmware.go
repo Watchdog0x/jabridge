@@ -68,7 +68,7 @@ var UserAgent = "Jabridge/" + buildinfo.Version + " (+https://github.com/Watchdo
 
 func requireHardwareWrites() error {
 	if !commandLineRiskAccepted.Load() && os.Getenv(HardwareWriteEnv) != HardwareWriteAck {
-		return fmt.Errorf("firmware installation requires the explicit %s option", HardwareWriteFlag)
+		return firmwareHistoryError("opt-in-required", fmt.Errorf("firmware installation requires the explicit %s option", HardwareWriteFlag))
 	}
 	return nil
 }
@@ -1203,7 +1203,11 @@ func Run(args []string) (err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			if failure, ok := recovered.(commandFailure); ok {
-				err = errors.New(failure.message)
+				if failure.err != nil {
+					err = failure.err
+				} else {
+					err = errors.New(failure.message)
+				}
 				return
 			}
 			panic(recovered)
@@ -1760,7 +1764,7 @@ func cmdInstallForSelection(args []string, validateTarget func() error, expected
 		die("firmware install: %v", err)
 	}
 	if !accepted && !term.IsTerminal(int(os.Stdin.Fd())) {
-		die("firmware install needs interactive confirmation; run it in a terminal or use %s for deliberate automation", HardwareWriteFlag)
+		dieCoded("opt-in-required", "firmware install needs interactive confirmation; run it in a terminal or use %s for deliberate automation", HardwareWriteFlag)
 	}
 	if language != 0 {
 		if wireless != nil {
@@ -1772,7 +1776,7 @@ func cmdInstallForSelection(args []string, validateTarget func() error, expected
 		return
 	}
 	if previous, err := loadFirmwareRecoveryState(); err == nil && previous.CSRLanguage != nil {
-		die("unfinished voice language update found; run the original --language command with the same archive to recover")
+		dieCoded("recovery-required", "unfinished voice language update found; run the original --language command with the same archive to recover")
 	}
 	lock, err := acquireFirmwareInstallLock()
 	if err != nil {
@@ -1785,7 +1789,7 @@ func cmdInstallForSelection(args []string, validateTarget func() error, expected
 	}
 	defer func() { _ = snapshot.Close() }()
 	if expectedDigest != "" && snapshot.digest != expectedDigest {
-		die("firmware file changed after selection; select it again")
+		dieCoded("identity-changed", "firmware file changed after selection; select it again")
 	}
 	path = snapshot.path
 	if preview {
@@ -1796,7 +1800,7 @@ func cmdInstallForSelection(args []string, validateTarget func() error, expected
 	}
 	if validateTarget != nil {
 		if err := validateTarget(); err != nil {
-			die("firmware target changed: %v", err)
+			dieCoded("identity-changed", "firmware target changed: %v", err)
 		}
 	}
 	format, err := detectFormat(path)
@@ -1889,12 +1893,12 @@ func cmdInstallForSelection(args []string, validateTarget func() error, expected
 	port := filepath.Base(device.SysPath)
 	previous, previousErr := loadFirmwareRecoveryState()
 	if previousErr == nil && previous.USBPort != "" && previous.USBPort != port {
-		die("reconnect the device to its original USB port for recovery")
+		dieCoded("recovery-required", "reconnect the device to its original USB port for recovery")
 	}
 	if transfer.Recovery && previousErr == nil && previous.Phase == csrOTACommitting && protocol == 7 && !isLink390BinaryManifest(manifest) && !isCSR7HeadsetBinaryManifest(manifest) {
 		if validateTarget != nil {
 			if err := validateTarget(); err != nil {
-				die("firmware target changed: %v", err)
+				dieCoded("identity-changed", "firmware target changed: %v", err)
 			}
 		}
 		// A commit may already have taken effect. Check before replaying it.
@@ -1933,12 +1937,12 @@ func cmdInstallForSelection(args []string, validateTarget func() error, expected
 			}
 		}
 		if !confirmFirmwareAction(os.Stdin, os.Stderr, confirmation) {
-			die("firmware install cancelled")
+			dieCoded("cancelled", "firmware install cancelled")
 		}
 	}
 	if validateTarget != nil {
 		if err := validateTarget(); err != nil {
-			die("firmware target changed: %v", err)
+			dieCoded("identity-changed", "firmware target changed: %v", err)
 		}
 	}
 	fmt.Fprintln(os.Stderr, "WARNING: experimental firmware transfer accepted by the user.")
@@ -1959,7 +1963,7 @@ func cmdInstallForSelection(args []string, validateTarget func() error, expected
 		err = flashBoundExtendedCSR(snapshot, device, protocol, func(identity csrExtendedIdentity) error {
 			fingerprint := extendedRecoveryIdentity(identity)
 			if previousErr == nil && ((previous.TargetIdentitySHA256 != "" && previous.TargetIdentitySHA256 != fingerprint) || (previous.Language != 0 && previous.Language != identity.Language) || (previous.Protocol != 0 && previous.Protocol != protocol)) {
-				return errors.New("unfinished firmware transfer belongs to a different device, language or protocol")
+				return firmwareHistoryError("identity-changed", errors.New("unfinished firmware transfer belongs to a different device, language or protocol"))
 			}
 			transfer.State.TargetIdentitySHA256 = fingerprint
 			transfer.State.Language = identity.Language
@@ -2158,10 +2162,45 @@ func versionsOf(rs []Release) []string {
 
 type commandFailure struct {
 	message string
+	err     error
 }
 
+type wrappedCommandError struct {
+	message string
+	causes  []error
+}
+
+func (e *wrappedCommandError) Error() string   { return e.message }
+func (e *wrappedCommandError) Unwrap() []error { return e.causes }
+
 func die(format string, args ...any) {
-	panic(commandFailure{message: fmt.Sprintf(format, args...)})
+	msg := fmt.Sprintf(format, args...)
+	var causes []error
+	for _, arg := range args {
+		if err, ok := arg.(error); ok && err != nil {
+			causes = append(causes, err)
+		}
+	}
+	var err error
+	if len(causes) > 0 {
+		err = &wrappedCommandError{message: msg, causes: causes}
+	}
+	panic(commandFailure{message: msg, err: err})
+}
+
+func dieCoded(code, format string, args ...any) {
+	msg := fmt.Sprintf(format, args...)
+	var causes []error
+	for _, arg := range args {
+		if err, ok := arg.(error); ok && err != nil {
+			causes = append(causes, err)
+		}
+	}
+	base := errors.New(msg)
+	if len(causes) > 0 {
+		base = &wrappedCommandError{message: msg, causes: causes}
+	}
+	panic(commandFailure{message: msg, err: firmwareHistoryError(code, base)})
 }
 
 // flashBoundCSR consumes only sealed bytes and the captured USB attachment.
