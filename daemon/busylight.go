@@ -698,6 +698,9 @@ func (c *BusylightController) applyBestEffortLocked() error {
 			}
 			delete(c.litTargets, stale)
 			delete(c.staleRetries, stale)
+			if c.hasTarget && stale == c.currentTarget {
+				c.lightOn = false
+			}
 			c.mu.Unlock()
 			continue
 		}
@@ -722,38 +725,41 @@ func (c *BusylightController) applyBestEffortLocked() error {
 		c.inFlight = false
 		sameGen := c.targetGen == writeGen
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "[busylight] GNP error: %v\n", err)
 			if !sameGen {
 				// Stale generation write failed after target changed; do not
 				// penalize the new active target's retry schedule.
 				lastErr = err
 				c.mu.Unlock()
+				fmt.Fprintf(os.Stderr, "[busylight] GNP error: %v\n", err)
 				continue
 			}
 			// Never corrupt confirmed lightOn on a failed forced write; syncDirty
 			// stays set (or lightOn != desiredOn) so retries and OFF still run.
 			c.recordFailureLocked(c.now())
 			c.mu.Unlock()
+			fmt.Fprintf(os.Stderr, "[busylight] GNP error: %v\n", err)
 			return err
 		}
 
 		c.recordWriteSuccessLocked(writeTarget, writeHasTarget, writeGen, want)
+		logAuto := false
 		if sameGen {
 			c.resetRetryLocked()
-			if mode == BusylightAuto {
-				if want {
-					fmt.Fprintf(os.Stderr, "[busylight] auto ON — call from %s\n", inCallApp)
-				} else {
-					fmt.Fprintln(os.Stderr, "[busylight] auto OFF — call ended")
-				}
-			}
+			logAuto = mode == BusylightAuto
 		}
 		after := c.now()
-		if c.closed || (!c.activeDueLocked(after) && !c.staleDueLocked(after)) {
-			c.mu.Unlock()
+		done := c.closed || (!c.activeDueLocked(after) && !c.staleDueLocked(after))
+		c.mu.Unlock()
+		if logAuto {
+			if want {
+				fmt.Fprintf(os.Stderr, "[busylight] auto ON — call from %s\n", inCallApp)
+			} else {
+				fmt.Fprintln(os.Stderr, "[busylight] auto OFF — call ended")
+			}
+		}
+		if done {
 			return lastErr
 		}
-		c.mu.Unlock()
 	}
 	return lastErr
 }
@@ -778,6 +784,16 @@ func (c *BusylightController) recordWriteSuccessLocked(
 		c.untargetedLit = false
 	} else if c.targetGen == writeGen {
 		c.untargetedLit = want
+	} else if !c.detached {
+		if want {
+			c.untargetedLit = true
+			if c.hasTarget {
+				c.lightOn = true
+				c.syncDirty = true
+			}
+		} else {
+			c.untargetedLit = false
+		}
 	}
 	if c.targetGen == writeGen {
 		c.lightOn = want

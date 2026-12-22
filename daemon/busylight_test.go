@@ -797,21 +797,30 @@ type busylightTestFunc func(on bool) error
 func (f busylightTestFunc) SetBusylight(on bool) error { return f(on) }
 
 type perTargetMockSender struct {
-	mu           sync.Mutex
-	calls        []targetedCall
-	untargeted   []bool
-	errByTarget  map[BusylightTarget]error
-	blockTarget  BusylightTarget
-	blockOff     bool
-	blockStarted chan struct{}
-	blockRelease chan struct{}
-	blockedOnce  bool
+	mu              sync.Mutex
+	calls           []targetedCall
+	untargeted      []bool
+	errByTarget     map[BusylightTarget]error
+	blockTarget     BusylightTarget
+	blockOff        bool
+	blockUntargeted bool
+	blockStarted    chan struct{}
+	blockRelease    chan struct{}
+	blockedOnce     bool
 }
 
 func (m *perTargetMockSender) SetBusylight(on bool) error {
 	m.mu.Lock()
 	m.untargeted = append(m.untargeted, on)
+	shouldBlock := m.blockUntargeted && !m.blockedOnce && m.blockRelease != nil && on
+	if shouldBlock {
+		m.blockedOnce = true
+	}
 	m.mu.Unlock()
+	if shouldBlock {
+		m.blockStarted <- struct{}{}
+		<-m.blockRelease
+	}
 	return nil
 }
 
@@ -1359,5 +1368,147 @@ func TestBusylightManualOnMidWriteDetachPreservesFallbackBackoff(t *testing.T) {
 	}
 	if ctrl.RetryDue() {
 		t.Fatal("manual ON bypassed 2s detach fallback backoff")
+	}
+}
+
+func TestBusylightStaleOffCompletingAfterFallbackClearsLightOnAndReconciles(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dongle := BusylightTarget{ID: 1, Instance: "dongle-1"}
+		hsH := BusylightTarget{ID: 2, Instance: "hs-h"}
+		onlyDongle := map[BusylightTarget]bool{dongle: true}
+		both := map[BusylightTarget]bool{dongle: true, hsH: true}
+
+		sender := &perTargetMockSender{
+			errByTarget:  map[BusylightTarget]error{},
+			blockTarget:  dongle,
+			blockOff:     true,
+			blockStarted: make(chan struct{}, 1),
+		}
+		ctrl := NewBusylightController(sender)
+		defer ctrl.Shutdown()
+
+		// Dongle D is lit during active call.
+		ctrl.UpdateTargets(dongle, true, onlyDongle, false)
+		ctrl.OnCallStateChange(pipewire.CallState{InCall: true, AppName: "Zoom"})
+		if !ctrl.IsOn() {
+			t.Fatal("dongle D should be ON")
+		}
+
+		// Headset H attaches: D:OFF fails once (backed off 2s), H:ON succeeds.
+		sender.mu.Lock()
+		sender.errByTarget[dongle] = errors.New("dongle busy")
+		sender.mu.Unlock()
+		ctrl.UpdateTargets(hsH, true, both, true)
+		ctrl.Sync()
+
+		// Arm blocking on the D:OFF retry at 2s.
+		blockRelease := make(chan struct{})
+		var releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(blockRelease) }) }
+		defer release()
+		sender.mu.Lock()
+		delete(sender.errByTarget, dongle)
+		sender.blockedOnce = false
+		sender.blockRelease = blockRelease
+		sender.mu.Unlock()
+
+		time.Sleep(2 * time.Second)
+		syncDone := make(chan struct{})
+		go func() {
+			defer close(syncDone)
+			ctrl.Sync()
+		}()
+		<-sender.blockStarted
+
+		// While D:OFF is in flight, headset H detaches so D becomes the active fallback.
+		// UpdateTargets restores lightOn = litTargets[D] (true); then D:OFF completes.
+		ctrl.UpdateTargets(dongle, true, onlyDongle, false)
+		release()
+		<-syncDone
+
+		// D:OFF completion must have cleared lightOn and immediately reconciled D:ON
+		// so dongle D is physically ON instead of stuck physically OFF while reporting ON.
+		if !ctrl.IsOn() {
+			t.Fatal("active fallback dongle D did not reconcile back ON after in-flight D:OFF completed")
+		}
+		calls, _ := sender.snapshot()
+		want := []targetedCall{
+			{dongle, true},
+			{dongle, false}, // failed once
+			{hsH, true},
+			{dongle, false}, // stale retry completed after H detached
+			{dongle, true},  // reconciled back ON!
+		}
+		if len(calls) != len(want) {
+			t.Fatalf("calls = %+v, want %+v", calls, want)
+		}
+		for i := range want {
+			if calls[i] != want[i] {
+				t.Fatalf("calls[%d] = %+v, want %+v (all=%+v)", i, calls[i], want[i], calls)
+			}
+		}
+	})
+}
+
+func TestBusylightUntargetedOnDuringFirstDiscoveryStillTurnsOffWhenCallEnds(t *testing.T) {
+	hsA := BusylightTarget{ID: 2, Instance: "hs-a"}
+	onlyA := map[BusylightTarget]bool{hsA: true}
+
+	blockRelease := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(blockRelease) }) }
+	sender := &perTargetMockSender{
+		errByTarget:     map[BusylightTarget]error{},
+		blockUntargeted: true,
+		blockStarted:    make(chan struct{}, 1),
+		blockRelease:    blockRelease,
+	}
+	ctrl := NewBusylightControllerWithOptions(sender, BusylightOptions{Holdoff: 0})
+	defer ctrl.Shutdown()
+	defer release()
+
+	// Empty BusylightTargetResolver init (hasTargetTrack=true, hasTarget=false, detached=true),
+	// manual Off mode, and an active call.
+	ctrl.UpdateTargets(BusylightTarget{}, false, nil, false)
+	if err := ctrl.SetMode(BusylightOff); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.UpdateCallState(pipewire.CallState{InCall: true, AppName: "Teams"})
+
+	// Switch to Auto: starts untargeted SetBusylight(true) which lights newly plugged-in A.
+	done := make(chan error, 1)
+	go func() {
+		done <- ctrl.SetMode(BusylightAuto)
+	}()
+
+	select {
+	case <-sender.blockStarted:
+	case <-time.After(time.Second):
+		t.Fatal("untargeted SetBusylight(true) did not start")
+	}
+
+	// Before untargeted ON returns, watchState discovers A (bumping targetGen) and the call ends.
+	ctrl.UpdateTargets(hsA, true, onlyA, true)
+	ctrl.UpdateCallState(pipewire.CallState{InCall: false})
+	release()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("SetMode(Auto) err = %v, want nil", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("SetMode(Auto) did not finish")
+	}
+
+	if ctrl.IsOn() {
+		t.Fatal("light remained ON after call ended during first-discovery untargeted ON")
+	}
+	calls, untargeted := sender.snapshot()
+	if len(untargeted) != 2 || untargeted[0] || !untargeted[1] {
+		t.Fatalf("untargeted calls = %v, want [false(manual-off) true(auto-on)]", untargeted)
+	}
+	if len(calls) != 1 || calls[0] != (targetedCall{hsA, false}) {
+		t.Fatalf("targeted calls = %+v, want [hs-a:off] cleanup", calls)
 	}
 }
