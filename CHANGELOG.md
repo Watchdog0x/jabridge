@@ -1,5 +1,42 @@
 # Changelog
 
+## 1.12.1 (2026-12-27)
+
+Enable Link 390 `0b0e:2e50` and `0b0e:2e51` dual mode Bluetooth pairing (#113),
+enable default firmware updates for Link 390 dongles and Engage 65 headsets
+with DECT empty USB serial fallback and clearer opt in wording (#112), and add
+privacy safe firmware stage history and structured error codes in debug reports
+(#110).
+
+Enable Link 390 USB IDs `0b0e:2e50` and `0b0e:2e51` for pairing list reads,
+bound dual mode Bluetooth search, and fresh headset pairing by default matching
+`0b0e:2e56` (#113, related to #111). Keep remembered device connect,
+disconnect, and forget, and factory reset disabled, gate TUI visibility on the
+daemon's advertised `searchConnect` permission, and add explicit diagnostic
+policy text and `jabridge models` entries for both USB IDs.
+
+Enable Link 390 monolithic Protocol 7 firmware updates (`0b0e:2e50`,
+`0b0e:2e51`, `0b0e:2e56`, and `0b0e:2e57`) by default without an environment
+variable after physical updates on both `0b0e:2e56` (`3.0.13` to `3.2.0`) and
+`0b0e:2e50` (`04-0F`, `1.4.6` to `3.3.16`, #111) while keeping official release
+matching, live checks, confirmation, and recovery guards intact (#112). Enable
+the vendor DECT firmware update sequence by default for Engage 65 and Engage 65
+SE after physical verification on an Engage 65 Convertible (`0b0e:1123`,
+`3.4.1` to `5.19.3`, sound prompts `1.7.7` to `5.17.1`, #68) while keeping
+Engage 45 SE behind `JABRIDGE_ENABLE_ENGAGE65_VENDOR_SEQUENCE=I_ACCEPT_UNTESTED_FIRMWARE`.
+Fall back to the GNP `0x01` base serial read in `identifyDECT` when sysfs
+reports a transiently empty USB serial during DECT recovery or post restart
+checks, failing closed with `identity-changed` on mismatch or missing serial,
+and clarify the Perform headset CSR7 opt in message from `a test build requires`
+to `enabling it requires` (#112).
+
+Record privacy safe stage level firmware history (`sitel-*` and `csr-*`) and
+strictly allowlisted structured error codes (`not-docked`, `device-busy`,
+`recovery-required`, `version-mismatch`, `identity-changed`, `opt-in-required`,
+and `verify-failed`) across Sitel DECT and CSR OTA updates so `jabridge debug`
+pinpoints the failing stage and reason without leaking free text errors, file
+paths, or serial numbers while keeping history counts bounded (#110).
+
 ## 1.12.0 (2026-12-22)
 
 Make PipeWire monitoring event driven even when a headset is connected, add
