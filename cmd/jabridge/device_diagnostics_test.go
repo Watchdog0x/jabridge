@@ -123,7 +123,7 @@ func TestPairingAccessCheckExplainsPolicyWithoutIO(t *testing.T) {
 		if !reflect.DeepEqual(*device, before) {
 			t.Fatal("policy check changed device", pid)
 		}
-		enabled := pid == 0x24c7 || pid == 0x24c8 || pid == 0x24c9 || pid == 0x2e56 || pid == 0x2e57
+		enabled := pid == 0x24c7 || pid == 0x24c8 || pid == 0x24c9 || pid == 0x2e50 || pid == 0x2e51 || pid == 0x2e56 || pid == 0x2e57
 		if enabled != strings.Contains(check.Detail, "are enabled") {
 			t.Fatal(pid, check)
 		}
@@ -136,8 +136,15 @@ func TestPairingAccessCheckExplainsPolicyWithoutIO(t *testing.T) {
 				t.Fatal(policy, check)
 			}
 		}
+		if pid == 0x2e50 || pid == 0x2e51 {
+			policy := pairingPolicyFor(device)
+			wantPID := fmt.Sprintf("%04x", pid)
+			if !policy.Reads || !policy.SearchConnect || !policy.BoundSearch || policy.Wire != searchWireDualMode || policy.RememberedWrites || policy.ForgetWrites || !strings.Contains(check.Detail, wantPID) || strings.Contains(check.Detail, "preview") || strings.Contains(check.Detail, "option") || strings.Contains(check.Detail, "opt-in") || !strings.Contains(check.Detail, "Remembered device changes stay off") {
+				t.Fatal(policy, check)
+			}
+		}
 	}
-	for _, device := range []*jabra_DeviceInfo{nil, {}, {productID: 0x2e56}} {
+	for _, device := range []*jabra_DeviceInfo{nil, {}, {productID: 0x2e50}, {productID: 0x2e51}, {productID: 0x2e56}} {
 		if _, ok := pairingAccessCheck(device); ok {
 			t.Fatal("non-dongle received pairing row")
 		}

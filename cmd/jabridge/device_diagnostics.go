@@ -458,6 +458,8 @@ func pairingAccessCheck(device *jabra_DeviceInfo) (ipc.DiagnosticCheck, bool) {
 		detail = "Pairing list, Find headset, fresh pairing and remembered-device connect/disconnect are enabled for USB ID 245e after a hardware report. Forgetting remembered devices stays off. Policy check only; no device query sent."
 	case device.productID == 0x2e56:
 		detail = "Pairing list, Find headset and fresh pairing are enabled for USB ID 2e56 after a reported successful pairing. Remembered-device changes stay off. Policy check only; no device query sent."
+	case device.productID == 0x2e50 || device.productID == 0x2e51:
+		detail = fmt.Sprintf("Pairing list, Find headset, and fresh pairing are enabled for USB ID %04x. Remembered device changes stay off. Policy check only; no device query sent.", device.productID)
 	case device.productID == 0x24c9:
 		detail = "Pairing list, search and fresh pairing are enabled for this USB ID after a reported successful pairing. Remembered-device changes stay off. Policy check only; no device query sent."
 	case policy.Reads && policy.SearchConnect:

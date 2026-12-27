@@ -18,13 +18,13 @@ Software checks and recovery simulations do not qualify spoken language,
 audible EQ or settings persistence. See TEST_EVOLVE3_CONTROLS.md and
 TEST_VOICE_LANGUAGE.md for optional device tests.
 
-Link 390 PID `2e56` list, dual mode search, and fresh pairing are now enabled by
-default after a reported pairing test; see
-[Link 390 2e56 pairing](#link-390-2e56-pairing). Remembered device writes,
-dongle settings writes, and every Link 390 reset remain disabled. Its earlier
-firmware install/readback, sound, microphone, and reconnect test passed
-according to the tester; that does not qualify remembered device writes or the
-new controls.
+Link 390 PIDs `2e50`, `2e51`, and `2e56` enable pairing list reads, dual mode
+search, and fresh pairing by default; see
+[Link 390 2e56 pairing](#link-390-2e56-pairing). Remembered device writes and
+every Link 390 factory reset remain disabled for those USB IDs. On `2e56`, an
+earlier firmware install and readback, sound, microphone, and reconnect test
+passed according to the tester; that does not qualify remembered device writes
+or the new controls.
 
 On 2026-10-27 [@ggzengel reported](https://github.com/Watchdog0x/jabridge/pull/55#issuecomment-6436666392)
 correct sleep-timer labels on Evolve3 65 (PID 2549, firmware 1.0.1) through Link
@@ -253,11 +253,10 @@ hardware checks.
 Not verified: Bluetooth radio, softphone integration, prioritize-computer-audio
 and dedicated-call writes, and firmware updates. Bluetooth radio and softphone
 integration remain read-only on the reported 1.3.0 profile. The separate 3.2.0
-model-backed settings below have software tests but no physical write report. The other
-Link 390 USB IDs `0b0e:2e50` and `0b0e:2e51` remain outside the pairing
-allowlist. ID `0b0e:2e56` enables list reads, dual mode search, and fresh
-pairing by default ([guide](TEST_LINK390_2E56.md)), while remembered device
-writes, dongle settings writes, and factory reset remain disabled.
+model backed settings below have software tests but no physical write report. Link 390 USB IDs `0b0e:2e50`, `0b0e:2e51`, and `0b0e:2e56` enable pairing list
+reads, dual mode search, and fresh pairing by default
+([guide](TEST_LINK390_2E56.md)), while remembered device writes and factory
+reset remain disabled.
 
 ### Link 390 firmware package
 
@@ -275,9 +274,9 @@ from `1.4.6` to `3.3.16` cleanly in 19 seconds.
 Because both USB variants have now been verified on physical hardware, Link 390
 monolithic protocol 7 firmware updates (`0b0e:2e50`, `0b0e:2e51`, `0b0e:2e56`,
 and `0b0e:2e57`) are now enabled by default without needing an environment
-variable. This does not enable dongle settings writes, factory reset, or
-pairing support for other USB variants. Official release matching, live device
-protocol checks, and explicit confirmation still apply.
+variable. This does not enable factory reset or remembered device pairing
+writes for other USB variants. Official release matching, live device protocol
+checks, and explicit confirmation still apply.
 
 Physical interrupted update recovery remains untested. Transfer started
 recovery may restart only through an explicit recovery request for the same

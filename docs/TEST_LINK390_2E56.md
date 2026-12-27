@@ -9,10 +9,13 @@ variant `04-10`, firmware `3.0.0`, with Evolve2 85 `0b0e:24b9`, firmware
 `1.5.7`). That report covers one setup and did not record whether the headset
 appeared as Bluetooth Classic or Bluetooth LE.
 
-Remembered device connect, disconnect, and forget, and factory reset remain
-disabled for this USB ID. Supported dongle settings can be edited with live
-readback checks. Other Link 390 USB IDs (`0b0e:2e50`, `0b0e:2e51`) remain off
-for pairing. The old service start preview option is no longer used.
+Link 390 USB IDs `0b0e:2e50` and `0b0e:2e51` now also enable pairing list reads,
+dual mode search, and fresh pairing by default, matching `0b0e:2e56` (tracked
+in issue [#111](https://github.com/Watchdog0x/jabridge/issues/111)). Remembered
+device connect, disconnect, and forget, and factory reset remain disabled for
+`0b0e:2e50`, `0b0e:2e51`, and `0b0e:2e56`. Supported dongle settings can be
+edited with live readback checks. The old service start preview option is no
+longer used.
 
 ## Pair a headset
 

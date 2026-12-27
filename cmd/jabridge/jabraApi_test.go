@@ -57,8 +57,8 @@ func TestKnownDonglePIDs(t *testing.T) {
 }
 
 // unqualifiedDonglePIDs are known dongle IDs without a hardware report for
-// remembered-device writes: historical IDs, a headset, the Link 380 USB-C
-// variants, the untested Link 390 variants and Link 360, 370 and 400.
+// remembered device writes: historical IDs, a headset, Link 380 USB C
+// variants, Link 390 variants without remembered writes, and Link 360, 370, and 400.
 var unqualifiedDonglePIDs = []uint16{
 	0x0a17, 0x2483, 0x2484, 0x24b9,
 	0x24c9, 0x24ca, 0x24e9,
@@ -67,14 +67,14 @@ var unqualifiedDonglePIDs = []uint16{
 }
 
 func TestValidatedPairingReadsAreNarrowlyAllowlisted(t *testing.T) {
-	for _, pid := range []uint16{0x245e, 0x24c7, 0x24c8, 0x24c9, 0x2e56, 0x2e57} {
+	for _, pid := range []uint16{0x245e, 0x24c7, 0x24c8, 0x24c9, 0x2e50, 0x2e51, 0x2e56, 0x2e57} {
 		if !supportsValidatedPairingReads(pid) {
-			t.Errorf("Link 370/380/390 PID 0x%04x should allow read-only pairing-list queries", pid)
+			t.Errorf("Link 370/380/390 PID 0x%04x should allow read only pairing list queries", pid)
 		}
 	}
 	for _, pid := range unqualifiedDonglePIDs {
-		if pid == 0x24c9 || pid == 0x2e56 {
-			continue // Fresh pairing is reported working; remembered writes remain blocked.
+		if pid == 0x24c9 || pid == 0x2e50 || pid == 0x2e51 || pid == 0x2e56 {
+			continue // Fresh pairing is enabled; remembered writes remain blocked.
 		}
 		if supportsValidatedPairingReads(pid) {
 			t.Errorf("unvalidated PID 0x%04x was allowlisted for pairing reads", pid)

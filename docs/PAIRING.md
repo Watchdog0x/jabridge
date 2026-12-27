@@ -15,7 +15,7 @@ Find headset is available for:
 | --- | --- |
 | Link 370 | `0b0e:245e` |
 | Link 380 | `0b0e:24c7`, `0b0e:24c8`, `0b0e:24c9` |
-| Link 390 | `0b0e:2e56`, `0b0e:2e57` |
+| Link 390 | `0b0e:2e50`, `0b0e:2e51`, `0b0e:2e56`, `0b0e:2e57` |
 
 Other USB IDs do not offer it. To see what you have and whether pairing is
 enabled for it, start the service first so `jabridge ipc devices` can reach it:
