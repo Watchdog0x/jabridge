@@ -185,7 +185,15 @@ func bindSitelDECTRecovery(state *firmwareRecoveryState, identity sitelDECTIdent
 		if err := validSitelDECTRecovery(*state); err != nil {
 			return firmwareHistoryError("recovery-required", err)
 		}
-		if state.USBSerialSHA256 != "" && state.USBSerialSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(device.Serial))) {
+		// When the USB sysfs serial is transiently empty on reconnect,
+		// `identifyDECT` falls back to GNP query `0x01` for `identity.Base.Serial`.
+		// Any present USB serial still has to match directly, and an empty USB
+		// serial still requires a matching base serial so identity stays bound.
+		serial := device.Serial
+		if serial == "" {
+			serial = identity.Base.Serial
+		}
+		if state.USBSerialSHA256 != "" && state.USBSerialSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(serial))) {
 			return firmwareHistoryError("identity-changed", errors.New("DECT USB serial changed during recovery"))
 		}
 		headMatch := sitelIdentityMatchesDeferred(state.SitelDECT.HeadsetIdentitySHA256, state.SitelDECT.HeadsetDeferredFields, identity.Headset)
@@ -510,12 +518,11 @@ func runSitelDECTInstall(ctx context.Context, backend sitelDECTBackend, device U
 	}
 	checkpoint := func(phase string) error { state.Phase = phase; return save() }
 	profile := archive.Profile
-	// A base in update mode has no USB serial (the Engage 75 enumerates as
-	// "Jabra Engage 75 Firmware Upgrade" without one). There recovery is
-	// bound by USB port and loader identity, and the post-restart identity
-	// check compares the serial again.
-	updateMode := device.ProductID == profile.BootPID && device.Serial == ""
-	if state.USBSerialSHA256 != "" && !updateMode && state.USBSerialSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(device.Serial))) {
+	// A base in update mode or after a transient USB reconnect can report an
+	// empty sysfs serial. Compare any present USB serial immediately; when it
+	// is absent, runtime recovery and post restart verification still enforce
+	// the saved serial and base identity digest via GNP query `0x01`.
+	if state.USBSerialSHA256 != "" && device.Serial != "" && state.USBSerialSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(device.Serial))) {
 		return firmwareHistoryError("identity-changed", errors.New("DECT USB serial changed during recovery"))
 	}
 	if profile.runtime(device.ProductID) {

@@ -71,7 +71,7 @@ func checkLink390FirmwareOptIn(protocol int, manifest *BuildVector, pid uint16) 
 		return errors.New("the Link 390 monolithic firmware does not match this device")
 	}
 	if !link390FirmwareEnabled {
-		return firmwareHistoryError("opt-in-required", fmt.Errorf("this Link 390 firmware format is experimental and off by default; a test build requires %s=%s", link390FirmwareEnv, link390FirmwareAck))
+		return firmwareHistoryError("opt-in-required", fmt.Errorf("this Link 390 firmware format is experimental and off by default; enabling it requires %s=%s", link390FirmwareEnv, link390FirmwareAck))
 	}
 	return nil
 }

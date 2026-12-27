@@ -391,8 +391,13 @@ func TestLink390CSR7ArchiveAndOptIn(t *testing.T) {
 	}
 	t.Setenv("JABRIDGE_ENABLE_EXPERIMENTAL_WRITES", "I_ACCEPT_THE_BRICK_RISK")
 	t.Setenv("JABRIDGE_ENABLE_LINK390_CONFIG_WRITES", "I_ACCEPT_UNTESTED_SETTINGS")
-	if err := checkLink390FirmwareOptIn(7, manifest, 0x2e56); err == nil {
+	err = checkLink390FirmwareOptIn(7, manifest, 0x2e56)
+	if err == nil {
 		t.Fatal("other flags enabled firmware")
+	}
+	wantOptIn := fmt.Sprintf("enabling it requires %s=%s", link390FirmwareEnv, link390FirmwareAck)
+	if !strings.Contains(err.Error(), wantOptIn) || strings.Contains(err.Error(), "a test build requires") {
+		t.Fatalf("opt in error = %q, want %q without misleading test build wording", err.Error(), wantOptIn)
 	}
 	link390FirmwareEnabled = true
 	if err := checkLink390FirmwareOptIn(7, manifest, 0x2e56); err != nil {

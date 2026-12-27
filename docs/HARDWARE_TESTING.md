@@ -504,20 +504,25 @@ for the other update paths and their test limits.
 
 ### Engage 65 and 45 SE
 
-The Engage 65, 65 SE and 45 SE bases use the Engage 75 sequence when the
-installing process sets:
+In issue [#68](https://github.com/Watchdog0x/jabridge/issues/68), `@jinks`
+updated a physical Engage 65 Convertible (`0b0e:1123`) from `3.4.1` to
+`5.19.3` for both the base and docked headset, along with sound prompts from
+`1.7.7` to `5.17.1`, using the vendor update sequence.
+
+Because of that physical verification, Engage 65 and 65 SE bases now use the
+vendor update sequence by default. Before entering update mode, the base must
+report that it is not busy and that the headset is docked, and a refused dock
+check stops the update as in Jabra's updater. The update mode command carries
+op 0 and is sent again while the base stays in its application, the loader link
+is handled as on the Engage 75, and the identity check after the restart gets a
+few retries.
+
+Engage 45 SE has not been tested on hardware yet, so it keeps the default
+sequence unless the installing process sets:
 
 ```sh
 JABRIDGE_ENABLE_ENGAGE65_VENDOR_SEQUENCE=I_ACCEPT_UNTESTED_FIRMWARE
 ```
-
-The base must then report that it is not busy and that the headset is docked
-before update mode, and a refused dock check stops the update, as in Jabra's
-updater. The update-mode command carries op 0 and is re-sent while the base
-stays in its application, the loader link is handled as on the Engage 75, and
-the identity check after the restart gets a few retries. Without the variable
-these models keep the default sequence. No Engage 65 or 45 SE has been updated
-with this sequence yet.
 
 ## How to test
 

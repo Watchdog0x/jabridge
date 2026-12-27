@@ -1210,9 +1210,11 @@ func TestEnterEngage75BootloaderAndVendorEnterPacket(t *testing.T) {
 		t.Fatalf("cancelled context returned %v, want context.Canceled", err)
 	}
 
-	// 6. dectEnterBody: vendor:true sends []byte{0} for Engage 75 runtime PIDs,
-	// and nil for Engage 65 / Pro 9450 / vendor:false.
-	for _, pid := range engage75Profile.RuntimePIDs {
+	// 6. `dectEnterBody`: vendor:true sends []byte{0} for Engage 75 and Engage 65
+	// runtime PIDs by default, and nil for Engage 45 SE (when disabled), legacy
+	// Pro models, boot PIDs, and vendor:false.
+	setEngage65VendorSequence(t, false)
+	for _, pid := range append(slices.Clone(engage75Profile.RuntimePIDs), 0x1123) {
 		if body := dectEnterBody(true, pid); !bytes.Equal(body, []byte{0}) {
 			t.Fatalf("dectEnterBody(true, 0x%04x) = %x, want [00]", pid, body)
 		}
@@ -1220,7 +1222,7 @@ func TestEnterEngage75BootloaderAndVendorEnterPacket(t *testing.T) {
 			t.Fatalf("dectEnterBody(false, 0x%04x) = %x, want nil", pid, body)
 		}
 	}
-	for _, pid := range []uint16{0x1123, 0x1040, 0x1111} {
+	for _, pid := range []uint16{0x1126, 0x1040, 0x1021, 0x1016, 0x1111, 0x1119, 0x1125} {
 		if body := dectEnterBody(true, pid); body != nil {
 			t.Fatalf("dectEnterBody(true, 0x%04x) = %x, want nil", pid, body)
 		}
@@ -1577,9 +1579,11 @@ func TestEngage75InstallGuardsRecoveryAndPostRestart(t *testing.T) {
 		t.Fatalf("empty serial in runtime mode should fail, got %v", err)
 	}
 
-	// 5. Post-restart serial verification (#143 Finding #4): resuming from update mode
-	// (empty serial) and reconnecting in runtime mode with DIFFERENT or EMPTY serial
-	// MUST fail bindSitelDECTRecovery!
+	// 5. Post restart serial verification (#143 Finding #4 and issue #68):
+	// resuming from update mode (empty serial) and reconnecting in runtime mode
+	// with a mismatched non empty USB serial OR an empty USB serial whose GNP
+	// query 0x01 base serial does not match MUST fail bindSitelDECTRecovery,
+	// while an empty USB serial with matching GNP base identity succeeds.
 	for _, badSerial := range []string{"", "swapped-base-serial"} {
 		t.Run("post-restart-serial-"+badSerial, func(t *testing.T) {
 			wPost := newEngage75World(syntheticEngage75Archive(), 0x35)
@@ -1611,6 +1615,46 @@ func TestEngage75InstallGuardsRecoveryAndPostRestart(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("post-restart-empty-usb-serial-matching-gnp", func(t *testing.T) {
+		wPost := newEngage75World(syntheticEngage75Archive(), 0x35)
+		st := dectTestState(wPost.sitelDECTWorld)
+		wPost.settingsFailure = true
+		if err := wPost.run(context.Background(), &st); err == nil {
+			t.Fatal("expected injected interruption")
+		}
+		emptySerial := ""
+		baseGNPSerialQueries := 0
+		backend := &postRestartOverrideBackend{
+			engage75World:  wPost,
+			postWaitSerial: &emptySerial,
+			postRuntimeFn: func(_ int, ctx context.Context, device USBDevice, archive *sitelDECTArchive) (sitelDECTIdentity, error) {
+				peer := &baseSerialOverrideIO{
+					inner:      &engage75ManagementPeer{world: wPost},
+					baseSerial: "fixture-usb",
+					onQuery:    func() { baseGNPSerialQueries++ },
+				}
+				return (&sitelRuntime{io: peer}).identifyDECT(ctx, device, archive)
+			},
+		}
+		bootDev := wPost.base.device()
+		bootDev.ProductID = engage75Profile.BootPID
+		bootDev.Serial = ""
+		if err := runSitelDECTInstall(context.Background(), backend, bootDev, wPost.archive, &st, func() error {
+			copyState := st
+			if st.SitelDECT != nil {
+				copyDECT := *st.SitelDECT
+				copyState.SitelDECT = &copyDECT
+			}
+			wPost.saved = &copyState
+			return nil
+		}, nil); err != nil {
+			t.Fatalf("empty post restart USB serial with matching GNP base identity failed: %v", err)
+		}
+		if baseGNPSerialQueries != 1 {
+			t.Fatalf("post restart base GNP query 0x01 count = %d, want 1", baseGNPSerialQueries)
+		}
+	})
 
 	// 6. Post-restart retries (#143 Finding #6):
 	// (a) transient runtime error retries and succeeds;

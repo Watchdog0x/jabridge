@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Watchdog0x/jabridge/internal/history"
 )
 
 func TestDecodeSitelInfoSectorOverrideAppliesToBaseOnly(t *testing.T) {
@@ -534,4 +536,243 @@ func TestSitelRequesterRejectsNilLink(t *testing.T) {
 
 func TestNativeEngage75PreviewBackendImplementsInterface(t *testing.T) {
 	var _ engage75PreviewBackend = nativeEngage75PreviewBackend{}
+}
+
+// baseSerialOverrideIO intercepts GNP query `0x01` on base address 1 so tests
+// can exercise the `identifyDECT` serial fallback with realistic serial values.
+type baseSerialOverrideIO struct {
+	inner      csrStageIO
+	baseSerial string
+	onQuery    func()
+	queued     [][]byte
+}
+
+func (p *baseSerialOverrideIO) Write(ctx context.Context, packet []byte) error {
+	if len(packet) >= 7 && packet[0] == 5 && packet[1] == 1 && packet[4] == 0x46 && packet[5] == 2 && packet[6] == 1 {
+		if p.onQuery != nil {
+			p.onQuery()
+		}
+		data := append([]byte{byte(len(p.baseSerial))}, []byte(p.baseSerial)...)
+		reply := append([]byte{5, 0, 1, packet[3], 0xc0 | byte(6+len(data)), 2, 1}, data...)
+		p.queued = append(p.queued, reply)
+		return nil
+	}
+	return p.inner.Write(ctx, packet)
+}
+
+func (p *baseSerialOverrideIO) Read(ctx context.Context) ([]byte, error) {
+	if len(p.queued) > 0 {
+		next := p.queued[0]
+		p.queued = p.queued[1:]
+		return next, nil
+	}
+	return p.inner.Read(ctx)
+}
+
+type serialFallbackDECTBackend struct {
+	*sitelDECTWorld
+	gnpBaseSerial       string
+	postWaitSerial      string
+	postWaitSerialSet   bool
+	baseGNPSerialCounts []int
+}
+
+func (b *serialFallbackDECTBackend) runtime(ctx context.Context, device USBDevice, archive *sitelDECTArchive) (sitelDECTIdentity, error) {
+	count := 0
+	peer := &baseSerialOverrideIO{
+		inner:      &genericDECTManagementPeer{world: b.sitelDECTWorld},
+		baseSerial: b.gnpBaseSerial,
+		onQuery:    func() { count++ },
+	}
+	id, err := (&sitelRuntime{io: peer}).identifyDECT(ctx, device, archive)
+	b.baseGNPSerialCounts = append(b.baseGNPSerialCounts, count)
+	return id, err
+}
+
+func (b *serialFallbackDECTBackend) wait(ctx context.Context, previous USBDevice, pid uint16) (USBDevice, error) {
+	dev, err := b.sitelDECTWorld.wait(ctx, previous, pid)
+	if err != nil {
+		return dev, err
+	}
+	if b.postWaitSerialSet && b.archive.Profile.runtime(dev.ProductID) {
+		dev.Serial = b.postWaitSerial
+	}
+	return dev, nil
+}
+
+func TestSitelDECTEmptyUSBSerialFallbackAndMismatch(t *testing.T) {
+	commandLineRiskAccepted.Store(true)
+	t.Cleanup(func() { commandLineRiskAccepted.Store(false) })
+
+	profile := sitelDECTProfiles[1] // Engage 65 / 65 SE
+
+	t.Run("empty post restart USB serial succeeds with matching GNP base identity", func(t *testing.T) {
+		w := makeSitelDECTWorld(profile)
+		w.base.pid = 0x1123
+		backend := &serialFallbackDECTBackend{
+			sitelDECTWorld:    w,
+			gnpBaseSerial:     "fixture-usb",
+			postWaitSerial:    "",
+			postWaitSerialSet: true,
+		}
+		state := dectTestState(w)
+		err := runSitelDECTInstall(context.Background(), backend, w.base.device(), w.archive, &state, func() error {
+			copyState := state
+			if state.SitelDECT != nil {
+				copyDECT := *state.SitelDECT
+				copyState.SitelDECT = &copyDECT
+			}
+			w.saved = &copyState
+			return nil
+		}, nil)
+		if err != nil {
+			t.Fatalf("install failed with empty post restart USB serial and matching GNP serial: %v", err)
+		}
+		if len(backend.baseGNPSerialCounts) != 2 || backend.baseGNPSerialCounts[0] != 0 || backend.baseGNPSerialCounts[1] != 1 {
+			t.Fatalf("base GNP query 0x01 counts = %v, want [0 1]", backend.baseGNPSerialCounts)
+		}
+		if w.base.version != w.archive.Manifest.Version || w.head.version != w.archive.Manifest.Version {
+			t.Fatalf("versions did not update: base=%s head=%s want=%s", w.base.version, w.head.version, w.archive.Manifest.Version)
+		}
+	})
+
+	t.Run("empty post restart USB serial with mismatched GNP serial fails closed", func(t *testing.T) {
+		w := makeSitelDECTWorld(profile)
+		w.base.pid = 0x1123
+		backend := &serialFallbackDECTBackend{
+			sitelDECTWorld:    w,
+			gnpBaseSerial:     "swapped-gnp-base",
+			postWaitSerial:    "",
+			postWaitSerialSet: true,
+		}
+		state := dectTestState(w)
+		err := runSitelDECTInstall(context.Background(), backend, w.base.device(), w.archive, &state, func() error {
+			copyState := state
+			if state.SitelDECT != nil {
+				copyDECT := *state.SitelDECT
+				copyState.SitelDECT = &copyDECT
+			}
+			w.saved = &copyState
+			return nil
+		}, nil)
+		if err == nil || !strings.Contains(err.Error(), "DECT USB serial changed during recovery") || history.Classify(err) != "identity-changed" {
+			t.Fatalf("mismatched GNP serial error = %v (code %q), want identity-changed serial mismatch", err, history.Classify(err))
+		}
+	})
+
+	t.Run("mismatched non empty post restart USB serial fails closed", func(t *testing.T) {
+		w := makeSitelDECTWorld(profile)
+		w.base.pid = 0x1123
+		backend := &serialFallbackDECTBackend{
+			sitelDECTWorld:    w,
+			gnpBaseSerial:     "fixture-usb",
+			postWaitSerial:    "swapped-usb-base",
+			postWaitSerialSet: true,
+		}
+		state := dectTestState(w)
+		err := runSitelDECTInstall(context.Background(), backend, w.base.device(), w.archive, &state, func() error {
+			copyState := state
+			if state.SitelDECT != nil {
+				copyDECT := *state.SitelDECT
+				copyState.SitelDECT = &copyDECT
+			}
+			w.saved = &copyState
+			return nil
+		}, nil)
+		if err == nil || !strings.Contains(err.Error(), "DECT USB serial changed during recovery") || history.Classify(err) != "identity-changed" {
+			t.Fatalf("mismatched USB serial error = %v (code %q), want identity-changed serial mismatch", err, history.Classify(err))
+		}
+	})
+
+	t.Run("bindSitelDECTRecovery serial checks", func(t *testing.T) {
+		w := makeSitelDECTWorld(profile)
+		w.base.pid = 0x1123
+		device := w.base.device()
+		state := dectTestState(w)
+		id := sitelDECTIdentity{
+			Base:          sitelIdentity{Address: 1, PID: 0x1123, BootPID: 0x1119, Port: device.SysPath, Serial: device.Serial, Variant: "0172", Version: "3.4.1"},
+			Headset:       sitelIdentity{Address: 10, PID: 0x1116, BootPID: 0x1116, Port: device.SysPath, Serial: "head-1", Variant: "0372", Version: "3.4.1"},
+			BaseRegion:    1,
+			HeadsetRegion: 1,
+		}
+		if err := bindSitelDECTRecovery(&state, id, device, w.archive); err != nil {
+			t.Fatalf("initial bind failed: %v", err)
+		}
+
+		// Empty USB serial with matching GNP base serial succeeds.
+		emptyUSB := device
+		emptyUSB.Serial = ""
+		if err := bindSitelDECTRecovery(&state, id, emptyUSB, w.archive); err != nil {
+			t.Fatalf("empty USB serial with matching base serial failed: %v", err)
+		}
+
+		// Empty USB serial with empty base serial fails closed.
+		emptyBoth := id
+		emptyBoth.Base.Serial = ""
+		if err := bindSitelDECTRecovery(&state, emptyBoth, emptyUSB, w.archive); err == nil || !strings.Contains(err.Error(), "DECT USB serial changed during recovery") || history.Classify(err) != "identity-changed" {
+			t.Fatalf("empty USB and base serial = %v (code %q), want identity-changed", err, history.Classify(err))
+		}
+
+		// Empty USB serial with mismatched base serial fails closed.
+		wrongBase := id
+		wrongBase.Base.Serial = "other-base"
+		if err := bindSitelDECTRecovery(&state, wrongBase, emptyUSB, w.archive); err == nil || !strings.Contains(err.Error(), "DECT USB serial changed during recovery") || history.Classify(err) != "identity-changed" {
+			t.Fatalf("empty USB with mismatched base serial = %v (code %q), want identity-changed", err, history.Classify(err))
+		}
+
+		// Mismatched non empty USB serial fails closed even when base serial matches.
+		wrongUSB := device
+		wrongUSB.Serial = "other-usb"
+		if err := bindSitelDECTRecovery(&state, id, wrongUSB, w.archive); err == nil || !strings.Contains(err.Error(), "DECT USB serial changed during recovery") || history.Classify(err) != "identity-changed" {
+			t.Fatalf("mismatched non empty USB serial = %v (code %q), want identity-changed", err, history.Classify(err))
+		}
+	})
+
+	t.Run("runtime recovery with empty USB serial matches GNP or fails closed before erase", func(t *testing.T) {
+		w := makeSitelDECTWorld(profile)
+		w.base.pid = 0x1123
+		w.base.failWrite = 2
+		backend := &serialFallbackDECTBackend{
+			sitelDECTWorld: w,
+			gnpBaseSerial:  "fixture-usb",
+		}
+		state := dectTestState(w)
+		save := func() error {
+			copyState := state
+			if state.SitelDECT != nil {
+				copyDECT := *state.SitelDECT
+				copyState.SitelDECT = &copyDECT
+			}
+			w.saved = &copyState
+			return nil
+		}
+		if err := runSitelDECTInstall(context.Background(), backend, w.base.device(), w.archive, &state, save, nil); err == nil {
+			t.Fatal("expected interrupted write to fail")
+		}
+		// Base reboots back to runtime mode with an empty USB sysfs serial.
+		w.base.bootMode = false
+		w.base.failWrite = 0
+		runtimeEmpty := w.base.device()
+		runtimeEmpty.Serial = ""
+
+		// Mismatched GNP serial fails closed with zero new erases.
+		erasesBefore := w.base.erases + w.head.erases
+		backend.gnpBaseSerial = "swapped-gnp-base"
+		err := runSitelDECTInstall(context.Background(), backend, runtimeEmpty, w.archive, &state, save, nil)
+		if err == nil || !strings.Contains(err.Error(), "DECT USB serial changed during recovery") || history.Classify(err) != "identity-changed" {
+			t.Fatalf("runtime recovery with mismatched GNP serial = %v (code %q), want identity-changed", err, history.Classify(err))
+		}
+		if w.base.erases+w.head.erases != erasesBefore {
+			t.Fatalf("mismatched GNP serial reached erase: before=%d after=%d", erasesBefore, w.base.erases+w.head.erases)
+		}
+
+		// Matching GNP serial completes runtime recovery cleanly.
+		backend.gnpBaseSerial = "fixture-usb"
+		if err := runSitelDECTInstall(context.Background(), backend, runtimeEmpty, w.archive, &state, save, nil); err != nil {
+			t.Fatalf("runtime recovery with empty USB serial and matching GNP serial failed: %v", err)
+		}
+		if w.base.version != w.archive.Manifest.Version || w.head.version != w.archive.Manifest.Version {
+			t.Fatalf("runtime recovery versions base=%s head=%s, want %s", w.base.version, w.head.version, w.archive.Manifest.Version)
+		}
+	})
 }
