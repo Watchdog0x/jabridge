@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"io/fs"
 	"strings"
 	"testing"
 	"time"
@@ -636,12 +637,12 @@ func TestSitelDECTEmptyUSBSerialFallbackAndMismatch(t *testing.T) {
 		}
 	})
 
-	t.Run("empty post restart USB serial with mismatched GNP serial fails closed", func(t *testing.T) {
+	t.Run("empty post restart USB serial with empty GNP serial fails closed", func(t *testing.T) {
 		w := makeSitelDECTWorld(profile)
 		w.base.pid = 0x1123
 		backend := &serialFallbackDECTBackend{
 			sitelDECTWorld:    w,
-			gnpBaseSerial:     "swapped-gnp-base",
+			gnpBaseSerial:     "",
 			postWaitSerial:    "",
 			postWaitSerialSet: true,
 		}
@@ -655,18 +656,21 @@ func TestSitelDECTEmptyUSBSerialFallbackAndMismatch(t *testing.T) {
 			w.saved = &copyState
 			return nil
 		}, nil)
-		if err == nil || !strings.Contains(err.Error(), "DECT USB serial changed during recovery") || history.Classify(err) != "identity-changed" {
-			t.Fatalf("mismatched GNP serial error = %v (code %q), want identity-changed serial mismatch", err, history.Classify(err))
+		if err == nil || !strings.Contains(err.Error(), "component has no readable serial") {
+			t.Fatalf("empty post restart USB and GNP serial error = %v, want no readable serial failure", err)
 		}
 	})
 
-	t.Run("mismatched non empty post restart USB serial fails closed", func(t *testing.T) {
+	t.Run("changed non empty post restart USB serial succeeds on verified Engage 65 upgrade", func(t *testing.T) {
+		t.Setenv("JABRIDGE_FIRMWARE_STATE_DIR", t.TempDir())
 		w := makeSitelDECTWorld(profile)
 		w.base.pid = 0x1123
+		w.base.version = "3.4.1"
+		w.head.version = "3.4.1"
 		backend := &serialFallbackDECTBackend{
 			sitelDECTWorld:    w,
-			gnpBaseSerial:     "fixture-usb",
-			postWaitSerial:    "swapped-usb-base",
+			gnpBaseSerial:     "upgraded-5193-usb",
+			postWaitSerial:    "upgraded-5193-usb",
 			postWaitSerialSet: true,
 		}
 		state := dectTestState(w)
@@ -677,10 +681,22 @@ func TestSitelDECTEmptyUSBSerialFallbackAndMismatch(t *testing.T) {
 				copyState.SitelDECT = &copyDECT
 			}
 			w.saved = &copyState
-			return nil
+			return saveFirmwareRecoveryState(copyState)
 		}, nil)
-		if err == nil || !strings.Contains(err.Error(), "DECT USB serial changed during recovery") || history.Classify(err) != "identity-changed" {
-			t.Fatalf("mismatched USB serial error = %v (code %q), want identity-changed serial mismatch", err, history.Classify(err))
+		if err != nil {
+			t.Fatalf("Engage 65 upgrade with changed non empty post restart USB serial failed: %v", err)
+		}
+		if err := clearFirmwareRecoveryState(); err != nil {
+			t.Fatalf("clearFirmwareRecoveryState failed: %v", err)
+		}
+		if _, err := loadFirmwareRecoveryState(); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("recovery state still present after completion: %v", err)
+		}
+		if w.base.version != "5.19.3" || w.head.version != "5.19.3" {
+			t.Fatalf("versions did not update: base=%s head=%s want=5.19.3", w.base.version, w.head.version)
+		}
+		if state.SitelDECT == nil || state.SitelDECT.BaseIdentityWithoutSerialSHA256 == "" {
+			t.Fatalf("BaseIdentityWithoutSerialSHA256 was not recorded: %+v", state.SitelDECT)
 		}
 	})
 
@@ -713,18 +729,50 @@ func TestSitelDECTEmptyUSBSerialFallbackAndMismatch(t *testing.T) {
 			t.Fatalf("empty USB and base serial = %v (code %q), want identity-changed", err, history.Classify(err))
 		}
 
-		// Empty USB serial with mismatched base serial fails closed.
+		// Empty USB serial with mismatched base serial fails closed before completion.
 		wrongBase := id
 		wrongBase.Base.Serial = "other-base"
 		if err := bindSitelDECTRecovery(&state, wrongBase, emptyUSB, w.archive); err == nil || !strings.Contains(err.Error(), "DECT USB serial changed during recovery") || history.Classify(err) != "identity-changed" {
 			t.Fatalf("empty USB with mismatched base serial = %v (code %q), want identity-changed", err, history.Classify(err))
 		}
 
-		// Mismatched non empty USB serial fails closed even when base serial matches.
+		// Mismatched non empty USB serial fails closed before completion even when base serial matches.
 		wrongUSB := device
 		wrongUSB.Serial = "other-usb"
 		if err := bindSitelDECTRecovery(&state, id, wrongUSB, w.archive); err == nil || !strings.Contains(err.Error(), "DECT USB serial changed during recovery") || history.Classify(err) != "identity-changed" {
 			t.Fatalf("mismatched non empty USB serial = %v (code %q), want identity-changed", err, history.Classify(err))
+		}
+
+		// Verified `booting-runtime` completion accepts a changed non empty USB
+		// serial when port, PID, base variant, docked headset, and versions match.
+		completedState := state
+		completedDECT := *state.SitelDECT
+		completedState.SitelDECT = &completedDECT
+		completedState.Phase = "booting-runtime"
+		upgradedUSB := device
+		upgradedUSB.Serial = "upgraded-5193-usb"
+		upgradedID := id
+		upgradedID.Base.Serial = upgradedUSB.Serial
+		upgradedID.Base.Version = "5.19.3"
+		upgradedID.Headset.Version = "5.19.3"
+		upgradedID.BaseTunes = "5.17.1"
+		upgradedID.HeadsetTunes = "5.17.1"
+		if err := bindSitelDECTRecovery(&completedState, upgradedID, upgradedUSB, w.archive); err != nil {
+			t.Fatalf("verified booting-runtime bind with changed USB serial failed: %v", err)
+		}
+
+		// Verified `booting-runtime` with both USB and base serial empty still fails closed.
+		emptyUpgraded := upgradedID
+		emptyUpgraded.Base.Serial = ""
+		if err := bindSitelDECTRecovery(&completedState, emptyUpgraded, emptyUSB, w.archive); err == nil || !strings.Contains(err.Error(), "DECT USB serial changed during recovery") || history.Classify(err) != "identity-changed" {
+			t.Fatalf("verified booting-runtime with empty USB and base serial = %v (code %q), want identity-changed", err, history.Classify(err))
+		}
+
+		// Verified `booting-runtime` with changed base variant fails closed.
+		wrongVariant := upgradedID
+		wrongVariant.Base.Variant = "9999"
+		if err := bindSitelDECTRecovery(&completedState, wrongVariant, upgradedUSB, w.archive); err == nil || history.Classify(err) != "identity-changed" {
+			t.Fatalf("verified booting-runtime with changed base variant = %v (code %q), want identity-changed", err, history.Classify(err))
 		}
 	})
 
@@ -773,6 +821,222 @@ func TestSitelDECTEmptyUSBSerialFallbackAndMismatch(t *testing.T) {
 		}
 		if w.base.version != w.archive.Manifest.Version || w.head.version != w.archive.Manifest.Version {
 			t.Fatalf("runtime recovery versions base=%s head=%s, want %s", w.base.version, w.head.version, w.archive.Manifest.Version)
+		}
+	})
+}
+
+type identityMutatingDECTBackend struct {
+	*sitelDECTWorld
+	mutate func(*sitelDECTIdentity)
+}
+
+func (b *identityMutatingDECTBackend) runtime(ctx context.Context, device USBDevice, archive *sitelDECTArchive) (sitelDECTIdentity, error) {
+	id, err := b.sitelDECTWorld.runtime(ctx, device, archive)
+	if err == nil && b.mutate != nil {
+		b.mutate(&id)
+	}
+	return id, err
+}
+
+func TestSitelDECTPostRestartUSBSerialChangeAndGuards(t *testing.T) {
+	commandLineRiskAccepted.Store(true)
+	t.Cleanup(func() { commandLineRiskAccepted.Store(false) })
+
+	profile := sitelDECTProfiles[1] // Engage 65 / 65 SE
+
+	makeBoundState := func(t *testing.T, w *sitelDECTWorld, phase string, legacyRecord bool) firmwareRecoveryState {
+		t.Helper()
+		dev := w.base.device()
+		dev.Serial = "old-341-serial"
+		id, err := w.runtime(context.Background(), dev, w.archive)
+		if err != nil {
+			t.Fatalf("initial runtime read failed: %v", err)
+		}
+		id.Base.Serial = dev.Serial
+		state := dectTestState(w)
+		if err := bindSitelDECTRecovery(&state, id, dev, w.archive); err != nil {
+			t.Fatalf("initial bindSitelDECTRecovery failed: %v", err)
+		}
+		state.Phase = phase
+		if legacyRecord {
+			state.SitelDECT.BaseIdentityWithoutSerialSHA256 = ""
+		}
+		return state
+	}
+
+	t.Run("resume legacy booting-runtime recovery file on 5.19.3 with changed USB serial succeeds and clears recovery", func(t *testing.T) {
+		t.Setenv("JABRIDGE_FIRMWARE_STATE_DIR", t.TempDir())
+		w := makeSitelDECTWorld(profile)
+		w.base.pid = 0x1123
+		w.base.version = "3.4.1"
+		w.head.version = "3.4.1"
+
+		legacyState := makeBoundState(t, w, "booting-runtime", true)
+		if err := saveFirmwareRecoveryState(legacyState); err != nil {
+			t.Fatalf("saveFirmwareRecoveryState failed: %v", err)
+		}
+		reloaded, err := loadFirmwareRecoveryState()
+		if err != nil {
+			t.Fatalf("loadFirmwareRecoveryState rejected legacy booting-runtime record: %v", err)
+		}
+		if reloaded.SitelDECT == nil || reloaded.SitelDECT.BaseIdentityWithoutSerialSHA256 != "" {
+			t.Fatalf("unexpected BaseIdentityWithoutSerialSHA256 on legacy record: %+v", reloaded.SitelDECT)
+		}
+
+		// Base and headset now run `5.19.3` with a new non empty USB serial.
+		w.base.version = "5.19.3"
+		w.head.version = "5.19.3"
+		upgradedDev := w.base.device()
+		upgradedDev.Serial = "new-5193-serial"
+		backend := &identityMutatingDECTBackend{
+			sitelDECTWorld: w,
+			mutate: func(id *sitelDECTIdentity) {
+				id.Base.Serial = upgradedDev.Serial
+			},
+		}
+		if err := runSitelDECTInstall(context.Background(), backend, upgradedDev, w.archive, &reloaded, func() error {
+			return saveFirmwareRecoveryState(reloaded)
+		}, nil); err != nil {
+			t.Fatalf("resuming legacy booting-runtime record with changed USB serial failed: %v", err)
+		}
+		if w.entries != 0 || w.base.erases != 0 || w.head.erases != 0 {
+			t.Fatalf("completed recovery touched hardware: entries=%d baseErases=%d headErases=%d", w.entries, w.base.erases, w.head.erases)
+		}
+		if err := clearFirmwareRecoveryState(); err != nil {
+			t.Fatalf("clearFirmwareRecoveryState failed: %v", err)
+		}
+		if _, err := loadFirmwareRecoveryState(); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("legacy recovery file was not removed: %v", err)
+		}
+	})
+
+	t.Run("booting-runtime changed USB serial fails closed on swapped headset, base variant, runtime PID, or old version", func(t *testing.T) {
+		for _, tc := range []struct {
+			name         string
+			legacyRecord bool
+			setup        func(w *sitelDECTWorld, dev *USBDevice) func(*sitelDECTIdentity)
+		}{
+			{
+				name: "swapped-docked-headset",
+				setup: func(w *sitelDECTWorld, dev *USBDevice) func(*sitelDECTIdentity) {
+					w.base.version = "5.19.3"
+					w.head.version = "5.19.3"
+					w.headSerial = "swapped-headset"
+					return func(id *sitelDECTIdentity) { id.Base.Serial = dev.Serial }
+				},
+			},
+			{
+				name: "swapped-base-variant",
+				setup: func(w *sitelDECTWorld, dev *USBDevice) func(*sitelDECTIdentity) {
+					w.base.version = "5.19.3"
+					w.head.version = "5.19.3"
+					return func(id *sitelDECTIdentity) {
+						id.Base.Serial = dev.Serial
+						id.Base.Variant = "9999"
+					}
+				},
+			},
+			{
+				name:         "swapped-runtime-pid-legacy-record",
+				legacyRecord: true,
+				setup: func(w *sitelDECTWorld, dev *USBDevice) func(*sitelDECTIdentity) {
+					w.base.pid = 0x1120
+					w.base.version = "5.19.3"
+					w.head.version = "5.19.3"
+					dev.ProductID = 0x1120
+					return func(id *sitelDECTIdentity) {
+						id.Base.PID = 0x1120
+						id.Base.Serial = dev.Serial
+					}
+				},
+			},
+			{
+				name: "old-version-not-updated",
+				setup: func(w *sitelDECTWorld, dev *USBDevice) func(*sitelDECTIdentity) {
+					w.base.version = "3.4.1"
+					w.head.version = "3.4.1"
+					return func(id *sitelDECTIdentity) { id.Base.Serial = dev.Serial }
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				w := makeSitelDECTWorld(profile)
+				w.base.pid = 0x1123
+				w.base.version = "3.4.1"
+				w.head.version = "3.4.1"
+				state := makeBoundState(t, w, "booting-runtime", tc.legacyRecord)
+
+				dev := w.base.device()
+				dev.Serial = "new-5193-serial"
+				mutate := tc.setup(w, &dev)
+				backend := &identityMutatingDECTBackend{sitelDECTWorld: w, mutate: mutate}
+
+				err := runSitelDECTInstall(context.Background(), backend, dev, w.archive, &state, func() error { return nil }, nil)
+				if err == nil || history.Classify(err) != "identity-changed" {
+					t.Fatalf("%s error = %v (code %q), want identity-changed", tc.name, err, history.Classify(err))
+				}
+				if w.entries != 0 || w.base.erases != 0 || w.head.erases != 0 {
+					t.Fatalf("%s touched hardware: entries=%d baseErases=%d headErases=%d", tc.name, w.entries, w.base.erases, w.head.erases)
+				}
+			})
+		}
+	})
+
+	t.Run("pre flash recovery phases with changed USB serial fail closed with zero erases", func(t *testing.T) {
+		for _, phase := range []string{"entering-bootloader", "flashing"} {
+			t.Run(phase, func(t *testing.T) {
+				w := makeSitelDECTWorld(profile)
+				w.base.pid = 0x1123
+				w.base.version = "5.19.3"
+				w.head.version = "5.19.3"
+				state := makeBoundState(t, w, phase, false)
+
+				dev := w.base.device()
+				dev.Serial = "new-5193-serial"
+				backend := &identityMutatingDECTBackend{
+					sitelDECTWorld: w,
+					mutate:         func(id *sitelDECTIdentity) { id.Base.Serial = dev.Serial },
+				}
+				err := runSitelDECTInstall(context.Background(), backend, dev, w.archive, &state, func() error { return nil }, nil)
+				if err == nil || !strings.Contains(err.Error(), "DECT USB serial changed during recovery") || history.Classify(err) != "identity-changed" {
+					t.Fatalf("phase %s changed USB serial error = %v (code %q), want identity-changed", phase, err, history.Classify(err))
+				}
+				if w.entries != 0 || w.base.erases != 0 || w.head.erases != 0 {
+					t.Fatalf("phase %s touched hardware: entries=%d baseErases=%d headErases=%d", phase, w.entries, w.base.erases, w.head.erases)
+				}
+			})
+		}
+	})
+
+	t.Run("validSitelDECTRecovery validates BaseIdentityWithoutSerialSHA256", func(t *testing.T) {
+		w := makeSitelDECTWorld(profile)
+		w.base.pid = 0x1123
+		validState := makeBoundState(t, w, "booting-runtime", false)
+		if err := validSitelDECTRecovery(validState); err != nil {
+			t.Fatalf("valid state with BaseIdentityWithoutSerialSHA256 failed: %v", err)
+		}
+
+		// Malformed digest in runtime bound recovery must fail.
+		badDigest := validState
+		badDECT := *validState.SitelDECT
+		badDECT.BaseIdentityWithoutSerialSHA256 = "not-a-sha256"
+		badDigest.SitelDECT = &badDECT
+		if err := validSitelDECTRecovery(badDigest); err == nil {
+			t.Fatal("validSitelDECTRecovery accepted malformed BaseIdentityWithoutSerialSHA256")
+		}
+
+		// Direct bootloader mode must reject non empty BaseIdentityWithoutSerialSHA256.
+		directBoot := dectTestState(w)
+		directBoot.Protocol = 4
+		directBoot.BootPID = profile.BootPID
+		directBoot.USBPort = "1-1"
+		directBoot.Phase = "flashing"
+		directBoot.SitelDECT = &sitelDECTRecovery{
+			BaseIdentityWithoutSerialSHA256: strings.Repeat("c", 64),
+			HeadsetImagePID:                 profile.HeadsetImagePID,
+		}
+		if err := validSitelDECTRecovery(directBoot); err == nil {
+			t.Fatal("direct bootloader mode accepted partial BaseIdentityWithoutSerialSHA256")
 		}
 	})
 }

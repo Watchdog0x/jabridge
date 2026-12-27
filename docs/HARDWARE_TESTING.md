@@ -486,7 +486,14 @@ for the other update paths and their test limits.
 In issue [#68](https://github.com/Watchdog0x/jabridge/issues/68), `@jinks`
 updated a physical Engage 65 Convertible (`0b0e:1123`) from `3.4.1` to
 `5.19.3` for both the base and docked headset, along with sound prompts from
-`1.7.7` to `5.17.1`, using the vendor update sequence.
+`1.7.7` to `5.17.1`, using the vendor update sequence. That physical `3.4.1` to
+`5.19.3` upgrade also confirmed that updating the base firmware can change the
+base USB descriptor serial string on the same unit. Jabridge keeps strict USB
+serial and full base identity matching before entering update mode or erasing
+flash, and accepts a changed non empty base USB serial only during verified
+post restart completion (`booting-runtime`) once all target versions match
+while still enforcing USB port, runtime PID, base variant, docked headset,
+child controllers, and regions.
 
 Because of that physical verification, Engage 65, Engage 65 SE, and Engage 45
 SE bases all use the vendor update sequence by default while legacy Pro models

@@ -1563,57 +1563,126 @@ func TestEngage75InstallGuardsRecoveryAndPostRestart(t *testing.T) {
 		t.Fatalf("update-mode recovery with empty USB serial failed: %v", err)
 	}
 
-	// Non-empty wrong serial in update mode 0x1111 MUST STILL FAIL.
+	// Non empty wrong serial in update mode `0x1111` MUST STILL FAIL.
 	bootWrongSerial := bootNoSerial
 	bootWrongSerial.Serial = "wrong-serial"
 	if err := runSitelDECTInstall(context.Background(), wRec, bootWrongSerial, wRec.archive, &recState, func() error { return nil }, nil); err == nil || !strings.Contains(err.Error(), "USB serial changed") {
-		t.Fatalf("wrong non-empty serial in update mode should fail, got %v", err)
+		t.Fatalf("wrong non empty serial in update mode should fail, got %v", err)
 	}
 
-	// Empty serial in runtime mode MUST STILL FAIL.
+	// Empty USB serial with mismatched GNP base serial during incomplete runtime
+	// recovery (`flashing`) MUST STILL FAIL with zero new erases.
+	incompleteState := recState
+	incompleteDECT := *recState.SitelDECT
+	incompleteDECT.SettingsVerified = false
+	incompleteState.SitelDECT = &incompleteDECT
+	incompleteState.Phase = "flashing"
 	runtimeNoSerial := wRec.base.device()
 	runtimeNoSerial.ProductID = 0x1110
 	runtimeNoSerial.Serial = ""
-	if err := runSitelDECTInstall(context.Background(), wRec, runtimeNoSerial, wRec.archive, &recState, func() error { return nil }, nil); err == nil || !strings.Contains(err.Error(), "USB serial changed") {
-		t.Fatalf("empty serial in runtime mode should fail, got %v", err)
+	erasesBefore := wRec.base.erases + wRec.head.erases + wRec.mmi.erases
+	if err := runSitelDECTInstall(context.Background(), wRec, runtimeNoSerial, wRec.archive, &incompleteState, func() error { return nil }, nil); err == nil || !strings.Contains(err.Error(), "USB serial changed") {
+		t.Fatalf("empty serial in incomplete runtime recovery should fail, got %v", err)
+	}
+	if wRec.base.erases+wRec.head.erases+wRec.mmi.erases != erasesBefore {
+		t.Fatalf("incomplete runtime recovery with empty serial reached erase")
 	}
 
 	// 5. Post restart serial verification (#143 Finding #4 and issue #68):
-	// resuming from update mode (empty serial) and reconnecting in runtime mode
-	// with a mismatched non empty USB serial OR an empty USB serial whose GNP
-	// query 0x01 base serial does not match MUST fail bindSitelDECTRecovery,
-	// while an empty USB serial with matching GNP base identity succeeds.
-	for _, badSerial := range []string{"", "swapped-base-serial"} {
-		t.Run("post-restart-serial-"+badSerial, func(t *testing.T) {
-			wPost := newEngage75World(syntheticEngage75Archive(), 0x35)
-			st := dectTestState(wPost.sitelDECTWorld)
-			wPost.settingsFailure = true
-			if err := wPost.run(context.Background(), &st); err == nil {
-				t.Fatal("expected injected interruption")
+	// verified `booting-runtime` completion accepts a changed non empty USB
+	// serial across a firmware upgrade when every remaining anchor matches,
+	// while a wrong target version or an empty USB and base serial MUST fail
+	// closed.
+	t.Run("post-restart-changed-usb-serial-verified-succeeds", func(t *testing.T) {
+		wPost := newEngage75World(syntheticEngage75Archive(), 0x35)
+		st := dectTestState(wPost.sitelDECTWorld)
+		wPost.settingsFailure = true
+		if err := wPost.run(context.Background(), &st); err == nil {
+			t.Fatal("expected injected interruption")
+		}
+		if st.USBSerialSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte("fixture-usb"))) {
+			t.Fatalf("unexpected saved USBSerialSHA256: %q", st.USBSerialSHA256)
+		}
+		upgradedSerial := "upgraded-base-serial"
+		backend := &postRestartOverrideBackend{engage75World: wPost, postWaitSerial: &upgradedSerial}
+		bootDev := wPost.base.device()
+		bootDev.ProductID = engage75Profile.BootPID
+		bootDev.Serial = ""
+		if err := runSitelDECTInstall(context.Background(), backend, bootDev, wPost.archive, &st, func() error {
+			copyState := st
+			if st.SitelDECT != nil {
+				copyDECT := *st.SitelDECT
+				copyState.SitelDECT = &copyDECT
 			}
-			// Pre-flash USBSerialSHA256 was recorded for "fixture-usb".
-			if st.USBSerialSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte("fixture-usb"))) {
-				t.Fatalf("unexpected saved USBSerialSHA256: %q", st.USBSerialSHA256)
+			wPost.saved = &copyState
+			return nil
+		}, nil); err != nil {
+			t.Fatalf("changed non empty post restart USB serial on verified completion failed: %v", err)
+		}
+	})
+
+	t.Run("post-restart-changed-usb-serial-wrong-version-fails", func(t *testing.T) {
+		wPost := newEngage75World(syntheticEngage75Archive(), 0x35)
+		st := dectTestState(wPost.sitelDECTWorld)
+		wPost.settingsFailure = true
+		if err := wPost.run(context.Background(), &st); err == nil {
+			t.Fatal("expected injected interruption")
+		}
+		wPost.versionFault = 3
+		upgradedSerial := "upgraded-base-serial"
+		backend := &postRestartOverrideBackend{engage75World: wPost, postWaitSerial: &upgradedSerial}
+		bootDev := wPost.base.device()
+		bootDev.ProductID = engage75Profile.BootPID
+		bootDev.Serial = ""
+		err := runSitelDECTInstall(context.Background(), backend, bootDev, wPost.archive, &st, func() error {
+			copyState := st
+			if st.SitelDECT != nil {
+				copyDECT := *st.SitelDECT
+				copyState.SitelDECT = &copyDECT
 			}
-			serialCopy := badSerial
-			backend := &postRestartOverrideBackend{engage75World: wPost, postWaitSerial: &serialCopy}
-			bootDev := wPost.base.device()
-			bootDev.ProductID = engage75Profile.BootPID
-			bootDev.Serial = ""
-			err := runSitelDECTInstall(context.Background(), backend, bootDev, wPost.archive, &st, func() error {
-				copyState := st
-				if st.SitelDECT != nil {
-					copyDECT := *st.SitelDECT
-					copyState.SitelDECT = &copyDECT
+			wPost.saved = &copyState
+			return nil
+		}, nil)
+		if err == nil || !strings.Contains(err.Error(), "DECT USB serial changed during recovery") {
+			t.Fatalf("changed USB serial with wrong post restart version should fail closed, got %v", err)
+		}
+	})
+
+	t.Run("post-restart-empty-usb-and-base-serial-fails", func(t *testing.T) {
+		wPost := newEngage75World(syntheticEngage75Archive(), 0x35)
+		st := dectTestState(wPost.sitelDECTWorld)
+		wPost.settingsFailure = true
+		if err := wPost.run(context.Background(), &st); err == nil {
+			t.Fatal("expected injected interruption")
+		}
+		emptySerial := ""
+		backend := &postRestartOverrideBackend{
+			engage75World:  wPost,
+			postWaitSerial: &emptySerial,
+			postRuntimeFn: func(_ int, ctx context.Context, device USBDevice, archive *sitelDECTArchive) (sitelDECTIdentity, error) {
+				id, err := wPost.runtime(ctx, device, archive)
+				if err == nil {
+					id.Base.Serial = ""
 				}
-				wPost.saved = &copyState
-				return nil
-			}, nil)
-			if err == nil || !strings.Contains(err.Error(), "DECT USB serial changed during recovery") {
-				t.Fatalf("post-restart serial %q should fail bindSitelDECTRecovery, got %v", badSerial, err)
+				return id, err
+			},
+		}
+		bootDev := wPost.base.device()
+		bootDev.ProductID = engage75Profile.BootPID
+		bootDev.Serial = ""
+		err := runSitelDECTInstall(context.Background(), backend, bootDev, wPost.archive, &st, func() error {
+			copyState := st
+			if st.SitelDECT != nil {
+				copyDECT := *st.SitelDECT
+				copyState.SitelDECT = &copyDECT
 			}
-		})
-	}
+			wPost.saved = &copyState
+			return nil
+		}, nil)
+		if err == nil || !strings.Contains(err.Error(), "DECT USB serial changed during recovery") {
+			t.Fatalf("empty post restart USB and base serial should fail closed, got %v", err)
+		}
+	})
 
 	t.Run("post-restart-empty-usb-serial-matching-gnp", func(t *testing.T) {
 		wPost := newEngage75World(syntheticEngage75Archive(), 0x35)
