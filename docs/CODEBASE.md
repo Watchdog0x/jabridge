@@ -330,34 +330,34 @@ bounded local history. Frequent search-status polling stays excluded. History
 keeps the method, phase and classified error, not request parameters, addresses
 or search tokens.
 
-### Link 380c and Link 390 2e56 pairing
+### Link 380c and Link 390 pairing
 
 `pairing_policy.go` separates pairing list and search access, fresh search
 connect, remembered device writes, and bound transport from the search wire
-format. Link 380c `24c9` (Classic discovery, #58) and Link 390 `2e56` (dual mode
-discovery, #59) enable list reads, search, and fresh pairing by default after
-reported pairing tests. Their old service start preview options are no longer
+format. Link 380c `24c9` (Classic discovery, #58) and Link 390 `2e50`, `2e51`,
+and `2e56` (dual mode discovery, #59 and #111) enable list reads, search, and
+fresh pairing by default. Their old service start preview options are no longer
 read. `devices.list.searchConnect` advertises the effective permission to the
 terminal client. `dongleSearchConnectAllowed` uses that field when a backend is
-present and the policy table in direct mode. For `24c9` and `2e56`, the UI never
-falls back to the static table when an older service omits the permission.
-Client environment variables never authorize service writes. Search start
-rechecks permission centrally in `queueSearchCommand`; stopping search is never
-gated. The service checks the policy before stopping search or opening the
-pairing path. Remembered device, settings, and reset gates stay separate and
-unchanged.
+present and the policy table in direct mode. For `24c9`, `2e50`, `2e51`, and
+`2e56`, the UI never falls back to the static table when an older service omits
+the permission. Client environment variables never authorize service writes.
+Search start rechecks permission centrally in `queueSearchCommand`; stopping
+search is never gated. The service checks the policy before stopping search or
+opening the pairing path. Remembered device, settings, and reset gates stay
+separate and unchanged.
 
 Link 380c `24c9` uses the captured USB control binding with the legacy Classic
 start and stop masks (`searchWireLegacy`): `PairLegacyBound` translates
 discovery flag 1 into Classic pairing namespace 0, sends one pair request after
-the session stops, and reuses the bounded confirmation loop. Link 390 `2e56`
-uses the captured USB control binding with the Link 390 dual mode flow
-(`searchWireDualMode`, `StartDualMode`, and `PairDualMode`), preserving Classic
-and LE types in the same bounded confirmation loop. Binding a device never
-changes its wire masks. Acknowledgement alone is not success, writes are never
-replayed, and confirmation stays on the captured dongle and selected address.
-The tested `24c7`/`24c8` path and Link 390 `2e57` dual mode flow retain their
-wire behavior.
+the session stops, and reuses the bounded confirmation loop. Link 390 `2e50`,
+`2e51`, and `2e56` use the captured USB control binding with the Link 390 dual
+mode flow (`searchWireDualMode`, `StartDualMode`, and `PairDualMode`),
+preserving Classic and LE types in the same bounded confirmation loop. Binding a
+device never changes its wire masks. Acknowledgement alone is not success,
+writes are never replayed, and confirmation stays on the captured dongle and
+selected address. The tested `24c7`/`24c8` path and Link 390 `2e57` dual mode
+flow retain their wire behavior.
 
 ### Experimental Link 390 firmware
 
@@ -548,18 +548,18 @@ model or safety rule without adjustment advice. A noise cycle with no different
 permitted choice does not offer an edit. Pairing and factory reset options keep
 their existing gates.
 
-`pairingUIAllowed` uses the daemon's advertised `24c9` and `2e56` permission
-for client visibility; it never authorizes backend IO. Both low level pairing
-reads and cached IPC lists use backend policy. Global pairing mode commands also
-require the existing remembered write allowlist. Link 390 `2e50` and `2e51` stay
-outside the pairing allowlist; firmware testing is a separate permission.
+`pairingUIAllowed` uses the daemon's advertised `24c9`, `2e50`, `2e51`, and
+`2e56` permission for client visibility; it never authorizes backend IO. Both
+low level pairing reads and cached IPC lists use backend policy. Global pairing
+mode commands also require the existing remembered write allowlist. Firmware
+testing is a separate permission.
 
 ### Factory reset
 
-Link 390 PID `2e56` keeps remembered device, auto pairing, and factory reset
-writes blocked while enabling list reads, dual mode search, and fresh pairing by
-default. The remembered list UI stays read only. Other Link 390 IDs and the Link
-380 flow keep their existing gates.
+Link 390 PIDs `2e50`, `2e51`, and `2e56` keep remembered device and factory
+reset writes blocked while enabling list reads, dual mode search, and fresh
+pairing by default. The remembered list UI stays read only. Other Link 390 IDs
+and the Link 380 flow keep their existing gates.
 
 `supportsValidatedFactoryReset` remains the legacy Link 380-only gate for
 `device.reset`. Link 390 uses the separate `device.reset.bound` route only for

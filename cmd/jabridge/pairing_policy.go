@@ -25,7 +25,7 @@ func pairingPolicyFor(device *jabra_DeviceInfo) pairingPolicy {
 		return pairingPolicy{Reads: true, SearchConnect: true, BoundSearch: true}
 	case 0x2e57:
 		return pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true, ForgetWrites: true, BoundSearch: true, Wire: searchWireDualMode}
-	case 0x2e56:
+	case 0x2e50, 0x2e51, 0x2e56:
 		return pairingPolicy{Reads: true, SearchConnect: true, BoundSearch: true, Wire: searchWireDualMode}
 	}
 	return pairingPolicy{}

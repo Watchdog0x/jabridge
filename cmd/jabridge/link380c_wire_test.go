@@ -76,6 +76,8 @@ func TestDiscoveryWireSelectionIsIndependentOfUSBBinding(t *testing.T) {
 		{0x24c7, []byte{0x20, 5, 20}, []byte{0x21, 1}},
 		{0x24c8, []byte{0x20, 5, 20}, []byte{0x21, 1}},
 		{0x24c9, []byte{0x20, 5, 20}, []byte{0x21, 1}},
+		{0x2e50, []byte{0x20, 7, 20}, []byte{0x21, 3}},
+		{0x2e51, []byte{0x20, 7, 20}, []byte{0x21, 3}},
 		{0x2e56, []byte{0x20, 7, 20}, []byte{0x21, 3}},
 		{0x2e57, []byte{0x20, 7, 20}, []byte{0x21, 3}},
 	} {

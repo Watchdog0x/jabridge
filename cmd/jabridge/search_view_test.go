@@ -33,6 +33,20 @@ func TestFindHeadsetMenuUsesSupportedDongle(t *testing.T) {
 			}
 		})
 	}
+	for _, pid := range []uint16{0x24c9, 0x2e50, 0x2e51, 0x2e56} {
+		d := metadataTestDongle()
+		d.productID = pid
+		d.searchConnect = true
+		withDeviceState(t, devices{0: d}, -1, 0)
+		updateStartMenu()
+		found := false
+		for _, item := range startMenu {
+			found = found || item.id == 0 && item.label == "Find headset"
+		}
+		if !found {
+			t.Fatalf("PID %04x hid Find headset even when daemon allowed searchConnect", pid)
+		}
+	}
 }
 
 func TestEmptySearchStopsDisplayingSearchingAfterCompletion(t *testing.T) {

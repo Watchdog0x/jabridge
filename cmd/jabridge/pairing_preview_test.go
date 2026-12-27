@@ -12,16 +12,18 @@ import (
 )
 
 func TestUnconfirmedLink390PairingStaysDisabled(t *testing.T) {
-	policy := pairingPolicyFor(&jabra_DeviceInfo{isDongle: true, productID: 0x2e56})
-	if !supportsValidatedPairingReads(0x2e56) || !policy.SearchConnect || !policy.BoundSearch || !usesDualModeSearch(&jabra_DeviceInfo{isDongle: true, productID: 0x2e56}) {
-		t.Fatalf("Link 390 2e56 fresh pairing or dual-mode search lost: %+v", policy)
+	for _, pid := range []uint16{0x2e50, 0x2e51, 0x2e56} {
+		policy := pairingPolicyFor(&jabra_DeviceInfo{isDongle: true, productID: pid})
+		if !supportsValidatedPairingReads(pid) || !policy.SearchConnect || !policy.BoundSearch || !usesDualModeSearch(&jabra_DeviceInfo{isDongle: true, productID: pid}) {
+			t.Fatalf("Link 390 %04x fresh pairing or dual mode search lost: %+v", pid, policy)
+		}
+		if policy.RememberedWrites || policy.ForgetWrites || supportsExperimentalDongleWrites(pid) || supportsRememberedForget(pid) || supportsValidatedFactoryReset(pid) {
+			t.Fatalf("Link 390 %04x fresh pairing enabled remembered or reset writes", pid)
+		}
 	}
-	if policy.RememberedWrites || supportsExperimentalDongleWrites(0x2e56) || supportsValidatedFactoryReset(0x2e56) {
-		t.Fatal("Link 390 2e56 fresh pairing enabled remembered/reset writes")
-	}
-	for _, pid := range []uint16{0x2e50, 0x2e51} {
+	for _, pid := range []uint16{0x24ca, 0x24e9} {
 		if supportsValidatedPairingReads(pid) || pairingPolicyFor(&jabra_DeviceInfo{isDongle: true, productID: pid}).SearchConnect || supportsExperimentalDongleWrites(pid) || supportsValidatedFactoryReset(pid) {
-			t.Fatal("unrelated Link390 variant gained access")
+			t.Fatalf("unconfirmed dongle %04x gained access", pid)
 		}
 	}
 }
@@ -45,7 +47,7 @@ func TestReadOnlyPairingShortcutsNeverDispatchMutations(t *testing.T) {
 		for _, target := range []struct {
 			pid           uint16
 			searchConnect bool
-		}{{0x2e56, false}, {0x2e56, true}, {0x24c9, false}, {0x24c9, true}, {0x2e57, true}} {
+		}{{0x2e50, false}, {0x2e50, true}, {0x2e51, false}, {0x2e51, true}, {0x2e56, false}, {0x2e56, true}, {0x24c9, false}, {0x24c9, true}, {0x2e57, true}} {
 			pid := target.pid
 			t.Run(fmt.Sprintf("%s/%04x/%t", test.name, pid, target.searchConnect), func(t *testing.T) {
 				withMenuState(t)
@@ -91,7 +93,7 @@ func TestReadOnlyPairingShortcutsNeverDispatchMutations(t *testing.T) {
 				} else {
 					handleActionKey(test.event, results)
 				}
-				if (pid == 0x2e56 || pid == 0x24c9) && (test.screen != screenSearch || !target.searchConnect) {
+				if (pid == 0x2e50 || pid == 0x2e51 || pid == 0x2e56 || pid == 0x24c9) && (test.screen != screenSearch || !target.searchConnect) {
 					// Dispatch schedules a UI activity synchronously before its
 					// goroutine. No activity therefore also rules out a late send.
 					if uiBusy() || len(results) != 0 || len(requests) != 0 {
@@ -124,19 +126,21 @@ func TestReadOnlyPairingShortcutsNeverDispatchMutations(t *testing.T) {
 }
 
 func TestReadOnlyPairingMenusDoNotOfferConnectForget(t *testing.T) {
-	withMenuState(t)
-	withDeviceState(t, make(devices), -1, -1)
-	addDevice(&jabra_DeviceInfo{productID: 0x2e56, isDongle: true, deviceName: "Jabra Link 390", pairingList: &pairingList{}})
-	if !rememberedPreviewIsReadOnly() {
-		t.Fatal("wrong preview UI scope")
-	}
-	target := newRenderTarget(t, 100, 30)
-	menuPairedDevices()
-	text := ""
-	for row := 1; row <= 30; row++ {
-		text += rowText(target, row) + "\n"
-	}
-	if !strings.Contains(text, "read only") || strings.Contains(text, "Enter Connect") || strings.Contains(text, "Forget") {
-		t.Fatal("read-only list offered a write", text)
+	for _, pid := range []uint16{0x2e50, 0x2e51, 0x2e56} {
+		withMenuState(t)
+		withDeviceState(t, make(devices), -1, -1)
+		addDevice(&jabra_DeviceInfo{productID: pid, isDongle: true, deviceName: "Jabra Link 390", pairingList: &pairingList{}})
+		if !rememberedPreviewIsReadOnly() {
+			t.Fatalf("wrong preview UI scope for %04x", pid)
+		}
+		target := newRenderTarget(t, 100, 30)
+		menuPairedDevices()
+		text := ""
+		for row := 1; row <= 30; row++ {
+			text += rowText(target, row) + "\n"
+		}
+		if !strings.Contains(text, "read only") || strings.Contains(text, "Enter Connect") || strings.Contains(text, "Forget") {
+			t.Fatalf("read only list offered a write for %04x: %s", pid, text)
+		}
 	}
 }

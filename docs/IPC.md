@@ -122,17 +122,17 @@ and that same `session` to `bt.search.connect`. A previous search's token is
 rejected. Connecting is a user-requested device write; merely listing results
 does not pair anything. A timed-out scan is not reported as a successful empty
 search. Search support on other dongle models is not implied. Link 390 full
-pairing support covers USB ID `0b0e:2e57`. Link 390 `0b0e:2e56` list, dual mode
-search, and fresh pairing are enabled by default after a reported successful
-pairing (`docs/TEST_LINK390_2E56.md`). Link 380c `0b0e:24c9` list, Classic
+pairing support covers USB ID `0b0e:2e57`. Link 390 `0b0e:2e50`, `0b0e:2e51`,
+and `0b0e:2e56` list, dual mode search, and fresh pairing are enabled by
+default (`docs/TEST_LINK390_2E56.md`). Link 380c `0b0e:24c9` list, Classic
 discovery, and fresh pairing are enabled by default since 1.6.1.
 `devices.list` includes the optional boolean `searchConnect` for the effective
-service permission. For `24c9` and `2e56`, the client requires this permission,
-including when connected to an older service; a false or missing value keeps
-pairing hidden. This field is a policy result, not a hardware test claim. The
-service still checks every connect request, regardless of client flags.
-Fresh pairing support does not enable remembered device changes, dongle
-settings writes, or reset for `24c9` or `2e56`.
+service permission. For `24c9`, `2e50`, `2e51`, and `2e56`, the client requires
+this permission, including when connected to an older service; a false or
+missing value keeps pairing hidden. This field is a policy result, not a
+hardware test claim. The service still checks every connect request, regardless
+of client flags. Fresh pairing support does not enable remembered device
+changes or reset for `24c9`, `2e50`, `2e51`, or `2e56`.
 See [hardware testing](HARDWARE_TESTING.md#link-390-pairing-and-dongle-write-test).
 
 Events include `device.attached`, `device.detached`, `device.battery.update`,
