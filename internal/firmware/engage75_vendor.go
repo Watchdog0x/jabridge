@@ -27,23 +27,26 @@ import (
 // its device table entry matches the Engage 65's, and nothing else in the
 // sequence checks its PID.
 //
-// Neither has been updated on hardware with this sequence, so like the
-// single-file Perform path it is off unless the installing process opts in.
-// Without it they keep the default sequence.
+// Engage 65 / 65 SE has been verified on physical hardware (issue #68) and
+// uses the vendor sequence by default. Engage 45 SE has not been tested on
+// hardware yet, so it stays behind this environment variable (kept under its
+// existing name for backwards compatibility) and otherwise uses the default
+// sequence.
 const engage65VendorSequenceEnv = "JABRIDGE_ENABLE_ENGAGE65_VENDOR_SEQUENCE"
 
 var engage65VendorSequenceEnabled = os.Getenv(engage65VendorSequenceEnv) == link390FirmwareAck
 
-// engage65BootPID is the Engage 65 / 65 SE update-mode PID.
+// engage65BootPID is the Engage 65 / 65 SE update mode PID.
 const engage65BootPID uint16 = 0x1119
 
-// engage45SEBootPID is the Engage 45 SE update-mode PID.
+// engage45SEBootPID is the Engage 45 SE update mode PID.
 const engage45SEBootPID uint16 = 0x1125
 
-// engage65VendorSequence reports whether this is an Engage 65 or 45 SE
-// profile and the opt-in is set.
+// engage65VendorSequence reports whether this profile uses the vendor sequence
+// outside Engage 75: Engage 65 / 65 SE uses it by default, while Engage 45 SE
+// requires `JABRIDGE_ENABLE_ENGAGE65_VENDOR_SEQUENCE`.
 func (p sitelDECTProfile) engage65VendorSequence() bool {
-	return engage65VendorSequenceEnabled && (p.BootPID == engage65BootPID || p.BootPID == engage45SEBootPID)
+	return p.BootPID == engage65BootPID || (engage65VendorSequenceEnabled && p.BootPID == engage45SEBootPID)
 }
 
 // vendorSequence reports whether this archive runs the sequence below.
@@ -57,8 +60,8 @@ func (p sitelDECTProfile) vendorLink() bool {
 	return p.BootPID == engage75Profile.BootPID || p.engage65VendorSequence()
 }
 
-// engage65VendorRuntime reports whether pid is an opted-in Engage 65 or 45 SE
-// base in its application.
+// engage65VendorRuntime reports whether pid is an Engage 65 / 65 SE base, or
+// an enabled Engage 45 SE base, running in its application.
 func engage65VendorRuntime(pid uint16) bool {
 	profile, ok := sitelDECTProfileForPID(pid)
 	return ok && profile.runtime(pid) && profile.engage65VendorSequence()

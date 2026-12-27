@@ -1876,7 +1876,7 @@ func cmdInstallForSelection(args []string, validateTarget func() error, expected
 	if err != nil {
 		die("firmware target: %v", err)
 	}
-	if err := checkLink390FirmwareOptIn(protocol, manifest, device.ProductID); err != nil {
+	if err := checkLink390FirmwareTarget(protocol, manifest, device.ProductID); err != nil {
 		die("firmware support: %v", err)
 	}
 	if err := checkCSR7HeadsetFirmwareOptIn(protocol, manifest, device.ProductID); err != nil {

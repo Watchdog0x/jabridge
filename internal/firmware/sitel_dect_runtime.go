@@ -256,9 +256,9 @@ type sitelDECTBackend interface {
 	sleep(context.Context, time.Duration) error
 }
 
-// vendor selects Jabra's own Engage 75 sequence (engage75_vendor.go), and the
-// Engage 65 and 45 SE one when that is opted in. Only the ordinary installer
-// sets it; the compatibility preview keeps its own.
+// vendor selects Jabra's own Engage 75 and Engage 65 / 65 SE sequence
+// (`engage75_vendor.go`), and the Engage 45 SE one when enabled. Only the
+// ordinary installer sets it; the compatibility preview keeps its own.
 type nativeSitelDECTBackend struct{ vendor bool }
 
 func (b nativeSitelDECTBackend) runtime(ctx context.Context, device USBDevice, archive *sitelDECTArchive) (sitelDECTIdentity, error) {
@@ -330,8 +330,8 @@ func retryDECTIdentity(ctx context.Context, probe func(context.Context) (sitelDE
 }
 func dectEnterBody(vendor bool, pid uint16) []byte {
 	if vendor && (engage75Profile.runtime(pid) || engage65VendorRuntime(pid)) {
-		// Jabra's updater sends op 0 explicitly (class 7, length 6), to the
-		// Engage 65 and 45 SE as well.
+		// Jabra's updater sends op 0 explicitly (class 7, length 6) to Engage
+		// 75, Engage 65 / 65 SE, and enabled Engage 45 SE bases.
 		return []byte{0}
 	}
 	return nil

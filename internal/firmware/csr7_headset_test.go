@@ -135,14 +135,15 @@ func TestCSR7HeadsetArchiveRoutingAndOptIn(t *testing.T) {
 	if err := validateNativeCSRArchive(path); err == nil {
 		t.Fatal("the .gnv check accepted a .bin")
 	}
-	if err := checkLink390FirmwareOptIn(7, manifest, 0x2e58); err != nil {
-		t.Fatal("Link 390 opt-in now applies to headsets:", err)
+	if err := checkLink390FirmwareTarget(7, manifest, 0x2e58); err != nil {
+		t.Fatal("Link 390 target check rejected a headset package:", err)
 	}
 	old := csr7HeadsetFirmwareEnabled
 	t.Cleanup(func() { csr7HeadsetFirmwareEnabled = old })
 	csr7HeadsetFirmwareEnabled = false
-	if err := checkCSR7HeadsetFirmwareOptIn(7, manifest, 0x2e58); err == nil || !strings.Contains(err.Error(), csr7HeadsetFirmwareEnv) {
-		t.Fatal("headset path ran without its opt-in:", err)
+	wantOptIn := fmt.Sprintf("enabling it requires %s=%s", csr7HeadsetFirmwareEnv, link390FirmwareAck)
+	if err := checkCSR7HeadsetFirmwareOptIn(7, manifest, 0x2e58); err == nil || !strings.Contains(err.Error(), wantOptIn) || strings.Contains(err.Error(), "a test build requires") {
+		t.Fatalf("headset opt in error = %v, want %q without misleading test build wording", err, wantOptIn)
 	}
 	csr7HeadsetFirmwareEnabled = true
 	if err := checkCSR7HeadsetFirmwareOptIn(7, manifest, 0x2e58); err != nil {

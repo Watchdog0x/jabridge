@@ -382,23 +382,16 @@ func TestLink390CSR7ArchiveAndOptIn(t *testing.T) {
 	if err := validateCSRInstallArchive(path, 7); err != nil {
 		t.Fatal(err)
 	}
-	old := link390FirmwareEnabled
-	link390FirmwareEnabled = false
-	t.Cleanup(func() { link390FirmwareEnabled = old })
 	manifest, err := parseFirmwareManifest(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("JABRIDGE_ENABLE_EXPERIMENTAL_WRITES", "I_ACCEPT_THE_BRICK_RISK")
-	t.Setenv("JABRIDGE_ENABLE_LINK390_CONFIG_WRITES", "I_ACCEPT_UNTESTED_SETTINGS")
-	if err := checkLink390FirmwareOptIn(7, manifest, 0x2e56); err == nil {
-		t.Fatal("other flags enabled firmware")
+	for _, pid := range []uint16{0x2e50, 0x2e51, 0x2e56, 0x2e57} {
+		if err := checkLink390FirmwareTarget(7, manifest, pid); err != nil {
+			t.Fatalf("Link 390 PID 0x%04x rejected by default: %v", pid, err)
+		}
 	}
-	link390FirmwareEnabled = true
-	if err := checkLink390FirmwareOptIn(7, manifest, 0x2e56); err != nil {
-		t.Fatal(err)
-	}
-	if err := checkLink390FirmwareOptIn(7, manifest, 0x24c7); err == nil {
+	if err := checkLink390FirmwareTarget(7, manifest, 0x24c7); err == nil {
 		t.Fatal("unrelated PID enabled")
 	}
 }

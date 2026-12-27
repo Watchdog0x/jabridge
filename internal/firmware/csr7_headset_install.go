@@ -75,7 +75,7 @@ func checkCSR7HeadsetFirmwareOptIn(protocol int, manifest *BuildVector, pid uint
 		return errors.New("the single-file headset firmware does not match this device")
 	}
 	if !csr7HeadsetFirmwareEnabled {
-		return firmwareHistoryError("opt-in-required", fmt.Errorf("this single-file headset firmware format is experimental and off by default; a test build requires %s=%s", csr7HeadsetFirmwareEnv, link390FirmwareAck))
+		return firmwareHistoryError("opt-in-required", fmt.Errorf("this single-file headset firmware format is experimental and off by default; enabling it requires %s=%s", csr7HeadsetFirmwareEnv, link390FirmwareAck))
 	}
 	return nil
 }
