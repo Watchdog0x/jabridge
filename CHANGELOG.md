@@ -1,5 +1,47 @@
 # Changelog
 
+## 1.13.0 (2026-12-27)
+
+Unlock Bluetooth dongle pairing, settings, and reset controls across Link 370,
+Link 380, and Link 390 families, remove remaining user opt in environment gates
+for Engage 45 SE, Perform headsets, CSR17 voice languages, and normal dongle
+pairing, add privacy safe Recorded device action evidence to `jabridge debug`
+and `jabridge history` (#115), and accept verified DECT base USB serial changes
+during post restart completion (#116, related to #68).
+
+Enable pairing list reads, Bluetooth search, fresh pairing, remembered device
+connect, disconnect, and forget, and reset across Link 370 (`0b0e:245d`,
+`0b0e:245e`, `0b0e:24ae`), Link 380 (`0b0e:24c7`, `0b0e:24c8`, `0b0e:24c9`,
+`0b0e:24ca`, `0b0e:24e9`), and Link 390 (`0b0e:2e50`, `0b0e:2e51`, `0b0e:2e56`,
+`0b0e:2e57`) while keeping non Bluetooth, DECT, and legacy dongles disabled
+(#115). Remove hardcoded Link 390 variant and firmware locks from dongle
+configuration, settings, and bound reset flows while keeping live USB identity,
+serial, generation, port control, exact catalog matching, and readback checks
+intact. Remove artificial locks on noise cycle masks and voice language reads,
+and fix `hidrawConn.read` so buffered `POLLIN` acknowledgement bytes are read
+before treating `POLLHUP` as a failure during fast device restarts.
+
+Remove remaining user opt in environment gates so Engage 45 SE (`0b0e:1125`)
+vendor DECT updates, Perform 45 SE, 55, and 75 (`0b0e:2e58`, `0b0e:2e62`,
+`0b0e:2e68`) single file CSR7 firmware updates, CSR17 voice language pack
+installs, and normal supported dongle pairing work by default while preserving
+hardware write authorization, target PID checks, official checksums, protocol
+checks, typed confirmation, and recovery records (#115). Add a privacy safe
+Recorded device action evidence summary of the latest 16 pairing, reset,
+firmware, and voice language outcomes to `jabridge debug` and
+`jabridge history` without MAC addresses, device names, serial numbers, or raw
+payloads (#115).
+
+Accept a changed non empty DECT base USB descriptor serial string only during
+verified post restart completion (`booting-runtime`) once all target versions
+match (and Engage 75 settings are verified), matching real Engage 65 `3.4.1` to
+`5.19.3` hardware behavior reported on #68 (#116). Record an optional privacy
+safe `baseIdentityWithoutSerialSha256` digest for base PID, USB port, and base
+variant while keeping strict pre flash, incomplete recovery, USB port, runtime
+PID, docked headset, child controller, and region checks fail closed, and allow
+resuming older `booting-runtime` recovery records on already updated units so
+stale `firmware-recovery.json` files clear cleanly.
+
 ## 1.12.1 (2026-12-27)
 
 Enable Link 390 `0b0e:2e50` and `0b0e:2e51` dual mode Bluetooth pairing (#113),
