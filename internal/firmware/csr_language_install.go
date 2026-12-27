@@ -12,17 +12,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Watchdog0x/jabridge/internal/history"
 )
-
-const CSRLanguageEnv = "JABRIDGE_ENABLE_CSR17_LANGUAGE"
-const CSRLanguageAcknowledgement = "I_ACCEPT_UNTESTED_LANGUAGE_UPDATE"
-
-func checkCSRLanguageOptIn() error {
-	if os.Getenv(CSRLanguageEnv) != CSRLanguageAcknowledgement {
-		return firmwareHistoryError("opt-in-required", fmt.Errorf("voice language installation is experimental; testing requires %s=%s", CSRLanguageEnv, CSRLanguageAcknowledgement))
-	}
-	return nil
-}
 
 func extractCSRLanguageOption(args []string) ([]string, uint16, error) {
 	var remaining []string
@@ -125,9 +117,6 @@ func VoiceLanguages(path string) ([]VoiceLanguage, error) {
 }
 
 func PrepareInteractiveLanguageInstall(path string, pid uint16, attachment string, language uint16) (*PreparedInstall, error) {
-	if err := checkCSRLanguageOptIn(); err != nil {
-		return nil, err
-	}
 	profile, ok := csr17LanguageProfileForPID(pid)
 	if !ok || attachment == "" {
 		return nil, errors.New("connect a supported Protocol 17 headset directly by USB")
@@ -171,10 +160,7 @@ func PrepareInteractiveLanguageInstall(path string, pid uint16, attachment strin
 	return prepared, nil
 }
 
-func installCSRLanguageChecked(path string, language uint16, accepted bool, validateTarget func() error, expectedDigest string, preferredPID uint16) error {
-	if err := checkCSRLanguageOptIn(); err != nil {
-		return err
-	}
+func installCSRLanguageChecked(path string, language uint16, accepted bool, validateTarget func() error, expectedDigest string, preferredPID uint16) (resultErr error) {
 	if preferredPID != 0 && !VoiceLanguageSupported(preferredPID) {
 		return errors.New("connect a supported Protocol 17 headset directly by USB")
 	}
@@ -237,6 +223,8 @@ func installCSRLanguageChecked(path string, language uint16, accepted bool, vali
 	if err != nil {
 		return fmt.Errorf("connect the supported Protocol 17 headset directly by USB: %w", err)
 	}
+	finishInstall := beginFirmwareInstallHistory("language-install", device.ProductID, "usb")
+	defer history.EndDeferred(finishInstall, &resultErr)
 	phase, sourceAttachment, identity := "", "", ""
 	if transfer.Recovery {
 		if previousErr != nil || previous.CSRLanguage == nil || previous.Language != language || previous.CSRLanguage.TuneVersion != csrTuneVersionString(plan.TuneVersion) || previous.Protocol != 17 || previous.RuntimePID != device.ProductID {
@@ -269,8 +257,8 @@ func installCSRLanguageChecked(path string, language uint16, accepted bool, vali
 			for _, value := range property.PossibleValues {
 				allowed = allowed || value == strconv.FormatUint(uint64(language), 10)
 			}
-			if !exists || !capabilities.ExactFirmwareProfile || property.SpecialHandling != "OnWriteFirmwareUpdateTunesPack" || !allowed {
-				err = errors.New("voice language is not supported by the exact headset model profile")
+			if !exists || property.SpecialHandling != "OnWriteFirmwareUpdateTunesPack" || !allowed {
+				err = errors.New("voice language is not supported by the headset model profile")
 			}
 		}
 	}

@@ -43,17 +43,7 @@ func headerPair(row, left, right int, leftText, rightText, rightStyle string) {
 func header() {
 	left, right, _ := panelBounds()
 	available := right - left
-	app := "Jabridge  " + buildinfo.Version
-	if experimentalDeviceWritesEnabled() {
-		badge := " EXPERIMENTAL WRITES "
-		if displayWidth(app)+displayWidth(badge)+2 > available {
-			badge = " EXPERIMENTAL "
-		}
-		app = trimToWidth(app, max(0, available-displayWidth(badge)-2))
-		screen.setText(1, right-displayWidth(badge), badge, styleAlert)
-	} else {
-		app = trimToWidth(app, max(0, available))
-	}
+	app := trimToWidth("Jabridge  "+buildinfo.Version, max(0, available))
 	screen.setText(1, left, app, styleTitle)
 
 	dongle, dongleExists := selectedDongleSnapshot()

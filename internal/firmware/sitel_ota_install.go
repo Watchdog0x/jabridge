@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/Watchdog0x/jabridge/internal/history"
 )
 
 type sitelOTARecovery struct {
@@ -184,7 +186,7 @@ func verifySitelOTARelease(ctx context.Context, path string, archive *sitelOTAAr
 	return nil
 }
 
-func installSitelOTAChecked(snapshot *firmwareSnapshot, accepted bool, validateTarget func() error, preferredPID uint16, selection *WirelessFirmwareSelection) error {
+func installSitelOTAChecked(snapshot *firmwareSnapshot, accepted bool, validateTarget func() error, preferredPID uint16, selection *WirelessFirmwareSelection) (resultErr error) {
 	archive, err := loadSitelOTAArchive(snapshot.path)
 	if err != nil {
 		return err
@@ -240,6 +242,8 @@ func installSitelOTAChecked(snapshot *firmwareSnapshot, accepted bool, validateT
 		return errors.Join(append([]error{fmt.Errorf("need one matching wireless Engage headset through its Link 400 or base; found %d", len(candidates))}, failures...)...)
 	}
 	target := candidates[0]
+	finishInstall := beginFirmwareInstallHistory("firmware-install", target.Child.PID, "dongle")
+	defer history.EndDeferred(finishInstall, &resultErr)
 	metadata, finish := context.WithTimeout(ctx, MetadataTimeout)
 	err = verifySitelOTARelease(metadata, snapshot.path, archive, target.Child.PID)
 	finish()

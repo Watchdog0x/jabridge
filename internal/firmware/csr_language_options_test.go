@@ -1,6 +1,7 @@
 package firmware
 
 import (
+	"encoding/xml"
 	"slices"
 	"testing"
 )
@@ -28,17 +29,15 @@ func TestCSRLanguageOptionPreservesInstallArguments(t *testing.T) {
 	}
 }
 
-func TestCSRLanguageExperimentalGateDefaultsOff(t *testing.T) {
-	t.Setenv(CSRLanguageEnv, "")
-	if checkCSRLanguageOptIn() == nil {
-		t.Fatal("language hardware path enabled by default")
-	}
-	t.Setenv(CSRLanguageEnv, "yes")
-	if checkCSRLanguageOptIn() == nil {
-		t.Fatal("ambiguous acknowledgement accepted")
-	}
-	t.Setenv(CSRLanguageEnv, CSRLanguageAcknowledgement)
-	if err := checkCSRLanguageOptIn(); err != nil {
+func TestCSRLanguagePreflightWorksByDefaultWithoutEnvGate(t *testing.T) {
+	t.Setenv("JABRIDGE_ENABLE_CSR17_LANGUAGE", "")
+	manifest, contents := languageManifestFixture(t)
+	xmlBytes, err := xml.Marshal(manifest)
+	if err != nil {
 		t.Fatal(err)
+	}
+	archivePath := writeFirmwareArchiveFixture(t, string(xmlBytes), contents)
+	if err := ValidateInstallInput([]string{archivePath, "--language", "German"}); err != nil {
+		t.Fatalf("voice language preflight failed without opt in env var: %v", err)
 	}
 }

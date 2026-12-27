@@ -13,14 +13,9 @@ import (
 	"time"
 )
 
-// Some protocol-7 headsets (the Perform 45 SE, 55 and 75) ship one .bin in
-// the same container as the Link 390 instead of a set of .gnv partitions.
-// Jabra's DeviceInfo.xml lists them as protocol 7 at GNP address 8. This path
-// is untested on hardware, so like the Link 390 one it is off unless the
-// installing process opts in.
-const csr7HeadsetFirmwareEnv = "JABRIDGE_ENABLE_CSR7_HEADSET_FIRMWARE"
-
-var csr7HeadsetFirmwareEnabled = os.Getenv(csr7HeadsetFirmwareEnv) == link390FirmwareAck
+// Perform 45 SE, 55, and 75 headsets ship one `.bin` in the same protocol 7
+// container as the Link 390 at GNP address 8. Target PID matching, official
+// checksums, recovery state, and hardware write confirmation stay enforced.
 
 // The headset path saves its own recovery phases: every protocol-7 "csr7-"
 // phase belongs to the Link 390 (isLink390CSR7Recovery), whose checks refuse
@@ -67,15 +62,12 @@ func validateCSR7HeadsetArchive(path string) error {
 	return err
 }
 
-func checkCSR7HeadsetFirmwareOptIn(protocol int, manifest *BuildVector, pid uint16) error {
+func checkCSR7HeadsetFirmwareTarget(protocol int, manifest *BuildVector, pid uint16) error {
 	if protocol != 7 || !isCSR7HeadsetBinaryManifest(manifest) {
 		return nil
 	}
 	if !isCSR7HeadsetPID(pid) {
 		return errors.New("the single-file headset firmware does not match this device")
-	}
-	if !csr7HeadsetFirmwareEnabled {
-		return firmwareHistoryError("opt-in-required", fmt.Errorf("this single-file headset firmware format is experimental and off by default; enabling it requires %s=%s", csr7HeadsetFirmwareEnv, link390FirmwareAck))
 	}
 	return nil
 }
@@ -127,9 +119,6 @@ func validCSR7HeadsetRecovery(state firmwareRecoveryState, device USBDevice) err
 func flashBoundCSR7Headset(snapshot *firmwareSnapshot, device USBDevice, prepared firmwareTransferPreparation, previous firmwareRecoveryState) error {
 	if err := requireHardwareWrites(); err != nil {
 		return err
-	}
-	if !csr7HeadsetFirmwareEnabled {
-		return firmwareHistoryError("opt-in-required", errors.New("untested single-file headset firmware path is not enabled"))
 	}
 	if !isCSR7HeadsetPID(device.ProductID) {
 		return errors.New("selected firmware target is not a single-file headset")

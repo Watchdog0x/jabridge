@@ -177,8 +177,9 @@ func TestCSRLanguageMatchesTargetsRejectsMixedAndMismatchedModel(t *testing.T) {
 		t.Fatal("validCSRLanguageRecovery accepted mixed foreign PID target")
 	}
 
-	// PrepareInteractiveLanguageInstall must reject an Evolve3 65 archive for an Evolve3 45 PID upfront.
-	t.Setenv(CSRLanguageEnv, CSRLanguageAcknowledgement)
+	// PrepareInteractiveLanguageInstall works by default without env opt in and
+	// still rejects an Evolve3 65 archive for an Evolve3 45 PID upfront.
+	t.Setenv("JABRIDGE_ENABLE_CSR17_LANGUAGE", "")
 	manifest, contents := languageManifestFixture(t)
 	xmlBytes, err := xml.Marshal(manifest)
 	if err != nil {

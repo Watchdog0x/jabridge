@@ -13,7 +13,7 @@ import (
 
 func TestStablePairingDefaultsRejectCachedAndRawReadsBeforeIO(t *testing.T) {
 	t.Setenv(experimentalWritesEnv, experimentalWritesAck)
-	for _, pid := range []uint16{0x24ca, 0x24e9} {
+	for _, pid := range []uint16{0x1131, 0xa345, 0xffff} {
 		d := &jabra_DeviceInfo{deviceID: 0, instance: "default-off", productID: pid, isDongle: true, hidrawPath: "synthetic-no-device", searchConnect: true, pairingList: &pairingList{pairedDevices: []pairedDevice{{deviceName: "Cached", isConnected: true}}}}
 		withDeviceState(t, devices{0: d}, -1, 0)
 		if _, err := getPairingList(0); !errors.Is(err, ErrNotSupported) {
@@ -23,14 +23,7 @@ func TestStablePairingDefaultsRejectCachedAndRawReadsBeforeIO(t *testing.T) {
 			t.Fatal("disabled list exposed cached entries", pid, list)
 		}
 		if err := setDongleInBTPairing(true); !errors.Is(err, ErrNotSupported) {
-			t.Fatal("global write flag bypassed pairing policy", pid, err)
-		}
-	}
-	for _, pid := range []uint16{0x24c9, 0x2e50, 0x2e51, 0x2e56} {
-		d := &jabra_DeviceInfo{deviceID: 0, instance: "fresh-only", productID: pid, isDongle: true, hidrawPath: "synthetic-no-device", searchConnect: true}
-		withDeviceState(t, devices{0: d}, -1, 0)
-		if err := setDongleInBTPairing(true); !errors.Is(err, ErrNotSupported) {
-			t.Fatal("global write flag bypassed remembered-write gate", pid, err)
+			t.Fatal("retired write flag bypassed pairing policy", pid, err)
 		}
 	}
 }
@@ -44,7 +37,7 @@ func TestServicePermissionControlsLink380CFindVisibility(t *testing.T) {
 	for _, target := range []struct {
 		pid  uint16
 		name string
-	}{{0x24c9, "Link 380c"}, {0x2e50, "Link 390"}, {0x2e51, "Link 390"}, {0x2e56, "Link 390"}} {
+	}{{0x24c9, "Link 380c"}, {0x24ca, "Link 380c"}, {0x2e50, "Link 390"}, {0x2e51, "Link 390"}, {0x2e56, "Link 390"}} {
 		for _, granted := range []bool{false, true} {
 			replaceTUIDeviceState([]ipc.DeviceInfo{{ID: 0, Instance: "service", Name: target.name, IsDongle: true, PID: target.pid, Selected: true, SearchConnect: granted}}, nil, ipc.FeatureInfo{})
 			updateStartMenu()
@@ -52,8 +45,8 @@ func TestServicePermissionControlsLink380CFindVisibility(t *testing.T) {
 			for _, item := range startMenu {
 				found = found || item.id == 0
 			}
-			if found != granted || !rememberedPreviewIsReadOnly() {
-				t.Fatal("client lost daemon permission or unlocked remembered actions", target.pid, granted, found)
+			if found != granted || rememberedPreviewIsReadOnly() {
+				t.Fatal("client lost daemon search permission", target.pid, granted, found)
 			}
 		}
 	}
@@ -201,7 +194,7 @@ func TestIssue58AllowedSearchAndRevokedStop(t *testing.T) {
 }
 
 func TestIssue58DirectSearchStartGate(t *testing.T) {
-	for _, pid := range []uint16{0x24c9, 0x2e50, 0x2e51, 0x2e56, 0x24ca} {
+	for _, pid := range []uint16{0x24c9, 0x24ca, 0x24e9, 0x2e50, 0x2e51, 0x2e56, 0x245d, 0x24ae, 0xa345} {
 		t.Run(fmt.Sprintf("%04x", pid), func(t *testing.T) {
 			results := withSearchPermissionTest(t)
 			setTUIBackend(nil)
@@ -218,7 +211,7 @@ func TestIssue58DirectSearchStartGate(t *testing.T) {
 			})
 			before := searchCommandGeneration
 			started := queueSearchCommand(results, true)
-			if pid == 0x24c9 || pid == 0x2e50 || pid == 0x2e51 || pid == 0x2e56 {
+			if pid != 0xa345 {
 				if !started || !uiBusy() {
 					t.Fatal("direct mode ignored the default pairing policy")
 				}

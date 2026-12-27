@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,7 +24,11 @@ func validResetInstance(instance string) bool {
 var errResetAlreadyAttempted = errors.New("reset was already attempted on this attachment")
 
 func eligibleLink390Reset(device *jabra_DeviceInfo) bool {
-	return device != nil && device.vendorID == jabraVendorID && device.productID == 0x2e57 && device.variantType == "04-10" && device.firmwareVersion == "1.3.0" && device.isDongle && device.deviceConnection == deviceConnectionType_USB && device.parentDeviceID == 0 && validResetInstance(device.instance) && device.usbGeneration != "" && device.serialNumber != "" && filepath.IsAbs(device.usbDevicePath)
+	return device != nil && device.vendorID == jabraVendorID && scopedControlPID(device.productID) &&
+		strings.TrimSpace(device.variantType) != "" && strings.TrimSpace(device.firmwareVersion) != "" &&
+		device.isDongle && device.deviceConnection == deviceConnectionType_USB && device.parentDeviceID == 0 &&
+		validResetInstance(device.instance) && device.usbGeneration != "" && device.serialNumber != "" &&
+		filepath.IsAbs(device.usbDevicePath)
 }
 
 type link390ResetAttempt struct {
@@ -131,7 +136,9 @@ func (j *jabraAPIBridge) FactoryResetBound(binding ipc.SettingTarget) (ipc.Bound
 	entry := historyDeviceEvent(device, "reset")
 	entry.Method, entry.Operation, entry.Phase = "device.reset.bound", history.NextOperation(), "start"
 	history.Record(entry)
+	started := time.Now()
 	result := resetLink390Dongle(device)
+	entry.DurationMS = time.Since(started).Milliseconds()
 	entry.Phase, entry.ResetOutcome = "observed", string(result.Outcome)
 	if result.cause != nil {
 		entry.Error = history.Classify(result.cause)

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/Watchdog0x/jabridge/internal/history"
 )
 
 func rememberedDeviceAt(index int) (pairedDevice, error) {
@@ -31,20 +33,26 @@ func rememberedDeviceByAddress(address [6]byte) (pairedDevice, error) {
 	return pairedDevice{}, errors.New("remembered device is no longer available")
 }
 
-func rememberedDongle() (*jabra_DeviceInfo, error) {
-	dongle, err := selectedDongleDevice()
-	if err != nil {
-		return nil, err
-	}
+func validateRememberedDongle(dongle *jabra_DeviceInfo) error {
 	if !supportsExperimentalDongleWrites(dongle.productID) {
-		return nil, fmt.Errorf("remembered-device editing is not enabled for PID 0x%04x: %w", dongle.productID, ErrNotSupported)
+		return fmt.Errorf("remembered device editing is not enabled for PID 0x%04x: %w", dongle.productID, ErrNotSupported)
 	}
-	return dongle, nil
+	if dongle.hidrawPath == "" {
+		return fmt.Errorf("dongle has no GNP hidraw interface")
+	}
+	return nil
 }
 
-func connectRememberedDevice(index int) error {
-	dongle, err := rememberedDongle()
-	if err != nil {
+func connectRememberedDevice(index int) (resultErr error) {
+	dongle, exists := selectedDongleSnapshot()
+	if !exists || dongle == nil {
+		return fmt.Errorf("no dongle found")
+	}
+	entry := historyDeviceEvent(dongle, "pairing-connect")
+	entry.Method = "bt.connect"
+	finish := history.Begin(entry)
+	defer history.EndDeferred(finish, &resultErr)
+	if err := validateRememberedDongle(dongle); err != nil {
 		return err
 	}
 	device, err := rememberedDeviceAt(index)
@@ -74,15 +82,7 @@ func connectRememberedDevice(index int) error {
 	return waitForRememberedDevice(device.deviceBTAddr, true, true, 15*time.Second)
 }
 
-func disconnectRememberedDevice(index int) error {
-	dongle, err := rememberedDongle()
-	if err != nil {
-		return err
-	}
-	device, err := rememberedDeviceAt(index)
-	if err != nil {
-		return err
-	}
+func disconnectRememberedEntry(dongle *jabra_DeviceInfo, device pairedDevice) error {
 	if !device.isConnected {
 		return nil
 	}
@@ -90,7 +90,7 @@ func disconnectRememberedDevice(index int) error {
 	if h == nil {
 		return errors.New("open dongle GNP interface")
 	}
-	err = gnpCommand(h, gnpSrcDongle, nextSeq(), gnpClassPairingDevice, gnpOpDisconnectAll, nil)
+	err := gnpCommand(h, gnpSrcDongle, nextSeq(), gnpClassPairingDevice, gnpOpDisconnectAll, nil)
 	h.close()
 	if err != nil {
 		return fmt.Errorf("disconnect remembered headset: %w", err)
@@ -98,9 +98,35 @@ func disconnectRememberedDevice(index int) error {
 	return waitForRememberedDevice(device.deviceBTAddr, true, false, 10*time.Second)
 }
 
-func forgetRememberedDevice(index int) error {
-	dongle, err := rememberedDongle()
+func disconnectRememberedDevice(index int) (resultErr error) {
+	dongle, exists := selectedDongleSnapshot()
+	if !exists || dongle == nil {
+		return fmt.Errorf("no dongle found")
+	}
+	entry := historyDeviceEvent(dongle, "pairing-disconnect")
+	entry.Method = "bt.disconnect"
+	finish := history.Begin(entry)
+	defer history.EndDeferred(finish, &resultErr)
+	if err := validateRememberedDongle(dongle); err != nil {
+		return err
+	}
+	device, err := rememberedDeviceAt(index)
 	if err != nil {
+		return err
+	}
+	return disconnectRememberedEntry(dongle, device)
+}
+
+func forgetRememberedDevice(index int) (resultErr error) {
+	dongle, exists := selectedDongleSnapshot()
+	if !exists || dongle == nil {
+		return fmt.Errorf("no dongle found")
+	}
+	entry := historyDeviceEvent(dongle, "pairing-forget")
+	entry.Method = "bt.forget"
+	finish := history.Begin(entry)
+	defer history.EndDeferred(finish, &resultErr)
+	if err := validateRememberedDongle(dongle); err != nil {
 		return err
 	}
 	if !supportsRememberedForget(dongle.productID) {
@@ -111,7 +137,7 @@ func forgetRememberedDevice(index int) error {
 		return err
 	}
 	if device.isConnected {
-		if err := disconnectRememberedDevice(index); err != nil {
+		if err := disconnectRememberedEntry(dongle, device); err != nil {
 			return err
 		}
 		device, err = rememberedDeviceByAddress(device.deviceBTAddr)

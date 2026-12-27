@@ -14,9 +14,6 @@ func readVoiceLanguageSetting(device *jabra_DeviceInfo) (deviceSettingValue, err
 	if err != nil {
 		return deviceSettingValue{}, err
 	}
-	if !capabilities.ExactFirmwareProfile {
-		return deviceSettingValue{}, ErrNotSupported
-	}
 	if _, exists := capabilities.Properties["currentVoiceLanguage"]; !exists {
 		return deviceSettingValue{}, ErrNotSupported
 	}

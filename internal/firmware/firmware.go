@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/Watchdog0x/jabridge/internal/buildinfo"
+	"github.com/Watchdog0x/jabridge/internal/history"
 	"github.com/Watchdog0x/jabridge/internal/modelcatalog"
 	"golang.org/x/term"
 )
@@ -1745,6 +1746,14 @@ func cmdInstallForTarget(args []string, validateTarget func() error, expectedDig
 	cmdInstallForSelection(args, validateTarget, expectedDigest, preferredPID, nil)
 }
 
+func beginFirmwareInstallHistory(action string, productID uint16, connection string) func(error) {
+	event := history.Event{Component: "firmware", Action: action, USBProduct: productID}
+	if productID != 0 {
+		event.Connection = connection
+	}
+	return history.Begin(event)
+}
+
 func cmdInstallForSelection(args []string, validateTarget func() error, expectedDigest string, preferredPID uint16, wireless *WirelessFirmwareSelection) {
 	remaining, language, languageErr := extractCSRLanguageOption(args)
 	if languageErr != nil {
@@ -1876,10 +1885,26 @@ func cmdInstallForSelection(args []string, validateTarget func() error, expected
 	if err != nil {
 		die("firmware target: %v", err)
 	}
+	finishInstall := beginFirmwareInstallHistory("firmware-install", device.ProductID, "usb")
+	defer func() {
+		if value := recover(); value != nil {
+			if failure, ok := value.(commandFailure); ok {
+				if failure.err != nil {
+					finishInstall(failure.err)
+				} else {
+					finishInstall(errors.New(failure.message))
+				}
+				panic(value)
+			}
+			finishInstall(history.ErrPanic)
+			panic(value)
+		}
+		finishInstall(nil)
+	}()
 	if err := checkLink390FirmwareTarget(protocol, manifest, device.ProductID); err != nil {
 		die("firmware support: %v", err)
 	}
-	if err := checkCSR7HeadsetFirmwareOptIn(protocol, manifest, device.ProductID); err != nil {
+	if err := checkCSR7HeadsetFirmwareTarget(protocol, manifest, device.ProductID); err != nil {
 		die("firmware support: %v", err)
 	}
 	err = validateCSRInstallArchive(path, protocol)

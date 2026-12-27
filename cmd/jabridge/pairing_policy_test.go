@@ -13,19 +13,25 @@ import (
 
 func TestPairingPolicyKeepsPermissionsSeparate(t *testing.T) {
 	tests := []struct {
-		pid  uint16
-		want pairingPolicy
+		pid   uint16
+		want  pairingPolicy
+		reset bool
 	}{
-		{0x245e, pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true}},
-		{0x245d, pairingPolicy{}}, {0x24ae, pairingPolicy{}},
-		{0x24c7, pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true, ForgetWrites: true}},
-		{0x24c8, pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true, ForgetWrites: true}},
-		{0x24c9, pairingPolicy{Reads: true, SearchConnect: true, BoundSearch: true}},
-		{0x2e57, pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true, ForgetWrites: true, BoundSearch: true, Wire: searchWireDualMode}},
-		{0x2e50, pairingPolicy{Reads: true, SearchConnect: true, BoundSearch: true, Wire: searchWireDualMode}},
-		{0x2e51, pairingPolicy{Reads: true, SearchConnect: true, BoundSearch: true, Wire: searchWireDualMode}},
-		{0x2e56, pairingPolicy{Reads: true, SearchConnect: true, BoundSearch: true, Wire: searchWireDualMode}},
-		{0x24ca, pairingPolicy{}}, {0x24e9, pairingPolicy{}}, {0xffff, pairingPolicy{}},
+		{0x245d, pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true, ForgetWrites: true}, true},
+		{0x245e, pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true, ForgetWrites: true}, true},
+		{0x24ae, pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true, ForgetWrites: true}, true},
+		{0x24c7, pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true, ForgetWrites: true}, true},
+		{0x24c8, pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true, ForgetWrites: true}, true},
+		{0x24c9, pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true, ForgetWrites: true, BoundSearch: true}, true},
+		{0x24ca, pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true, ForgetWrites: true, BoundSearch: true}, true},
+		{0x24e9, pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true, ForgetWrites: true, BoundSearch: true}, true},
+		{0x2e50, pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true, ForgetWrites: true, BoundSearch: true, Wire: searchWireDualMode}, false},
+		{0x2e51, pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true, ForgetWrites: true, BoundSearch: true, Wire: searchWireDualMode}, false},
+		{0x2e56, pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true, ForgetWrites: true, BoundSearch: true, Wire: searchWireDualMode}, false},
+		{0x2e57, pairingPolicy{Reads: true, SearchConnect: true, RememberedWrites: true, ForgetWrites: true, BoundSearch: true, Wire: searchWireDualMode}, false},
+		{0x1131, pairingPolicy{}, false},
+		{0xa345, pairingPolicy{}, false},
+		{0xffff, pairingPolicy{}, false},
 	}
 	for _, value := range []string{"", "yes", "true", "I_ACCEPT_UNTESTED_PAIRING"} {
 		t.Setenv("JABRIDGE_ENABLE_LINK380C_SEARCH_CONNECT", value)
@@ -37,15 +43,15 @@ func TestPairingPolicyKeepsPermissionsSeparate(t *testing.T) {
 			}
 			if supportsExperimentalDongleWrites(test.pid) != test.want.RememberedWrites ||
 				supportsRememberedForget(test.pid) != test.want.ForgetWrites ||
-				supportsValidatedFactoryReset(test.pid) != (test.pid == 0x24c7 || test.pid == 0x24c8) {
-				t.Fatal("pairing enabled unrelated writes", test.pid)
+				supportsValidatedFactoryReset(test.pid) != test.reset {
+				t.Fatal("pairing policy mismatch", test.pid)
 			}
 		}
 	}
 	t.Setenv(experimentalWritesEnv, experimentalWritesAck)
-	for _, pid := range []uint16{0x24ca, 0x24e9} {
+	for _, pid := range []uint16{0x1131, 0xa345, 0xffff} {
 		if p := pairingPolicyFor(&jabra_DeviceInfo{isDongle: true, productID: pid}); p != (pairingPolicy{}) {
-			t.Fatalf("global write option enabled unconfirmed dongle %04x: %+v", pid, p)
+			t.Fatalf("retired write option enabled unsupported dongle %04x: %+v", pid, p)
 		}
 	}
 	if pairingPolicyFor(nil) != (pairingPolicy{}) ||
@@ -55,40 +61,37 @@ func TestPairingPolicyKeepsPermissionsSeparate(t *testing.T) {
 		pairingPolicyFor(&jabra_DeviceInfo{productID: 0x2e56}) != (pairingPolicy{}) {
 		t.Fatal("a non dongle was granted dongle permissions")
 	}
-	// Link 370 0x245e allows connect/disconnect on remembered devices, while forget stays blocked.
+	// Link 370 0x245e opens full remembered controls including Forget.
 	withDeviceState(t, devices{0: {deviceID: 0, instance: "link370", productID: 0x245e, isDongle: true, hidrawPath: "synthetic-no-device"}}, -1, 0)
-	if err := forgetRememberedDevice(0); err == nil || !strings.Contains(err.Error(), "not enabled") {
-		t.Fatalf("Link 370 0x245e allowed forgetRememberedDevice: %v", err)
-	}
-	if canForgetRememberedDevices() {
-		t.Fatal("Link 370 0x245e should not offer Forget in the TUI")
+	if !canForgetRememberedDevices() {
+		t.Fatal("Link 370 0x245e should offer Forget in the TUI")
 	}
 }
 
-func TestIssue59Link3902E56PairingEnabledByDefault(t *testing.T) {
+func TestIssue59Link390PairingEnabledByDefault(t *testing.T) {
 	for _, value := range []string{"", "yes", "I_ACCEPT_UNTESTED_PAIRING"} {
 		t.Setenv("JABRIDGE_ENABLE_LINK390_2E56_SEARCH_CONNECT", value)
-		for _, pid := range []uint16{0x2e50, 0x2e51, 0x2e56} {
+		for _, pid := range []uint16{0x2e50, 0x2e51, 0x2e56, 0x2e57} {
 			policy := pairingPolicyFor(&jabra_DeviceInfo{isDongle: true, productID: pid})
-			if !isKnownDonglePID(pid) || !policy.Reads || !policy.SearchConnect || !policy.BoundSearch || policy.Wire != searchWireDualMode {
-				t.Fatalf("Link 390 %04x pairing blocked for old option %q: %+v", pid, value, policy)
+			if !isKnownDonglePID(pid) || !policy.Reads || !policy.SearchConnect || !policy.RememberedWrites || !policy.ForgetWrites || !policy.BoundSearch || policy.Wire != searchWireDualMode {
+				t.Fatalf("Link 390 %04x pairing incomplete for old option %q: %+v", pid, value, policy)
 			}
-			if policy.RememberedWrites || policy.ForgetWrites || supportsExperimentalDongleWrites(pid) || supportsRememberedForget(pid) || supportsValidatedFactoryReset(pid) {
-				t.Fatalf("Link 390 %04x fresh pairing enabled unrelated writes", pid)
+			if !supportsExperimentalDongleWrites(pid) || !supportsRememberedForget(pid) || supportsValidatedFactoryReset(pid) {
+				t.Fatalf("Link 390 %04x policy flags mismatch", pid)
 			}
 		}
 	}
 }
 
 func TestIssue59DirectPairingUsesServicePolicy(t *testing.T) {
-	for _, pid := range []uint16{0x2e50, 0x2e51, 0x2e56} {
+	for _, pid := range []uint16{0x2e50, 0x2e51, 0x2e56, 0x2e57} {
 		withMenuState(t)
 		withDeviceState(t, devices{0: {deviceID: 0, isDongle: true, productID: pid}}, -1, 0)
 		old := currentTUIBackend()
 		setTUIBackend(nil)
 		t.Cleanup(func() { setTUIBackend(old) })
-		if !pairingUIAllowed(deviceForID(0)) || searchPreviewIsReadOnly() || !rememberedPreviewIsReadOnly() {
-			t.Fatalf("direct mode must allow Link 390 %04x fresh pairing and refuse remembered device changes", pid)
+		if !pairingUIAllowed(deviceForID(0)) || searchPreviewIsReadOnly() || rememberedPreviewIsReadOnly() || !canForgetRememberedDevices() {
+			t.Fatalf("direct mode must allow full Link 390 %04x pairing controls", pid)
 		}
 	}
 }
@@ -108,15 +111,15 @@ func TestLink3902E56UIUsesDaemonPermission(t *testing.T) {
 			for _, item := range startMenu {
 				found = found || item.id == 0 && item.label == "Find headset"
 			}
-			if found != allowed || pairingUIAllowed(deviceForID(7)) != allowed || searchPreviewIsReadOnly() == allowed || !rememberedPreviewIsReadOnly() {
-				t.Fatalf("daemon permission or fresh pairing broke %04x UI policy: allowed=%t found=%t", pid, allowed, found)
+			if found != allowed || pairingUIAllowed(deviceForID(7)) != allowed || searchPreviewIsReadOnly() == allowed || rememberedPreviewIsReadOnly() {
+				t.Fatalf("daemon permission broke %04x UI policy: allowed=%t found=%t", pid, allowed, found)
 			}
 		}
 	}
 }
 
 func TestLink3902E56ServerAdvertisesEffectivePairingPolicy(t *testing.T) {
-	for _, pid := range []uint16{0x2e50, 0x2e51, 0x2e56} {
+	for _, pid := range []uint16{0x2e50, 0x2e51, 0x2e56, 0x2e57} {
 		withDeviceState(t, devices{0: {deviceID: 0, instance: "candidate", isDongle: true, productID: pid}}, -1, 0)
 		list := (&jabraAPIBridge{}).ListDevices()
 		if len(list) != 1 || !list[0].SearchConnect {
@@ -131,30 +134,29 @@ func TestLink380CUIUsesDaemonPermission(t *testing.T) {
 	old := currentTUIBackend()
 	setTUIBackend(&tuiIPCBackend{})
 	t.Cleanup(func() { setTUIBackend(old) })
-	for _, allowed := range []bool{false, true} {
-		info := ipc.DeviceInfo{ID: 7, Instance: "candidate", IsDongle: true, PID: 0x24c9, Name: "Link 380c", Selected: true, SearchConnect: allowed}
-		replaceTUIDeviceState([]ipc.DeviceInfo{info}, nil, ipc.FeatureInfo{})
-		if searchPreviewIsReadOnly() == allowed || !rememberedPreviewIsReadOnly() {
-			t.Fatal("client option or fresh pairing unlocked the remembered list", allowed)
+	for _, pid := range []uint16{0x24c9, 0x24ca, 0x24e9} {
+		for _, allowed := range []bool{false, true} {
+			info := ipc.DeviceInfo{ID: 7, Instance: "candidate", IsDongle: true, PID: pid, Name: "Link 380c", Selected: true, SearchConnect: allowed}
+			replaceTUIDeviceState([]ipc.DeviceInfo{info}, nil, ipc.FeatureInfo{})
+			if searchPreviewIsReadOnly() == allowed || rememberedPreviewIsReadOnly() {
+				t.Fatal("client ignored daemon search permission", pid, allowed)
+			}
 		}
-	}
-	info := ipc.DeviceInfo{ID: 7, Instance: "candidate", IsDongle: true, PID: 0x24c9, Selected: true, SearchConnect: true}
-	replaceTUIDeviceState([]ipc.DeviceInfo{info}, nil, ipc.FeatureInfo{})
-	if searchPreviewIsReadOnly() {
-		t.Fatal("client rejected the advertised daemon permission")
 	}
 }
 
 func TestLink380CServerAdvertisesEffectivePairingPolicy(t *testing.T) {
-	withDeviceState(t, devices{0: {deviceID: 0, instance: "candidate", isDongle: true, productID: 0x24c9}}, -1, 0)
-	list := (&jabraAPIBridge{}).ListDevices()
-	if len(list) != 1 || !list[0].SearchConnect {
-		t.Fatal("default service pairing permission missing", list)
+	for _, pid := range []uint16{0x24c9, 0x24ca, 0x24e9} {
+		withDeviceState(t, devices{0: {deviceID: 0, instance: "candidate", isDongle: true, productID: pid}}, -1, 0)
+		list := (&jabraAPIBridge{}).ListDevices()
+		if len(list) != 1 || !list[0].SearchConnect {
+			t.Fatalf("default service pairing permission missing for %04x: %+v", pid, list)
+		}
 	}
 }
 
 func TestUnsupportedPairingConnectRefusedBeforeStop(t *testing.T) {
-	dongle := &jabra_DeviceInfo{deviceID: 0, instance: "candidate", productID: 0x24ca, isDongle: true, hidrawPath: "synthetic-no-device", searchConnect: true}
+	dongle := &jabra_DeviceInfo{deviceID: 0, instance: "candidate", productID: 0xa345, isDongle: true, hidrawPath: "synthetic-no-device", searchConnect: true}
 	withDeviceState(t, devices{0: dongle}, -1, 0)
 	io := &previewSearchCounter{}
 	session, err := btsearch.Start(context.Background(), io, time.Second)
@@ -172,37 +174,14 @@ func TestUnsupportedPairingConnectRefusedBeforeStop(t *testing.T) {
 		nativeSearch.Unlock()
 	})
 	if err := connectSearchDeviceBound(0, strings.Repeat("c", 32)); err == nil || !strings.Contains(err.Error(), "not enabled") || io.stops.Load() != 0 {
-		t.Fatal("client-advertised permission bypassed daemon policy or stopped discovery", err, io.stops.Load())
+		t.Fatal("client advertised permission bypassed daemon policy or stopped discovery", err, io.stops.Load())
 	}
 }
 
-func TestLink380CDefaultPairingDoesNotPermitRememberedOrSettingsWrites(t *testing.T) {
-	withDeviceState(t, devices{0: {deviceID: 0, instance: "candidate", productID: 0x24c9, isDongle: true, hidrawPath: "synthetic-no-device"}}, -1, 0)
-	for _, test := range []struct {
-		action  func() error
-		message string
-	}{
-		{func() error { return connectRememberedDevice(0) }, "not enabled"},
-		{func() error { return disconnectRememberedDevice(0) }, "not enabled"},
-		{func() error { return forgetRememberedDevice(0) }, "not enabled"},
-		{func() error { return factoryResetConfirmed(0) }, "not enabled"},
-	} {
-		if err := test.action(); err == nil || !strings.Contains(err.Error(), test.message) {
-			t.Fatal("fresh pairing passed an unrelated operation's policy gate", err)
-		}
-	}
-	// Normal dongle settings (like auto-pairing) are enabled across all dongles.
-	for _, definition := range settingDefinitions(settingScopeDongle) {
-		if !canEditBoolSetting(deviceForID(0), definition) {
-			t.Fatal("dongle setting unexpectedly read-only", definition.Key)
-		}
-	}
-}
-
-func TestLink3902E56DefaultPairingDoesNotPermitRememberedOrSettingsWrites(t *testing.T) {
-	t.Setenv(experimentalWritesEnv, experimentalWritesAck)
-	for _, pid := range []uint16{0x2e50, 0x2e51, 0x2e56} {
-		withDeviceState(t, devices{0: {deviceID: 0, instance: "candidate", productID: pid, variantType: "04-10", firmwareVersion: "3.0.0", isDongle: true, hidrawPath: "synthetic-no-device"}}, -1, 0)
+func TestUnsupportedDongleOperationsRefusedAtPolicyGate(t *testing.T) {
+	t.Setenv(experimentalWritesEnv, "")
+	for _, pid := range []uint16{0x1131, 0xa345, 0xffff} {
+		withDeviceState(t, devices{0: {deviceID: 0, instance: "unsupported", productID: pid, isDongle: true, hidrawPath: "synthetic-no-device"}}, -1, 0)
 		for _, test := range []struct {
 			action  func() error
 			message string
@@ -214,8 +193,15 @@ func TestLink3902E56DefaultPairingDoesNotPermitRememberedOrSettingsWrites(t *tes
 			{func() error { return factoryResetConfirmed(0) }, "not enabled"},
 		} {
 			if err := test.action(); err == nil || !strings.Contains(err.Error(), test.message) {
-				t.Fatalf("%04x default pairing passed an unrelated operation's policy gate: %v", pid, err)
+				t.Fatalf("%04x unsupported dongle passed policy gate: %v", pid, err)
 			}
+		}
+	}
+	// Link 390 uses bound reset rather than legacy factoryResetConfirmed.
+	for _, pid := range []uint16{0x2e50, 0x2e51, 0x2e56, 0x2e57} {
+		withDeviceState(t, devices{0: {deviceID: 0, instance: "link390", productID: pid, variantType: "04-10", firmwareVersion: "3.0.0", isDongle: true, hidrawPath: "synthetic-no-device"}}, -1, 0)
+		if err := factoryResetConfirmed(0); err == nil || !strings.Contains(err.Error(), "not enabled") {
+			t.Fatalf("Link 390 %04x unexpectedly allowed legacy factoryResetConfirmed: %v", pid, err)
 		}
 		for _, definition := range settingDefinitions(settingScopeDongle) {
 			if !canEditBoolSetting(deviceForID(0), definition) {

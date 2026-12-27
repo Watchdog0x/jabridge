@@ -29,6 +29,7 @@ import (
 	"github.com/Watchdog0x/jabridge/daemon"
 	firmwaretool "github.com/Watchdog0x/jabridge/internal/firmware"
 	"github.com/Watchdog0x/jabridge/internal/headsetvolume"
+	"github.com/Watchdog0x/jabridge/internal/history"
 	"golang.org/x/sys/unix"
 )
 
@@ -269,16 +270,7 @@ const (
 	gnpOpBluetoothPair    byte = 0x30
 	gnpOpAutoPairing      byte = 0x40
 	gnpOpFactoryDefaultBT byte = 0x13
-
-	// Device writes stay disabled until the command is validated on supported
-	// hardware. Read-only enumeration and metadata do not require this switch.
-	experimentalWritesEnv = "JABRIDGE_ENABLE_EXPERIMENTAL_WRITES"
-	experimentalWritesAck = "I_ACCEPT_THE_BRICK_RISK"
 )
-
-func experimentalDeviceWritesEnabled() bool {
-	return os.Getenv(experimentalWritesEnv) == experimentalWritesAck
-}
 
 // ── Hidraw transport (minimal, for GNP queries) ──────────────────────
 
@@ -374,7 +366,7 @@ func (h *hidrawConn) read(timeout time.Duration) ([]byte, error) {
 		if ready == 0 {
 			return nil, fmt.Errorf("hidraw read timeout")
 		}
-		if pollFDs[0].Revents&(unix.POLLERR|unix.POLLHUP|unix.POLLNVAL) != 0 {
+		if pollFDs[0].Revents&unix.POLLIN == 0 && pollFDs[0].Revents&(unix.POLLERR|unix.POLLHUP|unix.POLLNVAL) != 0 {
 			return nil, fmt.Errorf("hidraw poll failed: revents=0x%x", pollFDs[0].Revents)
 		}
 		n, err := unix.Read(fd, buf)
@@ -383,6 +375,9 @@ func (h *hidrawConn) read(timeout time.Duration) ([]byte, error) {
 				continue // skip non-GNP reports
 			}
 			return append([]byte(nil), buf[:n]...), nil
+		}
+		if err == nil && n == 0 {
+			return nil, fmt.Errorf("hidraw poll failed: revents=0x%x", pollFDs[0].Revents)
 		}
 		if err == unix.EAGAIN || err == unix.EWOULDBLOCK {
 			continue
@@ -1720,11 +1715,33 @@ func factoryResetConfirmed(deviceID uint16) error {
 	return factoryResetConfirmedWith(deviceID, openDeviceHidraw)
 }
 
-func factoryResetConfirmedWith(deviceID uint16, open func(*jabra_DeviceInfo) *hidrawConn) error {
+func factoryResetConfirmedWith(deviceID uint16, open func(*jabra_DeviceInfo) *hidrawConn) (resultErr error) {
 	dongle, err := selectedDongleDevice()
 	if err != nil {
 		return err
 	}
+	entry := historyDeviceEvent(dongle, "reset")
+	entry.Method, entry.Operation, entry.Phase = "device.reset", history.NextOperation(), "start"
+	history.Record(entry)
+	started := time.Now()
+	outcome := resetRefused
+	defer func() {
+		entry.DurationMS = time.Since(started).Milliseconds()
+		entry.ResetOutcome = string(outcome)
+		if value := recover(); value != nil {
+			entry.Phase = "error"
+			entry.Error = "panic"
+			history.Record(entry)
+			panic(value)
+		}
+		if resultErr != nil {
+			entry.Phase = "error"
+			entry.Error = history.Classify(resultErr)
+		} else {
+			entry.Phase = "ok"
+		}
+		history.Record(entry)
+	}()
 	if deviceID != dongle.deviceID {
 		return fmt.Errorf("factory reset target %d is not the selected dongle %d", deviceID, dongle.deviceID)
 	}
@@ -1737,11 +1754,17 @@ func factoryResetConfirmedWith(deviceID uint16, open func(*jabra_DeviceInfo) *hi
 	}
 	defer h.close()
 
-	// Link 380 uses the Bluetooth-device factory-default operation. It clears
-	// the dongle pairing database and disconnects any attached headset.
+	// Link 370 and Link 380 use the Bluetooth device factory default command.
+	// It clears the dongle pairing database and disconnects any attached headset.
 	if err := gnpCommand(h, gnpSrcDongle, nextSeq(), gnpClassPairingDevice, gnpOpFactoryDefaultBT, nil); err != nil {
+		if isGNPNAKError(err) {
+			outcome = resetRejected
+		} else {
+			outcome = resetUnknown
+		}
 		return err
 	}
+	outcome = resetRequested
 	requestFullPollRefresh()
 	return nil
 }
@@ -1810,23 +1833,20 @@ func selectedDongleDevice() (*jabra_DeviceInfo, error) {
 	return dongle, nil
 }
 
-func requireExperimentalDeviceWrite(operation string) error {
-	if !experimentalDeviceWritesEnabled() {
-		return fmt.Errorf("%s: %w; set %s=%s only after hardware validation", operation, ErrNotSupported, experimentalWritesEnv, experimentalWritesAck)
+func setDongleInBTPairing(pairing bool) (resultErr error) {
+	dongle, exists := selectedDongleSnapshot()
+	if !exists || dongle == nil {
+		return fmt.Errorf("no dongle found")
 	}
-	return nil
-}
-
-func setDongleInBTPairing(pairing bool) error {
-	if err := requireExperimentalDeviceWrite("Bluetooth pairing write"); err != nil {
-		return err
-	}
-	dongle, err := selectedDongleDevice()
-	if err != nil {
-		return err
-	}
+	entry := historyDeviceEvent(dongle, "pairing-search")
+	entry.Method = "bt.pair"
+	finish := history.Begin(entry)
+	defer history.EndDeferred(finish, &resultErr)
 	if !supportsExperimentalDongleWrites(dongle.productID) {
 		return fmt.Errorf("pairing mode is not enabled for dongle PID 0x%04x: %w", dongle.productID, ErrNotSupported)
+	}
+	if dongle.hidrawPath == "" {
+		return fmt.Errorf("dongle has no GNP hidraw interface")
 	}
 	h := openDeviceHidraw(dongle)
 	if h == nil {

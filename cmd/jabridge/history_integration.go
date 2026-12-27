@@ -101,6 +101,7 @@ func writeHistoryReport(out *bytes.Buffer) {
 		fmt.Fprintln(out, history.Describe(event))
 	}
 	writeSettingEvidenceSummary(out, events)
+	writeDeviceActionEvidenceSummary(out, events)
 	if skipped > 0 {
 		fmt.Fprintf(out, "Incomplete/unsafe history entries skipped: %d\n", skipped)
 	}

@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/Watchdog0x/jabridge/internal/history"
 )
 
 var errCameraUpdateFailed = errors.New("camera reported that its firmware update failed")
@@ -284,7 +286,7 @@ func verifyCameraRelease(ctx context.Context, path string, archive *bulkCameraAr
 	return nil
 }
 
-func installBulkCameraChecked(snapshot *firmwareSnapshot, accepted bool, validateTarget func() error, preferredPID uint16) error {
+func installBulkCameraChecked(snapshot *firmwareSnapshot, accepted bool, validateTarget func() error, preferredPID uint16) (resultErr error) {
 	archive, err := loadBulkCameraArchive(snapshot.path)
 	if err != nil {
 		return err
@@ -303,6 +305,8 @@ func installBulkCameraChecked(snapshot *firmwareSnapshot, accepted bool, validat
 		return fmt.Errorf("connect exactly one matching %s by USB; found %d", archive.Profile.Name, len(matches))
 	}
 	device := matches[0]
+	finishInstall := beginFirmwareInstallHistory("firmware-install", device.ProductID, "usb")
+	defer history.EndDeferred(finishInstall, &resultErr)
 	prepared, err := prepareFirmwareTransfer(snapshot.path, archive.Manifest)
 	if err != nil {
 		return err

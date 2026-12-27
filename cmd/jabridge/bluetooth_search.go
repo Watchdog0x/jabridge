@@ -11,6 +11,7 @@ import (
 	"github.com/Watchdog0x/jabridge/daemon/ipc"
 	"github.com/Watchdog0x/jabridge/internal/btsearch"
 	"github.com/Watchdog0x/jabridge/internal/firmware"
+	"github.com/Watchdog0x/jabridge/internal/history"
 	"golang.org/x/sys/unix"
 )
 
@@ -48,6 +49,10 @@ func searchForNewDevices() (resultErr error) {
 	if err != nil {
 		return err
 	}
+	entry := historyDeviceEvent(dongle, "pairing-search")
+	entry.Method = "bt.search"
+	finish := history.Begin(entry)
+	defer history.EndDeferred(finish, &resultErr)
 	if !supportsValidatedPairingReads(dongle.productID) {
 		return fmt.Errorf("native search is not implemented for dongle %04x", dongle.productID)
 	}
@@ -71,13 +76,17 @@ func searchForNewDevices() (resultErr error) {
 	return nil
 }
 
-func stopNativeSearch() error {
+func stopNativeSearch() (resultErr error) {
 	nativeSearch.Lock()
-	session := nativeSearch.session
+	session, target := nativeSearch.session, nativeSearch.target
 	nativeSearch.Unlock()
 	if session == nil {
 		return nil
 	}
+	entry := historyDeviceEvent(target, "pairing-search")
+	entry.Method = "bt.search.stop"
+	finish := history.Begin(entry)
+	defer history.EndDeferred(finish, &resultErr)
 	return session.Stop()
 }
 
@@ -114,7 +123,7 @@ func currentNativeSearch() (ipc.SearchState, []btsearch.Device) {
 	return state, snapshot.Devices
 }
 
-func connectSearchDeviceBound(index int, token string) error {
+func connectSearchDeviceBound(index int, token string) (resultErr error) {
 	nativeSearch.Lock()
 	session, target, currentToken := nativeSearch.session, nativeSearch.target, nativeSearch.token
 	binding, parent := nativeSearch.binding, nativeSearch.parent
@@ -126,6 +135,10 @@ func connectSearchDeviceBound(index int, token string) error {
 	if err != nil {
 		return err
 	}
+	entry := historyDeviceEvent(selected, "pairing-pair")
+	entry.Method = "bt.search.connect"
+	finish := history.Begin(entry)
+	defer history.EndDeferred(finish, &resultErr)
 	if selected.instance != target.instance || !searchMatchesCurrent(target) {
 		return errors.New("selected dongle changed; search again")
 	}

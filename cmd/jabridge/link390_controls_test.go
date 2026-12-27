@@ -22,7 +22,7 @@ func fullLink390Profile(t *testing.T, pid uint16) *modelcatalog.Capabilities {
 }
 
 func TestLink390ControlsModelBinding(t *testing.T) {
-	for _, pid := range []uint16{0x2e56, 0x2e57} {
+	for _, pid := range []uint16{0x2e50, 0x2e51, 0x2e56, 0x2e57} {
 		t.Run(fmt.Sprintf("%x", pid), func(t *testing.T) {
 			device, profile := dongleDeviceForTest(pid), fullLink390Profile(t, pid)
 			choices := readChoiceSettingsSnapshot(device, choiceSettingDefinitions(settingScopeDongle), profile, nil, func(_ *jabra_DeviceInfo, d choiceSettingDefinition) ([]byte, error) {
@@ -53,12 +53,22 @@ func TestLink390ControlsModelBinding(t *testing.T) {
 			if !info.MayRestart || slices.Contains(info.Support.Sources, "hardware-report") {
 				t.Fatal(info)
 			}
+			// Any matching live variant and firmware works with its matching model profile.
+			altDevice := cloneDeviceInfo(device)
+			altDevice.variantType, altDevice.firmwareVersion = "04-0F", "3.3.16"
+			altProfile := fullLink390Profile(t, pid)
+			altProfile.Variant, altProfile.Firmware, altProfile.DeviceFirmware = "04-0f", "3.3.16", "3.3.16"
+			altBool := bindLink390ConfigBool(altDevice, bools[0].Definition, altProfile, nil)
+			if !isLink390ConfigBool(altDevice, altBool) {
+				t.Fatal("version independent Link 390 model binding failed")
+			}
+			// Mismatched firmware against a 3.2.0 profile stays rejected.
 			for _, fw := range []string{"1.3.0", "1.4.2", "3.0.0", "3.0.13", ""} {
 				other := cloneDeviceInfo(device)
 				other.firmwareVersion = fw
 				d := bindLink390ConfigBool(other, bools[0].Definition, profile, nil)
 				if isLink390ConfigBool(other, d) {
-					t.Fatal("wrong firmware enabled", fw)
+					t.Fatal("mismatched firmware enabled", fw)
 				}
 			}
 		})

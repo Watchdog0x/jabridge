@@ -25,7 +25,7 @@ func languagePickerFixture(t *testing.T) (chan actionResult, *int) {
 		firmwareView = oldView
 		firmwareViewMu.Unlock()
 	})
-	t.Setenv(firmware.CSRLanguageEnv, firmware.CSRLanguageAcknowledgement)
+	t.Setenv("JABRIDGE_ENABLE_CSR17_LANGUAGE", "")
 	width, height = 80, 24
 	menuState = screenFirmware
 	addDevice(&jabra_DeviceInfo{vendorID: jabraVendorID, productID: 0x2549, deviceName: "Jabra Evolve3 65", deviceConnection: deviceConnectionType_USB, firmwareVersion: "1.0.1"})
@@ -181,7 +181,7 @@ func TestFirmwareLanguagePickerSupportsEvolve345PID(t *testing.T) {
 		firmwareView = oldView
 		firmwareViewMu.Unlock()
 	})
-	t.Setenv(firmware.CSRLanguageEnv, firmware.CSRLanguageAcknowledgement)
+	t.Setenv("JABRIDGE_ENABLE_CSR17_LANGUAGE", "")
 	width, height = 80, 24
 	menuState = screenFirmware
 	addDevice(&jabra_DeviceInfo{vendorID: jabraVendorID, productID: 0x254f, deviceName: "Jabra Evolve3 45", deviceConnection: deviceConnectionType_USB, firmwareVersion: "1.0.1"})

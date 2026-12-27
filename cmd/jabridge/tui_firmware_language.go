@@ -2,8 +2,8 @@ package main
 
 import (
 	"errors"
+
 	"github.com/Watchdog0x/jabridge/internal/firmware"
-	"os"
 )
 
 type firmwareLanguagePicker struct {
@@ -35,10 +35,6 @@ func startFirmwareLanguageSelection(results chan<- actionResult) {
 	target, exists := selectedFirmwareTarget()
 	if !exists || !firmware.VoiceLanguageSupported(target.Device.productID) || target.Device.deviceConnection != deviceConnectionType_USB {
 		setStatus("Connect the headset directly by USB to change its voice language", true)
-		return
-	}
-	if os.Getenv(firmware.CSRLanguageEnv) != firmware.CSRLanguageAcknowledgement {
-		setStatus("Voice language updates need the preview opt-in. See the test instructions.", true)
 		return
 	}
 	firmwareViewMu.RLock()

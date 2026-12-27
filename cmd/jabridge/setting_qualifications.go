@@ -3,21 +3,9 @@ package main
 import (
 	"errors"
 	"math/bits"
-	"strings"
 
 	"github.com/Watchdog0x/jabridge/internal/modelcatalog"
 )
-
-// A report narrows one exact setup; it never promotes a PID or firmware family.
-// https://github.com/Watchdog0x/jabridge/pull/55#issuecomment-6436666392
-func noiseCycleQualifiedMasks(profile *modelcatalog.Capabilities, route *jabra_DeviceInfo) ([]byte, bool) {
-	if profile == nil || !profile.ExactFirmwareProfile || profile.PID != 0x2549 ||
-		!strings.EqualFold(profile.Variant, "01-A3") || profile.Firmware != "1.0.1" || profile.DeviceFirmware != "1.0.1" ||
-		route == nil || !route.isDongle || route.productID != 0x2e56 || route.firmwareVersion != "3.2.0" {
-		return nil, false
-	}
-	return []byte{7, 6, 3}, true // HT + ANC + Off; HT + ANC; HT + Off.
-}
 
 func constrainNoiseCycle(device *jabra_DeviceInfo, profile *modelcatalog.Capabilities, definition choiceSettingDefinition) (choiceSettingDefinition, bool) {
 	codec, ok := definition.Codec.(noiseCycleCodec)
@@ -31,40 +19,30 @@ func constrainNoiseCycle(device *jabra_DeviceInfo, profile *modelcatalog.Capabil
 	return bindNoiseCycleProfile(definition, codec, profile, route)
 }
 
-func bindNoiseCycleProfile(definition choiceSettingDefinition, codec noiseCycleCodec, profile *modelcatalog.Capabilities, route *jabra_DeviceInfo) (choiceSettingDefinition, bool) {
-	// A definition may be rebound after reconnecting. Never retain the old
-	// route or its qualified choices when the new snapshot does not match.
+func bindNoiseCycleProfile(definition choiceSettingDefinition, codec noiseCycleCodec, _ *modelcatalog.Capabilities, route *jabra_DeviceInfo) (choiceSettingDefinition, bool) {
+	// A definition may be rebound after reconnecting. Always replace the
+	// previous route binding and choices with the current snapshot.
 	codec.selections, codec.observed = 0, 0
 	codec.route, codec.routeBound = noiseCycleRoute{}, false
 	definition.Choices = nil
-	masks, qualified := noiseCycleQualifiedMasks(profile, route)
-	qualified = qualified && codec.modes == 7
-	if qualified {
+	if route != nil && route.isDongle {
 		codec.route, codec.routeBound = noiseCycleRouteFromDevice(route), true
-		for _, mask := range masks {
-			if mask&codec.modes == mask {
-				codec.selections |= 1 << mask
-				definition.Choices = append(definition.Choices, noiseCycleChoice(mask))
-			}
-		}
-		definition.Help = "Only the combinations confirmed on this headset and dongle firmware are offered."
-	} else {
-		// Offer every multi-mode subset of the headset's supported mode mask
-		// (always keeping full cycle first).
-		for mask := codec.modes; mask > 0; mask-- {
-			if mask&codec.modes == mask && bits.OnesCount8(mask) >= 2 {
-				codec.selections |= 1 << mask
-				definition.Choices = append(definition.Choices, noiseCycleChoice(mask))
-			}
-		}
-		if len(definition.Choices) == 0 && codec.modes != 0 {
-			codec.selections = 1 << codec.modes
-			definition.Choices = []settingChoice{noiseCycleChoice(codec.modes)}
-		}
-		definition.Help = "Choose which modes the noise control button cycles through."
 	}
+	// Offer every multi mode subset of the headset supported mode mask
+	// while keeping the full cycle first.
+	for mask := codec.modes; mask > 0; mask-- {
+		if mask&codec.modes == mask && bits.OnesCount8(mask) >= 2 {
+			codec.selections |= 1 << mask
+			definition.Choices = append(definition.Choices, noiseCycleChoice(mask))
+		}
+	}
+	if len(definition.Choices) == 0 && codec.modes != 0 {
+		codec.selections = 1 << codec.modes
+		definition.Choices = []settingChoice{noiseCycleChoice(codec.modes)}
+	}
+	definition.Help = "Choose which modes the noise control button cycles through."
 	definition.Codec = codec
-	return definition, qualified
+	return definition, false
 }
 
 // Registry metadata is checked without adding device queries. The attachment

@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"os"
 	"time"
 )
 
@@ -27,15 +26,8 @@ import (
 // its device table entry matches the Engage 65's, and nothing else in the
 // sequence checks its PID.
 //
-// Engage 65 / 65 SE has been verified on physical hardware (issue #68) and
-// uses the vendor sequence by default. Engage 45 SE has not been tested on
-// hardware yet, so it stays behind this environment variable (kept under its
-// existing name for backwards compatibility) and otherwise uses the default
-// sequence.
-const engage65VendorSequenceEnv = "JABRIDGE_ENABLE_ENGAGE65_VENDOR_SEQUENCE"
-
-var engage65VendorSequenceEnabled = os.Getenv(engage65VendorSequenceEnv) == link390FirmwareAck
-
+// Engage 65, 65 SE, and 45 SE share the vendor sequence by default while
+// legacy Pro models stay on the default DECT sequence.
 // engage65BootPID is the Engage 65 / 65 SE update mode PID.
 const engage65BootPID uint16 = 0x1119
 
@@ -43,10 +35,9 @@ const engage65BootPID uint16 = 0x1119
 const engage45SEBootPID uint16 = 0x1125
 
 // engage65VendorSequence reports whether this profile uses the vendor sequence
-// outside Engage 75: Engage 65 / 65 SE uses it by default, while Engage 45 SE
-// requires `JABRIDGE_ENABLE_ENGAGE65_VENDOR_SEQUENCE`.
+// outside Engage 75 (Engage 65, 65 SE, and 45 SE).
 func (p sitelDECTProfile) engage65VendorSequence() bool {
-	return p.BootPID == engage65BootPID || (engage65VendorSequenceEnabled && p.BootPID == engage45SEBootPID)
+	return p.BootPID == engage65BootPID || p.BootPID == engage45SEBootPID
 }
 
 // vendorSequence reports whether this archive runs the sequence below.

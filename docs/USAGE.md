@@ -3,9 +3,9 @@
 Dongle settings can offer Auto pairing, Wireless range, Softphone integration,
 Headset ringer, Preferred connection mode, Computer audio, Bluetooth radio, and
 other supported catalog controls across Link 370, Link 380, Link 390, and Link
-400 dongles. Link 390 `2e56` or `2e57`, variant `04-10`, firmware `3.2.0` uses
-the verified Link 390 configuration flow. Editing dongle settings is separate
-from Prioritize computer audio and does not enable extra pairing or reset
+400 dongles. Link 390 (`2e50`, `2e51`, `2e56`, and `2e57`) uses the verified
+Link 390 configuration flow whenever live model data matches the dongle variant
+and firmware. Editing dongle settings is separate from pairing and reset
 actions.
 
 For downloads and setup, see the [quick start](../README.md#start).
@@ -39,7 +39,7 @@ with inline range validation before saving. The Home menu also provides
 profile status), and **Check for app update** when self updates are enabled.
 Choose Quit from the main menu to close the app.
 
-**Find headset** is available on Link 370 USB ID `245e`, Link 380 USB IDs `24c7`, `24c8` and `24c9`, and Link 390 USB IDs `2e50`, `2e51`, `2e56`, and `2e57`. Link 370 `245e` also allows remembered device connect and disconnect while keeping forget and factory reset off. Link 380c `24c9` ([pairing guide](TEST_LINK380C.md)) and Link 390 `2e50`, `2e51`, and `2e56` ([Link 390 pairing guide](TEST_LINK390_2E56.md)) enable fresh pairing by default without a test option while keeping remembered device changes and factory reset off. Other USB IDs do not show it. Where it is shown, choose it and put your headset in pairing mode. Q stops the search. You can also run the same pairing search from the shell with `jabridge ipc bt` (`search`, `status`, `stop`, and `connect`); see [IPC.md](IPC.md). `jabridge debug` reports whether pairing is enabled for your dongle. See [Pair a headset with a Link dongle](PAIRING.md).
+**Find headset**, **Remembered devices** (connect, disconnect, and forget), and dongle reset are available across Link 370 (`245d`, `245e`, `24ae`), Link 380 (`24c7`, `24c8`, `24c9`, `24ca`, `24e9`), and Link 390 (`2e50`, `2e51`, `2e56`, `2e57`) dongles by default without any test option. Other USB IDs do not show Bluetooth pairing. Choose **Find headset** and put your headset in pairing mode. Q stops the search. You can also run the same pairing search from the shell with `jabridge ipc bt` (`search`, `status`, `stop`, and `connect`); see [IPC.md](IPC.md). `jabridge debug` reports dongle pairing policy and recent privacy safe device action outcomes (`PASS` or `FAIL`). See [Pair a headset with a Link dongle](PAIRING.md).
 
 ## App updates
 
@@ -224,11 +224,11 @@ Check that file before sharing it. Then [open an issue](https://github.com/Watch
 ### Link 390 settings
 
 Wireless range, softphone integration, headset ringer, preferred connection mode,
-computer audio, and Bluetooth radio are supported on Link 390 `2e56`/`2e57` and
-other Link dongles that answer those controls. Link 390 `2e56`/`2e57`, variant
-`04-10`, firmware `3.2.0` uses the verified Link 390 configuration flow; other
-Link dongles and firmware versions use live read before write and readback
-checks.
+computer audio, and Bluetooth radio are supported across Link 390 (`2e50`,
+`2e51`, `2e56`, and `2e57`) and other Link dongles that answer those controls.
+Link 390 dongles with matching live model catalog data use the verified Link
+390 configuration flow; other Link dongles use live read before write and
+readback checks.
 
 ```bash
 jabridge settings set dongle.wireless-range low
@@ -236,20 +236,20 @@ jabridge settings set dongle.softphone-integration on
 jabridge settings set dongle.headset-ringer on
 ```
 
-Range choices are `normal`, `low` and `very-low`. Range, softphone, and
+Range choices are `normal`, `low`, and `very-low`. Range, softphone, and
 Bluetooth radio changes may restart the dongle. Jabridge waits for verified
 reads before showing success. If the result is unknown, read the setting again
 before retrying.
 
 ### Reset Link 390
 
-Reset is available in Dongle settings for USB ID `2e57`, variant `04-10`,
-firmware `1.3.0`. Press `2`, read the warning, then press `2` again. `Q` cancels.
-Stop calls and audio first. Settings may return to defaults and your headset
-may need pairing again. An address-only record can remain.
+Bound reset is available in Dongle settings across Link 390 USB IDs (`2e50`,
+`2e51`, `2e56`, and `2e57`). Press `2`, read the warning, then press `2` again.
+`Q` cancels. Stop calls and audio first. Settings may return to defaults and
+your headset may need pairing again. An address only record can remain.
 
 Jabridge reports whether the dongle restarted and returned. This does not
 prove that every setting or pairing was removed. If the result is unknown,
 reconnect the dongle or restart the service before trying reset again. If it
-stays missing, reconnect USB. This recovery flow has software tests; the current
-build still needs a physical test. Other Link 390 firmware keeps reset off.
+stays missing, reconnect USB. Link 370 and Link 380 dongles provide factory
+reset in Dongle settings with two press confirmation.

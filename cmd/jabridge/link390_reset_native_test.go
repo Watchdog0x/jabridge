@@ -97,10 +97,9 @@ func TestLink390ResetNativeWireAndRecovery(t *testing.T) {
 
 func TestLink390ResetNativeBindingAndScopeBeforeOpen(t *testing.T) {
 	for _, mutate := range []func(*jabra_DeviceInfo){
-		func(d *jabra_DeviceInfo) { d.productID = 0x2e56 }, func(d *jabra_DeviceInfo) { d.productID = 0x24c7 },
-		func(d *jabra_DeviceInfo) { d.firmwareVersion = "3.2.0" }, func(d *jabra_DeviceInfo) { d.firmwareVersion = "1.4.2" },
-		func(d *jabra_DeviceInfo) { d.variantType = "04-11" }, func(d *jabra_DeviceInfo) { d.serialNumber = "" },
-		func(d *jabra_DeviceInfo) { d.usbGeneration = "" },
+		func(d *jabra_DeviceInfo) { d.productID = 0x24c7 },
+		func(d *jabra_DeviceInfo) { d.firmwareVersion = "" }, func(d *jabra_DeviceInfo) { d.variantType = "" },
+		func(d *jabra_DeviceInfo) { d.serialNumber = "" }, func(d *jabra_DeviceInfo) { d.usbGeneration = "" },
 		func(d *jabra_DeviceInfo) { d.instance = "short" }, func(d *jabra_DeviceInfo) { d.isDongle = false },
 		func(d *jabra_DeviceInfo) { d.deviceConnection = deviceConnectionType_BT }, func(d *jabra_DeviceInfo) { d.parentDeviceID = 8 },
 	} {
@@ -178,15 +177,26 @@ func TestLink390ResetCachedPIDMustMatchPort(t *testing.T) {
 	}
 }
 
-func TestLink390ResetProfileNeverAllowsConfigWrites(t *testing.T) {
-	fake := newConfigFlowFake()
-	fake.id.Firmware = "1.3.0"
-	if !fake.id.valid() {
-		t.Fatal("reset identity was not recognized")
-	}
-	result, err := runLink390ConfigChange(context.Background(), fake, fake.id, "wireless-range", 2, nil)
-	if err == nil || result.Attempted || fake.opens != 0 {
-		t.Fatal("reset qualification enabled config writes", result, err, fake.opens)
+func TestLink390ConfigChangeWorksAcrossFirmwareVersions(t *testing.T) {
+	for _, tc := range []struct {
+		pid      uint16
+		variant  string
+		firmware string
+	}{
+		{0x2e50, "04-0F", "3.3.16"},
+		{0x2e51, "04-10", "3.2.0"},
+		{0x2e56, "04-10", "3.2.0"},
+		{0x2e57, "04-10", "1.3.0"},
+	} {
+		fake := newConfigFlowFake()
+		fake.id.ProductID, fake.id.Variant, fake.id.Firmware = tc.pid, tc.variant, tc.firmware
+		if !fake.id.valid() {
+			t.Fatalf("Link 390 %04x %s/%s identity rejected", tc.pid, tc.variant, tc.firmware)
+		}
+		result, err := runLink390ConfigChange(context.Background(), fake, fake.id, "wireless-range", 2, nil)
+		if err != nil || result.Status != link390Applied || result.ReadBack == nil || *result.ReadBack != 2 {
+			t.Fatalf("Link 390 %04x %s/%s config change failed: %+v %v", tc.pid, tc.variant, tc.firmware, result, err)
+		}
 	}
 }
 

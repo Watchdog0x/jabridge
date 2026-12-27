@@ -147,8 +147,8 @@ func TestModelBoundControlsEditableThroughIPCWithoutFlags(t *testing.T) {
 		if !setting.Editable || setting.Support.State != "available" || !slices.Contains(setting.Support.Sources, "exact-firmware-profile") {
 			t.Fatal("exact implemented setting remained read-only", setting)
 		}
-		if reported := slices.Contains(setting.Support.Sources, "hardware-report"); reported != (setting.Key == "noise-cycle") {
-			t.Fatal("invented or lost physical report", setting)
+		if slices.Contains(setting.Support.Sources, "hardware-report") {
+			t.Fatal("invented physical report", setting)
 		}
 	}
 	for _, extra := range []string{"editable", "force"} {
