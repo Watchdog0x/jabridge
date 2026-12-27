@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -14,11 +13,9 @@ import (
 	"github.com/Watchdog0x/jabridge/internal/history"
 )
 
-const link390FirmwareEnv = "JABRIDGE_ENABLE_LINK390_CSR7_FIRMWARE"
+// link390FirmwareAck is the shared acknowledgement value used by remaining
+// hardware opt in firmware variables (such as Engage 45 SE and Perform headsets).
 const link390FirmwareAck = "I_ACCEPT_UNTESTED_FIRMWARE"
-
-// This process-start opt-in is separate from settings and broad device writes.
-var link390FirmwareEnabled = os.Getenv(link390FirmwareEnv) == link390FirmwareAck
 
 const csr7Transferring = "csr7-transferring"
 const csr7Committing = "csr7-committing"

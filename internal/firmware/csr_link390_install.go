@@ -15,9 +15,6 @@ func flashBoundLink390CSR7(snapshot *firmwareSnapshot, device USBDevice, prepare
 	if err := requireHardwareWrites(); err != nil {
 		return err
 	}
-	if !link390FirmwareEnabled {
-		return firmwareHistoryError("opt-in-required", errors.New("untested Link 390 firmware path is not enabled"))
-	}
 	if !isLink390PID(device.ProductID) {
 		return errors.New("selected firmware target is not a Link 390")
 	}
@@ -38,7 +35,6 @@ func flashBoundLink390CSR7(snapshot *firmwareSnapshot, device USBDevice, prepare
 	defer cancel()
 	wanted := fmt.Sprintf("%d.%d.%d", image.Version[0], image.Version[1], image.Version[2])
 	backend := &nativeLink390CSR7Backend{device: device, version: wanted}
-	fmt.Fprintln(os.Stderr, "WARNING: untested Link 390 firmware path. Physical installation and recovery are not yet qualified.")
 	lastPercent := -1
 	err = runLink390CSR7Update(ctx, backend, image, phase, expected, func(identity csrExtendedIdentity, phase string) error {
 		prepared.State.Protocol = 7
@@ -63,15 +59,12 @@ func flashBoundLink390CSR7(snapshot *firmwareSnapshot, device USBDevice, prepare
 	return err
 }
 
-func checkLink390FirmwareOptIn(protocol int, manifest *BuildVector, pid uint16) error {
+func checkLink390FirmwareTarget(protocol int, manifest *BuildVector, pid uint16) error {
 	if protocol != 7 || !isLink390BinaryManifest(manifest) {
 		return nil
 	}
 	if !isLink390PID(pid) {
 		return errors.New("the Link 390 monolithic firmware does not match this device")
-	}
-	if !link390FirmwareEnabled {
-		return firmwareHistoryError("opt-in-required", fmt.Errorf("this Link 390 firmware format is experimental and off by default; enabling it requires %s=%s", link390FirmwareEnv, link390FirmwareAck))
 	}
 	return nil
 }

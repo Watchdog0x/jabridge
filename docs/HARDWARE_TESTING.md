@@ -259,42 +259,33 @@ allowlist. ID `0b0e:2e56` enables list reads, dual mode search, and fresh
 pairing by default ([guide](TEST_LINK390_2E56.md)), while remembered device
 writes, dongle settings writes, and factory reset remain disabled.
 
-### Experimental Link 390 firmware package
+### Link 390 firmware package
 
-Issue [#54](https://github.com/Watchdog0x/jabridge/issues/54) reports a Link 390
-`0b0e:2e56`, variant `04-10`, on firmware `3.0.13`. The official `3.2.0`
-package contains one binary image, which the 1.4.0 installer rejects before
-writing firmware. Its checksum and USB access checks passed in the report.
+Issue [#54](https://github.com/Watchdog0x/jabridge/issues/54) reported a Link
+390 `0b0e:2e56`, variant `04-10`, on firmware `3.0.13`, whose official `3.2.0`
+package uses a monolithic protocol 7 binary image. Software tests cover full
+transfers, faults, and abrupt process interruptions.
+[@ggzengel reported](https://github.com/Watchdog0x/jabridge/pull/55#issuecomment-6429435541)
+a successful `3.0.13` to `3.2.0` installation and readback on `0b0e:2e56`.
 
-The candidate adds this monolithic protocol-7 format. The actual package has
-passed a stateful software transfer test, along with fault and abrupt-process
-interruption tests. [@ggzengel reported](https://github.com/Watchdog0x/jabridge/pull/55#issuecomment-6429435541)
-a successful 3.2.0 installation and readback on PID 2e56. This establishes that
-reported successful update, not physical interruption or recovery testing.
-The candidate firmware path is off by default and requires this variable in
-the installing process:
+In issue [#111](https://github.com/Watchdog0x/jabridge/issues/111),
+`@cero-numeros` updated a physical Link 390 `0b0e:2e50`, variant `04-0F`,
+from `1.4.6` to `3.3.16` cleanly in 19 seconds.
 
-```sh
-JABRIDGE_ENABLE_LINK390_CSR7_FIRMWARE=I_ACCEPT_UNTESTED_FIRMWARE
-```
+Because both USB variants have now been verified on physical hardware, Link 390
+monolithic protocol 7 firmware updates (`0b0e:2e50`, `0b0e:2e51`, `0b0e:2e56`,
+and `0b0e:2e57`) are now enabled by default without needing an environment
+variable. This does not enable dongle settings writes, factory reset, or
+pairing support for other USB variants. Official release matching, live device
+protocol checks, and explicit confirmation still apply.
 
-This does not enable settings, reset, pairing support for other USB variants,
-or any other experimental control. Keep stable binaries separate and save a
-debug report before hardware testing. Do not edit the archive or rename its
-payload. Official release matching and live device protocol checks still apply.
-
-Transfer-started recovery may restart only through an explicit recovery request
-for the same archive and device. Once a commit may have begun, recovery only
-checks the reported active version. An unknown result keeps the recovery record
-and never repeats erase or commit. Jabridge's verification window is two minutes;
-it is an observation limit, not a vendor-required delay. Unsuccessful runtime
-checks have at least a one-second quiet interval before the next attempt.
-
-Tests on a physical Link 390 must confirm the endpoint and language behavior,
-complete installation, version readback, reconnect and interrupted-update
-recovery before this path can be treated as supported.
-The [review-build instructions](TEST_LINK390.md#firmware-package-issue-54)
-describe the opt-in and its recovery risk.
+Physical interrupted update recovery remains untested. Transfer started
+recovery may restart only through an explicit recovery request for the same
+archive and device. Once a commit may have begun, recovery only checks the
+reported active version. An unknown result keeps the recovery record and never
+repeats erase or commit. Jabridge's verification window is two minutes; it is
+an observation limit, not a vendor delay. Unsuccessful runtime checks have at
+least a one second quiet interval before the next attempt.
 
 ### Experimental single-file headset firmware
 
