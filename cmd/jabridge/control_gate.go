@@ -46,7 +46,13 @@ type controlPermit struct {
 
 var link390ControlGate controlGate
 
-func scopedControlPID(pid uint16) bool { return pid == 0x2e56 || pid == 0x2e57 }
+func scopedControlPID(pid uint16) bool {
+	switch pid {
+	case 0x2e50, 0x2e51, 0x2e56, 0x2e57:
+		return true
+	}
+	return false
+}
 
 // Port ownership is broader than Link 390 reset/settings qualification.
 func controlPortScopedPID(pid uint16) bool {

@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/Watchdog0x/jabridge/internal/history"
 )
 
 type panacast50Recovery struct {
@@ -474,7 +476,7 @@ func verifyPanaCast50Release(ctx context.Context, path string, archive *panacast
 	return nil
 }
 
-func installPanaCast50Checked(snapshot *firmwareSnapshot, accepted bool, validateTarget func() error, preferredPID uint16) error {
+func installPanaCast50Checked(snapshot *firmwareSnapshot, accepted bool, validateTarget func() error, preferredPID uint16) (resultErr error) {
 	archive, err := loadPanaCast50Archive(snapshot.path)
 	if err != nil {
 		return err
@@ -520,6 +522,8 @@ func installPanaCast50Checked(snapshot *firmwareSnapshot, accepted bool, validat
 		return fmt.Errorf("connect exactly one matching PanaCast 50 to its original USB port; found %d", len(matches))
 	}
 	device := matches[0]
+	finishInstall := beginFirmwareInstallHistory("firmware-install", device.ProductID, "usb")
+	defer history.EndDeferred(finishInstall, &resultErr)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, 120*time.Minute)

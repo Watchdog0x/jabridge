@@ -754,7 +754,7 @@ func verifySitelDECTRelease(ctx context.Context, path string, archive *sitelDECT
 	return nil
 }
 
-func installSitelDECTChecked(snapshot *firmwareSnapshot, accepted bool, validateTarget func() error, preferredPID uint16) error {
+func installSitelDECTChecked(snapshot *firmwareSnapshot, accepted bool, validateTarget func() error, preferredPID uint16) (resultErr error) {
 	archive, err := loadSitelDECTArchive(snapshot.path)
 	if err != nil {
 		return err
@@ -795,6 +795,8 @@ func installSitelDECTChecked(snapshot *firmwareSnapshot, accepted bool, validate
 		return fmt.Errorf("connect one matching %s base and dock its headset; found %d bases", archive.Profile.Name, len(matches))
 	}
 	device := matches[0]
+	finishInstall := beginFirmwareInstallHistory("firmware-install", device.ProductID, "usb")
+	defer history.EndDeferred(finishInstall, &resultErr)
 	lookup := device.ProductID
 	if lookup == archive.Profile.BootPID {
 		lookup = state.RuntimePID

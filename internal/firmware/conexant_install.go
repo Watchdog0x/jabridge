@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/Watchdog0x/jabridge/internal/history"
 )
 
 type conexantRecovery struct {
@@ -90,7 +92,7 @@ func bindConexantRecovery(state *firmwareRecoveryState, device USBDevice, part c
 	return validConexantRecovery(*state)
 }
 
-func installConexantChecked(snapshot *firmwareSnapshot, accepted bool, validateTarget func() error, preferredPID uint16) error {
+func installConexantChecked(snapshot *firmwareSnapshot, accepted bool, validateTarget func() error, preferredPID uint16) (resultErr error) {
 	image, err := loadConexantImage(snapshot.path)
 	if err != nil {
 		return err
@@ -110,6 +112,8 @@ func installConexantChecked(snapshot *firmwareSnapshot, accepted bool, validateT
 	if err != nil {
 		return err
 	}
+	finishInstall := beginFirmwareInstallHistory("firmware-install", device.ProductID, "usb")
+	defer history.EndDeferred(finishInstall, &resultErr)
 	prepared, err := prepareFirmwareTransfer(snapshot.path, image.Manifest)
 	if err != nil {
 		return err

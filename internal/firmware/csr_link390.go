@@ -13,10 +13,6 @@ import (
 	"github.com/Watchdog0x/jabridge/internal/history"
 )
 
-// link390FirmwareAck is the shared acknowledgement value used by remaining
-// hardware opt in firmware variables (such as Engage 45 SE and Perform headsets).
-const link390FirmwareAck = "I_ACCEPT_UNTESTED_FIRMWARE"
-
 const csr7Transferring = "csr7-transferring"
 const csr7Committing = "csr7-committing"
 

@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/Watchdog0x/jabridge/internal/history"
 )
 
 type uvcCameraRecovery struct {
@@ -320,7 +322,7 @@ func verifyUVCCameraRelease(ctx context.Context, path string, archive *uvcCamera
 	return nil
 }
 
-func installUVCCameraChecked(snapshot *firmwareSnapshot, accepted bool, validateTarget func() error, preferredPID uint16) error {
+func installUVCCameraChecked(snapshot *firmwareSnapshot, accepted bool, validateTarget func() error, preferredPID uint16) (resultErr error) {
 	archive, err := loadUVCCameraArchive(snapshot.path)
 	if err != nil {
 		return err
@@ -339,6 +341,8 @@ func installUVCCameraChecked(snapshot *firmwareSnapshot, accepted bool, validate
 		return fmt.Errorf("connect exactly one matching PanaCast 20 by USB; found %d", len(matches))
 	}
 	device := matches[0]
+	finishInstall := beginFirmwareInstallHistory("firmware-install", device.ProductID, "usb")
+	defer history.EndDeferred(finishInstall, &resultErr)
 	prepared, err := prepareFirmwareTransfer(snapshot.path, archive.Manifest)
 	if err != nil {
 		return err

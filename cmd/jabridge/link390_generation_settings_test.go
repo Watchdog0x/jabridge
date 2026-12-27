@@ -146,7 +146,7 @@ func TestLink390ScalarBusyGuardDoesNotRetireOwnedSlot(t *testing.T) {
 	assertLink390Idle(t)
 }
 func TestExactDongleAttachmentHelpersLeaveOtherScopesAlone(t *testing.T) {
-	for _, change := range []func(*jabra_DeviceInfo){func(d *jabra_DeviceInfo) { d.productID = 0x24c7 }, func(d *jabra_DeviceInfo) { d.firmwareVersion = "1.3.0" }, func(d *jabra_DeviceInfo) { d.isDongle = false }} {
+	for _, change := range []func(*jabra_DeviceInfo){func(d *jabra_DeviceInfo) { d.productID = 0x24c7 }, func(d *jabra_DeviceInfo) { d.firmwareVersion = "" }, func(d *jabra_DeviceInfo) { d.variantType = "" }, func(d *jabra_DeviceInfo) { d.isDongle = false }} {
 		device := dongleDeviceForTest(0x2e57)
 		device.usbDevicePath = "/missing/no-generation-probe"
 		change(device)

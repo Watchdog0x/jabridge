@@ -333,7 +333,7 @@ func isSitelManifest(manifest *BuildVector) bool {
 	}
 	return false
 }
-func installSitelChecked(snapshot *firmwareSnapshot, accepted bool, validateTarget func() error, preferredPID uint16) error {
+func installSitelChecked(snapshot *firmwareSnapshot, accepted bool, validateTarget func() error, preferredPID uint16) (resultErr error) {
 	manifest, images, err := loadSitelImages(snapshot.path)
 	if err != nil {
 		return err
@@ -381,6 +381,8 @@ func installSitelChecked(snapshot *firmwareSnapshot, accepted bool, validateTarg
 		return fmt.Errorf("connect exactly one matching %s on its original USB port; found %d", profile.Name, len(candidates))
 	}
 	device := candidates[0]
+	finishInstall := beginFirmwareInstallHistory("firmware-install", device.ProductID, "usb")
+	defer history.EndDeferred(finishInstall, &resultErr)
 	lookupPID := device.ProductID
 	if lookupPID == profile.BootPID {
 		lookupPID = state.RuntimePID

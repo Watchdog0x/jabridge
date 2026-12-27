@@ -698,11 +698,6 @@ func TestFirmwareInstallGatingAndDiePreserveHistoryCodes(t *testing.T) {
 		if got := history.Classify(err); got != "opt-in-required" {
 			t.Fatalf("Classify(requireHardwareWrites) = %q, want opt-in-required", got)
 		}
-
-		t.Setenv(CSRLanguageEnv, "")
-		if got := history.Classify(checkCSRLanguageOptIn()); got != "opt-in-required" {
-			t.Fatalf("Classify(checkCSRLanguageOptIn) = %q, want opt-in-required", got)
-		}
 	})
 
 	t.Run("recovery-required-conflicting-archive", func(t *testing.T) {

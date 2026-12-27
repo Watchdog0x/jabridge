@@ -1,6 +1,10 @@
 package main
 
-import "github.com/Watchdog0x/jabridge/internal/modelcatalog"
+import (
+	"strings"
+
+	"github.com/Watchdog0x/jabridge/internal/modelcatalog"
+)
 
 const settingWriteNotImplemented = "Editing this control is not implemented yet."
 
@@ -30,29 +34,15 @@ func exactSettingProfile(capabilities *modelcatalog.Capabilities) bool {
 	return capabilities != nil && capabilities.ExactFirmwareProfile && capabilities.DeviceFirmware != ""
 }
 
-var link390SettingProfiles = []struct {
-	pid               uint16
-	variant, firmware string
-}{
-	{0x2e56, "04-10", "3.2.0"},
-	{0x2e57, "04-10", "3.2.0"},
-}
-
 func exactDongleSettingProfile(device *jabra_DeviceInfo) bool {
-	if device == nil || !device.isDongle || device.instance == "" || device.serialNumber == "" {
-		return false
-	}
-	for _, profile := range link390SettingProfiles {
-		if device.productID == profile.pid && device.variantType == profile.variant && device.firmwareVersion == profile.firmware {
-			return true
-		}
-	}
-	return false
+	return device != nil && device.isDongle && scopedControlPID(device.productID) &&
+		device.instance != "" && device.serialNumber != "" &&
+		strings.TrimSpace(device.variantType) != "" && strings.TrimSpace(device.firmwareVersion) != ""
 }
 
 func matchingDongleSettingModel(device *jabra_DeviceInfo, capabilities *modelcatalog.Capabilities) bool {
 	return exactDongleSettingProfile(device) && exactSettingProfile(capabilities) &&
-		capabilities.PID == device.productID && capabilities.Variant == device.variantType &&
+		capabilities.PID == device.productID && strings.EqualFold(capabilities.Variant, device.variantType) &&
 		capabilities.Firmware == device.firmwareVersion && capabilities.DeviceFirmware == device.firmwareVersion
 }
 

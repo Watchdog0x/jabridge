@@ -538,3 +538,63 @@ func TestClockHistoryTracingAndSanitization(t *testing.T) {
 		t.Fatalf("device.clock method was scrubbed: %+v", readEvent)
 	}
 }
+
+func TestDeviceActionHistoryAllowlistAndPrivacy(t *testing.T) {
+	r, _ := testRecorder(t)
+	actions := []struct {
+		component string
+		action    string
+		method    string
+	}{
+		{"device", "pairing-search", "bt.search"},
+		{"device", "pairing-search", "bt.search.stop"},
+		{"device", "pairing-search", "bt.pair"},
+		{"device", "pairing-pair", "bt.search.connect"},
+		{"device", "pairing-connect", "bt.connect"},
+		{"device", "pairing-disconnect", "bt.disconnect"},
+		{"device", "pairing-forget", "bt.forget"},
+		{"device", "reset", "device.reset"},
+		{"firmware", "firmware-install", ""},
+		{"firmware", "language-install", ""},
+	}
+	for index, tc := range actions {
+		event := Event{
+			Component:  tc.component,
+			Action:     tc.action,
+			Phase:      "ok",
+			Operation:  uint64(index + 1),
+			USBProduct: 0x2e56,
+			Connection: "usb",
+			Method:     tc.method,
+			Setting:    "AA:BB:CC:DD:EE:FF",
+			Input:      "PRIVATE_HEADSET_NAME",
+			Error:      "PRIVATE_SERIAL_12345",
+		}
+		if err := r.Append(event); err != nil {
+			t.Fatalf("Append(%s): %v", tc.action, err)
+		}
+	}
+	events, skipped, err := r.Read(50)
+	if err != nil || skipped != 0 || len(events) != len(actions) {
+		t.Fatalf("events=%d skipped=%d err=%v", len(events), skipped, err)
+	}
+	for index, tc := range actions {
+		got := events[index]
+		if got.Component != tc.component || got.Action != tc.action || got.Method != tc.method || got.USBProduct != 0x2e56 || got.Setting != "" || got.Input != "other" || got.Error != "other" {
+			t.Fatalf("event %d mismatch: %+v", index, got)
+		}
+	}
+	files, err := filepath.Glob(filepath.Join(r.Dir, "*.jsonl"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("history files = %v err=%v", files, err)
+	}
+	raw, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"AA:BB:CC:DD:EE:FF", "PRIVATE_HEADSET_NAME", "PRIVATE_SERIAL_12345"} {
+		if strings.Contains(string(raw), secret) {
+			t.Fatalf("private string %q leaked to disk:\n%s", secret, string(raw))
+		}
+	}
+}

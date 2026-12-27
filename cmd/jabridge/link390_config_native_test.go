@@ -536,9 +536,9 @@ func TestLink390NativeOwnershipRefusals(t *testing.T) {
 		}
 	}
 	for _, mutate := range []func(*jabra_DeviceInfo){
-		func(x *jabra_DeviceInfo) { x.firmwareVersion = "3.0.13" },
-		func(x *jabra_DeviceInfo) { x.variantType = "04-11" },
-		func(x *jabra_DeviceInfo) { x.productID = 0x2e50 },
+		func(x *jabra_DeviceInfo) { x.firmwareVersion = "" },
+		func(x *jabra_DeviceInfo) { x.variantType = "" },
+		func(x *jabra_DeviceInfo) { x.productID = 0x24c7 },
 		func(x *jabra_DeviceInfo) { x.isDongle = false },
 		func(x *jabra_DeviceInfo) { x.serialNumber = "" },
 	} {

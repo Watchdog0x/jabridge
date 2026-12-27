@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/Watchdog0x/jabridge/internal/history"
 )
 
 type nativeEngage75PreviewBackend struct {
@@ -32,7 +34,7 @@ func (nativeEngage75PreviewBackend) runtime(ctx context.Context, device USBDevic
 	}, func(ctx context.Context) error { return waitDFU(ctx, 100*time.Millisecond) })
 }
 
-func installEngage75PreviewChecked(snapshot *firmwareSnapshot, accepted bool, validateTarget func() error, preferredPID uint16, newAttempt bool) error {
+func installEngage75PreviewChecked(snapshot *firmwareSnapshot, accepted bool, validateTarget func() error, preferredPID uint16, newAttempt bool) (resultErr error) {
 	if Engage75Compatibility != "enabled" || !accepted {
 		return firmwareHistoryError("opt-in-required", errors.New("engage 75 preview requires an enabled trial build and the explicit firmware-risk flag"))
 	}
@@ -58,6 +60,8 @@ func installEngage75PreviewChecked(snapshot *firmwareSnapshot, accepted bool, va
 	if err != nil {
 		return err
 	}
+	finishInstall := beginFirmwareInstallHistory("firmware-install", device.ProductID, "usb")
+	defer history.EndDeferred(finishInstall, &resultErr)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)

@@ -1210,11 +1210,10 @@ func TestEnterEngage75BootloaderAndVendorEnterPacket(t *testing.T) {
 		t.Fatalf("cancelled context returned %v, want context.Canceled", err)
 	}
 
-	// 6. `dectEnterBody`: vendor:true sends []byte{0} for Engage 75 and Engage 65
-	// runtime PIDs by default, and nil for Engage 45 SE (when disabled), legacy
-	// Pro models, boot PIDs, and vendor:false.
-	setEngage65VendorSequence(t, false)
-	for _, pid := range append(slices.Clone(engage75Profile.RuntimePIDs), 0x1123) {
+	// 6. `dectEnterBody`: vendor:true sends []byte{0} for Engage 75, Engage 65,
+	// and Engage 45 SE runtime PIDs by default, and nil for legacy Pro models,
+	// boot PIDs, and vendor:false.
+	for _, pid := range append(slices.Clone(engage75Profile.RuntimePIDs), 0x1123, 0x1126) {
 		if body := dectEnterBody(true, pid); !bytes.Equal(body, []byte{0}) {
 			t.Fatalf("dectEnterBody(true, 0x%04x) = %x, want [00]", pid, body)
 		}
@@ -1222,7 +1221,7 @@ func TestEnterEngage75BootloaderAndVendorEnterPacket(t *testing.T) {
 			t.Fatalf("dectEnterBody(false, 0x%04x) = %x, want nil", pid, body)
 		}
 	}
-	for _, pid := range []uint16{0x1126, 0x1040, 0x1021, 0x1016, 0x1111, 0x1119, 0x1125} {
+	for _, pid := range []uint16{0x1040, 0x1021, 0x1016, 0x1111, 0x1119, 0x1125} {
 		if body := dectEnterBody(true, pid); body != nil {
 			t.Fatalf("dectEnterBody(true, 0x%04x) = %x, want nil", pid, body)
 		}

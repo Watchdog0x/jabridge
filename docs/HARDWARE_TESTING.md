@@ -1,41 +1,37 @@
 # Testing your device
 
-## Link 390 connection and computer-audio controls
+## Link 390 connection and computer audio controls
 
-Preferred connection mode and computer audio have protocol, model and simulated
-packet checks for Link 390 `2e56`/`2e57`, variant `04-10`, firmware `3.2.0`.
-Neither control has a physical test report. Whether changing them interrupts
-audio or disconnects a headset remains unverified. Other firmware profiles
-do not expose them. Pairing and reset permissions are unchanged.
+Preferred connection mode and computer audio have protocol, model, and simulated
+packet checks across Link 390 (`0b0e:2e50`, `0b0e:2e51`, `0b0e:2e56`, and
+`0b0e:2e57`) whenever live model catalog metadata matches the dongle variant and
+firmware. Neither control has a physical test report yet. Whether changing them
+interrupts audio or disconnects a headset remains unverified.
 
 ## Evolve3 65 controls preview
 
-Power saving, noise-button cycle and five equalizer bands can be edited on
-matching exact firmware profiles. No setting-test environment option is needed.
-Power-saving and equalizer writes have no physical report yet.
-USB voice-language updates have their own default-off option.
+Power saving, noise button cycle, and five equalizer bands can be edited on
+matching firmware profiles without an environment option. Power saving and
+equalizer writes have no physical report yet. USB voice language updates also
+work by default without an environment variable, while keeping official
+checksums, target PID validation, recovery records, and typed confirmation.
 Software checks and recovery simulations do not qualify spoken language,
-audible EQ or settings persistence. See TEST_EVOLVE3_CONTROLS.md and
+audible EQ, or settings persistence. See TEST_EVOLVE3_CONTROLS.md and
 TEST_VOICE_LANGUAGE.md for optional device tests.
 
-Link 390 PIDs `2e50`, `2e51`, and `2e56` enable pairing list reads, dual mode
-search, and fresh pairing by default; see
-[Link 390 2e56 pairing](#link-390-2e56-pairing). Remembered device writes and
-every Link 390 factory reset remain disabled for those USB IDs. On `2e56`, an
-earlier firmware install and readback, sound, microphone, and reconnect test
-passed according to the tester; that does not qualify remembered device writes
-or the new controls.
+Link 390 PIDs `2e50`, `2e51`, `2e56`, and `2e57` enable pairing list reads,
+dual mode search, fresh pairing, remembered device connect, disconnect, and
+forget, dongle settings with live readback, and bound reset by default; see
+[Link 390 pairing](TEST_LINK390_2E56.md). On `2e56`, an earlier firmware
+install and readback, sound, microphone, and reconnect test passed according to
+the tester; that does not qualify every control on every unit.
 
 On 2026-10-27 [@ggzengel reported](https://github.com/Watchdog0x/jabridge/pull/55#issuecomment-6436666392)
-correct sleep-timer labels on Evolve3 65 (PID 2549, firmware 1.0.1) through Link
-390 (PID 2e56, firmware 3.2.0). The working noise-button cycles were
-HearThrough, ANC and Off; HearThrough and ANC; and HearThrough and Off. Other choices showed
-errors; the report does not identify whether those were device errors or
-readback differences, or qualify every ordering. Preview choices are narrowed
-only for this exact setup. Other profiles show the full catalogued cycle and
-current value; a row with no different allowed value cannot be edited.
-Reported old mode sets do not qualify the
-new menu, EQ or power-saving writes on every model.
+correct sleep timer labels on Evolve3 65 (PID `2549`, firmware `1.0.1`) through
+Link 390 (PID `2e56`, firmware `3.2.0`). All multi mode subsets of the noise
+control button cycle are offered uniformly across supported setups while
+preserving dongle route verification before writes. Reported old mode sets do
+not qualify the new menu, EQ, or power saving writes on every model.
 
 ## Link 380c 24c9 pairing
 
@@ -44,11 +40,12 @@ Link 380c `24c9`, variant `04-0C`, firmware `1.16.0` on openSUSE Leap 16.
 The service and five dongle setting reads worked, but Jabridge blocked pairing.
 
 On November 2, 2026, [@c-jung reported successful pairing](https://github.com/Watchdog0x/jabridge/issues/58#issuecomment-6573380991)
-with an Evolve2 85 after following the 1.5.0 test steps. Since 1.6.1, list reads,
-Classic search and fresh pairing are enabled without the old service option.
-This report covers one setup; it does not establish reset, remembered-device
-changes, settings writes, reconnect behaviour or support for every headset.
-Those other writes remain disabled. See the [pairing guide](TEST_LINK380C.md).
+with an Evolve2 85 after following the 1.5.0 test steps. Link 380 USB C dongles
+(`0b0e:24c9`, `0b0e:24ca`, and `0b0e:24e9`) now enable pairing list reads,
+bound Classic search, fresh pairing, remembered device connect, disconnect, and
+forget, and factory reset by default. Physical verification for remembered
+device edits and reset on USB C units is still welcome. See the
+[pairing guide](TEST_LINK380C.md).
 
 ## Link 390 2e56 pairing
 
@@ -70,13 +67,13 @@ service, `jabridge status` showed the headset connected through the dongle and
 battery readings worked. The report did not record whether the headset appeared
 as Bluetooth Classic or Bluetooth LE.
 
-Pairing list reads, dual mode search, and fresh pairing are now enabled by
-default for `0b0e:2e56` without the old service start option. This report covers
-one setup and does not establish audio or microphone quality, power cycle
-reconnect, remembered device changes (connect, disconnect, or forget), dongle
-settings writes, factory reset, or support for every headset. Remembered device
-writes, dongle settings writes, and factory reset remain disabled for this USB
-ID. See the [Link 390 2e56 pairing guide](TEST_LINK390_2E56.md).
+Pairing list reads, dual mode search, fresh pairing, remembered device connect,
+disconnect, and forget, dongle settings writes, and bound Link 390 reset are
+now enabled by default across Link 390 (`0b0e:2e50`, `0b0e:2e51`, `0b0e:2e56`,
+and `0b0e:2e57`) without any environment option. That report covers one setup
+and does not establish audio or microphone quality, power cycle reconnect, or
+physical coverage for every unit. See the
+[Link 390 pairing guide](TEST_LINK390_2E56.md).
 
 ## Tested devices
 
@@ -250,13 +247,11 @@ reset route was disabled in that build; this test did not run it.
 Use the [separate review-build instructions](TEST_LINK390.md) for optional
 hardware checks.
 
-Not verified: Bluetooth radio, softphone integration, prioritize-computer-audio
-and dedicated-call writes, and firmware updates. Bluetooth radio and softphone
-integration remain read-only on the reported 1.3.0 profile. The separate 3.2.0
-model backed settings below have software tests but no physical write report. Link 390 USB IDs `0b0e:2e50`, `0b0e:2e51`, and `0b0e:2e56` enable pairing list
-reads, dual mode search, and fresh pairing by default
-([guide](TEST_LINK390_2E56.md)), while remembered device writes and factory
-reset remain disabled.
+Link 390 USB IDs `0b0e:2e50`, `0b0e:2e51`, `0b0e:2e56`, and `0b0e:2e57` now
+enable pairing list reads, dual mode search, fresh pairing, remembered device
+writes, dongle settings with live readback, and bound reset by default
+([guide](TEST_LINK390_2E56.md)). Physical write reports across additional
+firmware versions are still welcome.
 
 ### Link 390 firmware package
 
@@ -273,10 +268,9 @@ from `1.4.6` to `3.3.16` cleanly in 19 seconds.
 
 Because both USB variants have now been verified on physical hardware, Link 390
 monolithic protocol 7 firmware updates (`0b0e:2e50`, `0b0e:2e51`, `0b0e:2e56`,
-and `0b0e:2e57`) are now enabled by default without needing an environment
-variable. This does not enable factory reset or remembered device pairing
-writes for other USB variants. Official release matching, live device protocol
-checks, and explicit confirmation still apply.
+and `0b0e:2e57`) are enabled by default without needing an environment
+variable. Official release matching, live device protocol checks, and explicit
+confirmation still apply.
 
 Physical interrupted update recovery remains untested. Transfer started
 recovery may restart only through an explicit recovery request for the same
@@ -286,20 +280,15 @@ repeats erase or commit. Jabridge's verification window is two minutes; it is
 an observation limit, not a vendor delay. Unsuccessful runtime checks have at
 least a one second quiet interval before the next attempt.
 
-### Experimental single-file headset firmware
+### Single file headset firmware
 
-The Perform 45 SE, 55 and 75 packages use the same one-file container as the
-Link 390 package, but for a headset at GNP address 8 over direct USB. The same
-transfer runs there when the installing process sets:
-
-```sh
-JABRIDGE_ENABLE_CSR7_HEADSET_FIRMWARE=I_ACCEPT_UNTESTED_FIRMWARE
-```
-
-Only those three models (USB product IDs 2e58, 2e62 and 2e68) are accepted.
-No Perform headset has been updated with this path yet. Official release
-matching, the headset identity at address 8 and the version readback still
-apply.
+The Perform 45 SE, 55, and 75 packages use the same one file protocol 7
+container as the Link 390 package, addressed to the headset at GNP address 8
+over direct USB. This update path is enabled by default without an environment
+variable for USB product IDs `2e58`, `2e62`, and `2e68`. No Perform headset has
+been updated on physical hardware with this path yet. Official release
+matching, target PID validation, headset identity at address 8, recovery state,
+explicit confirmation, and version readback still apply.
 
 ## Speak2 75 USB test
 
@@ -499,30 +488,32 @@ updated a physical Engage 65 Convertible (`0b0e:1123`) from `3.4.1` to
 `5.19.3` for both the base and docked headset, along with sound prompts from
 `1.7.7` to `5.17.1`, using the vendor update sequence.
 
-Because of that physical verification, Engage 65 and 65 SE bases now use the
-vendor update sequence by default. Before entering update mode, the base must
+Because of that physical verification, Engage 65, Engage 65 SE, and Engage 45
+SE bases all use the vendor update sequence by default while legacy Pro models
+stay on the default DECT sequence. Before entering update mode, the base must
 report that it is not busy and that the headset is docked, and a refused dock
 check stops the update as in Jabra's updater. The update mode command carries
 op 0 and is sent again while the base stays in its application, the loader link
 is handled as on the Engage 75, and the identity check after the restart gets a
-few retries.
-
-Engage 45 SE has not been tested on hardware yet, so it keeps the default
-sequence unless the installing process sets:
-
-```sh
-JABRIDGE_ENABLE_ENGAGE65_VENDOR_SEQUENCE=I_ACCEPT_UNTESTED_FIRMWARE
-```
+few retries. Engage 45 SE has software tests and still welcomes a physical test
+report.
 
 ## How to test
 
-Use your device normally. Try sound, microphone, buttons and settings. Then save a report:
+Use your device normally. Try sound, microphone, buttons, pairing, and settings.
+Then save a report:
 
 ```bash
 ./jabridge debug --output jabridge-debug.txt
 ```
 
-Check the report before sharing it. [Open an issue](https://github.com/Watchdog0x/jabridge/issues/new), attach the file and tell us your device model, how it is connected and what worked or failed.
+The report includes a **Recorded device action evidence** section summarizing
+recent pairing, reset, firmware, and voice language operations with `PASS` or
+`FAIL` outcomes and timing, without MAC addresses, device names, or serial
+numbers. Check the report before sharing it.
+[Open an issue](https://github.com/Watchdog0x/jabridge/issues/new), attach the
+file, and tell us your device model, how it is connected, and what worked or
+failed.
 
 You do not need to update firmware or reset your device to test it.
 
@@ -575,47 +566,50 @@ It cannot establish current loudness or successful playback. The debug report
 now also records the standard analog/digital profile, playback node/link state,
 and PipeWire percentage without private stream or profile names.
 
-### Link 390 model-backed configuration
+### Link 390 model backed configuration
 
 Wireless range (`13/0e`: 1 normal, 2 low, 3 very low), softphone integration
-(`13/4c`: 0/1), and ringer (`13/13`: selector 0, value 0/1) are enabled only
-with exact `2e56`/`2e57`, literal variant `04-10`, firmware `3.2.0` model data.
-Bluetooth radio is still read-only. The range and softphone flow sends one write
-and one original-attachment END, then waits at least three seconds and requires
-two fresh matching reads at least one second apart. These delays are software
-policy, not measured hardware timing. Fault tests exercise actual GNP exchanges
-and registry recovery using fake OS boundaries; they do not prove USB/GNP serial
-equality, physical effects, or persistence after a later restart on real units.
+(`13/4c`: 0/1), and ringer (`13/13`: selector 0, value 0/1) use the verified
+Link 390 configuration flow across all four Link 390 USB IDs (`0b0e:2e50`,
+`0b0e:2e51`, `0b0e:2e56`, and `0b0e:2e57`) whenever live model catalog metadata
+matches the reported variant and firmware. The range and softphone flow sends
+one write and one original attachment END, then waits at least three seconds
+and requires two fresh matching reads at least one second apart. These delays
+are software policy, not measured hardware timing. Fault tests exercise actual
+GNP exchanges and registry recovery using fake OS boundaries; they do not prove
+physical effects or persistence after a later restart on every real unit.
 
-### Link 390 reset in 1.6.0
+### Link 390 bound reset
 
-The separate bound reset route is limited to USB `0b0e:2e57`, literal variant
-`04-10`, firmware `1.3.0`. The older reports above establish the command and
-USB restart on that profile. They do not establish a factory-clean database.
-The current recovery flow has passed software tests only.
+The bound reset route covers all four Link 390 USB IDs (`0b0e:2e50`,
+`0b0e:2e51`, `0b0e:2e56`, and `0b0e:2e57`) with any valid live variant,
+firmware, USB port, serial, and attachment generation. The older reports above
+establish the command and USB restart on `0b0e:2e57`. They do not establish a
+factory clean database. The current recovery flow has passed software tests.
 
 The request pins the selected device instance and sends one empty `0D/13`
 command at the dongle address. It sends no configuration permission or END.
 Registration records the kernel attachment generation; a stale confirmation is
 refused before HID opens, including a fast replug with the same serial and node
 name. Fresh handles must confirm the same identity on one new generation twice,
-at least one second apart, within the 45-second return budget. The service then
-publishes a new instance/path and drops stale headset and pairing caches.
+at least one second apart, within the 45 second return budget. The service then
+publishes a new instance and path and drops stale headset and pairing caches.
 
-A lost ACK stays unknown even if USB returns. Requested/unknown resets cannot
-be replayed on that generation. An ACK with no confirmed restart is requested,
-not verified. Pairing and range checks remain separate from this outcome.
-Address-only records may remain, and an empty display list proves no erasure.
-The strict reader cannot yet qualify an empty namespace's NAK or zero-address
-reply, so incomplete summaries show unavailable. Range was not qualified as a
-read on 1.3.0; an unsupported reply does not fail reset.
+A lost ACK stays unknown even if USB returns. Requested or unknown resets
+cannot be replayed on that generation. An ACK with no confirmed restart is
+requested, not verified. Pairing and range checks remain separate from this
+outcome. Address only records may remain, and an empty display list proves no
+erasure. The strict reader cannot yet qualify an empty namespace's NAK or zero
+address reply, so incomplete summaries show unavailable.
 
-Software cases include denied/rejected operations, lost replies, delayed return,
-wrong serial/firmware, renumbered nodes, stale targets, generation changes,
-leases/search ownership and registry recovery without restarting the service.
-They do not prove current-build physical timing or audible pairing recovery.
-If the dongle stays missing, reconnect USB. Stop calls and audio before reset;
-headsets may need pairing again. Link 380's older reset route is unchanged.
+Software cases include denied or rejected operations, lost replies, delayed
+return, wrong serial or firmware, renumbered nodes, stale targets, generation
+changes, leases, search ownership, and registry recovery without restarting the
+service. They do not prove current build physical timing or audible pairing
+recovery. If the dongle stays missing, reconnect USB. Stop calls and audio
+before reset; headsets may need pairing again. Link 370 (`245d`, `245e`,
+`24ae`) and Link 380 (`24c7`, `24c8`, `24c9`, `24ca`, `24e9`) use the standard
+factory reset route.
 
 ## Engage 75 issue #62 compatibility candidate
 

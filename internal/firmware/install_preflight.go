@@ -49,9 +49,6 @@ func ValidateInstallInput(args []string) error {
 		return nil
 	}
 	if language != 0 {
-		if err := checkCSRLanguageOptIn(); err != nil {
-			return err
-		}
 		manifest, contents, err := parseGnVArchive(path)
 		if err != nil {
 			return err

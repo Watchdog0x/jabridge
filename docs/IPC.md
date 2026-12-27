@@ -121,18 +121,17 @@ Use `bt.search.stop` to cancel. To connect a selected result, send its `index`
 and that same `session` to `bt.search.connect`. A previous search's token is
 rejected. Connecting is a user-requested device write; merely listing results
 does not pair anything. A timed-out scan is not reported as a successful empty
-search. Search support on other dongle models is not implied. Link 390 full
-pairing support covers USB ID `0b0e:2e57`. Link 390 `0b0e:2e50`, `0b0e:2e51`,
-and `0b0e:2e56` list, dual mode search, and fresh pairing are enabled by
-default (`docs/TEST_LINK390_2E56.md`). Link 380c `0b0e:24c9` list, Classic
-discovery, and fresh pairing are enabled by default since 1.6.1.
+search. Search support on other dongle models is not implied. Full pairing
+controls (list reads, search, fresh pairing, remembered connect, disconnect,
+and forget) cover Link 370 (`0b0e:245d`, `0b0e:245e`, `0b0e:24ae`), Link 380
+(`0b0e:24c7`, `0b0e:24c8`, `0b0e:24c9`, `0b0e:24ca`, `0b0e:24e9`), and Link 390
+(`0b0e:2e50`, `0b0e:2e51`, `0b0e:2e56`, `0b0e:2e57`).
 `devices.list` includes the optional boolean `searchConnect` for the effective
-service permission. For `24c9`, `2e50`, `2e51`, and `2e56`, the client requires
-this permission, including when connected to an older service; a false or
-missing value keeps pairing hidden. This field is a policy result, not a
-hardware test claim. The service still checks every connect request, regardless
-of client flags. Fresh pairing support does not enable remembered device
-changes or reset for `24c9`, `2e50`, `2e51`, or `2e56`.
+service permission. For newer PIDs (`245d`, `24ae`, `24c9`, `24ca`, `24e9`,
+`2e50`, `2e51`, and `2e56`), the client requires this permission, including
+when connected to an older service; a false or missing value keeps search
+hidden. This field is a policy result, not a hardware test claim. The service
+still checks every connect request, regardless of client flags.
 See [hardware testing](HARDWARE_TESTING.md#link-390-pairing-and-dongle-write-test).
 
 Events include `device.attached`, `device.detached`, `device.battery.update`,
@@ -251,8 +250,9 @@ all values or combinations work. The same constrained choices apply to
 `settings.set`, the command line and the menu.
 
 Equalizer bands, noise button cycle, and power saving are editable by default
-when the model data and current device reply match, including multi mode noise
-cycle subsets of two or more modes on non qualified setups.
+when the model data and current device reply match, offering all multi mode
+noise cycle subsets of two or more modes while keeping dongle route
+verification active.
 `settings.list` reports `editable` and a reason when a control cannot change.
 Unknown structured codecs remain blocked by the service, including requests
 for the current value. Client flags cannot grant permission. `available`
@@ -261,9 +261,9 @@ describes software support, not physical qualification of every choice.
 Supported Link dongles (Link 370, Link 380, Link 390, and Link 400) expose their
 answering dongle settings under `dongle`, including `preferred-connection-mode`,
 `computer-audio`, `wireless-range`, `softphone-integration`, `headset-ringer`,
-and `bluetooth-radio`. Link 390 `2e56` and `2e57`, variant `04-10`, firmware
-`3.2.0` uses the verified Link 390 configuration flow. Their support does not
-enable pairing or factory reset.
+and `bluetooth-radio`. Link 390 (`2e50`, `2e51`, `2e56`, and `2e57`) uses the
+verified Link 390 configuration flow whenever live model catalog data matches
+the dongle variant and firmware.
 
 Link 390 configuration changes can restart the USB attachment. Allow 90 seconds
 for `settings.set` and `settings.list`. A successful configuration change returns
@@ -275,7 +275,8 @@ could not finish. `mayRestart` marks range and softphone integration changes.
 
 `devices.list` includes `boundReset` only when the selected device is eligible.
 It is a UI hint; the server checks its current instance and attachment again.
-Only Link 390 `2e57`, variant `04-10`, firmware `1.3.0` uses this route.
+All four Link 390 USB IDs (`2e50`, `2e51`, `2e56`, and `2e57`) with a valid
+live variant, firmware, serial, and USB attachment generation use this route.
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"device.reset.bound","params":{"confirm":"RESET_LINK390_DONGLE","target":{"id":7,"instance":"<32 hex characters>","topology":""}}}
@@ -283,17 +284,18 @@ Only Link 390 `2e57`, variant `04-10`, firmware `1.3.0` uses this route.
 
 Allow 90 seconds for the reply. This is serialized with other mutations and
 sends one reset without retry. The result includes `outcome`, `attempted`,
-`reconnected`, `message` and separate `checks`. Outcomes are `refused`,
-`rejected`, `unknown`, `requested` and `restart-verified`. A lost ACK remains
+`reconnected`, `message`, and separate `checks`. Outcomes are `refused`,
+`rejected`, `unknown`, `requested`, and `restart-verified`. A lost ACK remains
 unknown even when the device returns. A verified restart does not prove erased
-pairings or defaults. Check states are `pass`, `differs`, `not-proven` and
+pairings or defaults. Check states are `pass`, `differs`, `not-proven`, and
 `unavailable`; partial pairing reads never pass.
 
-Stop calls/audio before requesting reset. Settings may return to defaults,
-headsets may need pairing again, and an address-only record can remain. Read
+Stop calls and audio before requesting reset. Settings may return to defaults,
+headsets may need pairing again, and an address only record can remain. Read
 state before retrying an uncertain result; the current generation cannot be
-reset twice by the same service. `device.reset` keeps its existing Link 380
-confirmation and behavior.
+reset twice by the same service. `device.reset` covers Link 370 (`245d`,
+`245e`, `24ae`) and Link 380 (`24c7`, `24c8`, `24c9`, `24ca`, `24e9`) with the
+existing confirmation string.
 
 ## DECT component check
 

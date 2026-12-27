@@ -50,7 +50,7 @@ type link390ResetSource interface {
 }
 
 func resetLink390IdentityAllowed(i link390Identity) bool {
-	return i.valid() && i.ProductID == 0x2e57 && i.Variant == "04-10" && i.Firmware == "1.3.0"
+	return i.valid()
 }
 
 // A returned attachment proves a restart, never erased pairings or defaults.

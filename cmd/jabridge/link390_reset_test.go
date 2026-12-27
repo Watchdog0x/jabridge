@@ -135,12 +135,21 @@ func TestLink390ResetOutcomesAndNoReplay(t *testing.T) {
 		})
 	}
 }
-func TestLink390ResetExactScopeBeforeOpen(t *testing.T) {
+func TestLink390ResetScopeAndIdentityBeforeOpen(t *testing.T) {
+	for _, pid := range []uint16{0x2e50, 0x2e51, 0x2e56, 0x2e57} {
+		for _, pair := range [][2]string{{"04-10", "1.3.0"}, {"04-0F", "3.3.16"}} {
+			f := newResetFlowFake()
+			f.target.ProductID, f.target.Variant, f.target.Firmware = pid, pair[0], pair[1]
+			if !resetLink390IdentityAllowed(f.target) {
+				t.Fatalf("Link 390 %04x %s/%s was refused", pid, pair[0], pair[1])
+			}
+		}
+	}
 	for _, mutate := range []func(*link390Identity){
-		func(i *link390Identity) { i.ProductID = 0x2e56 }, func(i *link390Identity) { i.ProductID = 0x24c7 },
-		func(i *link390Identity) { i.Firmware = "3.2.0" }, func(i *link390Identity) { i.Firmware = "1.4.2" },
-		func(i *link390Identity) { i.Variant = "04-11" }, func(i *link390Identity) { i.USBSerial = "" },
-		func(i *link390Identity) { i.GNPSerial = "wrong" }, func(i *link390Identity) { i.Port = "relative" },
+		func(i *link390Identity) { i.ProductID = 0x24c7 },
+		func(i *link390Identity) { i.Firmware = "" }, func(i *link390Identity) { i.Variant = "" },
+		func(i *link390Identity) { i.USBSerial = "" }, func(i *link390Identity) { i.GNPSerial = "wrong" },
+		func(i *link390Identity) { i.Port = "relative" }, func(i *link390Identity) { i.Generation = "" },
 	} {
 		f := newResetFlowFake()
 		target := f.target

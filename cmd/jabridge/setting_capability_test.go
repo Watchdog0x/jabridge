@@ -27,22 +27,21 @@ func cycleDefinitionForTest(t *testing.T, profile *modelcatalog.Capabilities, ro
 	return definition
 }
 
-func TestNoiseCycleChoicesDependOnExactSetup(t *testing.T) {
+func TestNoiseCycleChoicesOfferAllMultiModeSubsets(t *testing.T) {
 	for _, test := range []struct {
-		name      string
-		change    func(*modelcatalog.Capabilities, *jabra_DeviceInfo)
-		qualified bool
+		name   string
+		change func(*modelcatalog.Capabilities, *jabra_DeviceInfo)
 	}{
-		{"reported setup", func(*modelcatalog.Capabilities, *jabra_DeviceInfo) {}, true},
-		{"different headset", func(p *modelcatalog.Capabilities, _ *jabra_DeviceInfo) { p.PID++ }, false},
-		{"different variant", func(p *modelcatalog.Capabilities, _ *jabra_DeviceInfo) { p.Variant = "02-A3" }, false},
+		{"reported setup", func(*modelcatalog.Capabilities, *jabra_DeviceInfo) {}},
+		{"different headset", func(p *modelcatalog.Capabilities, _ *jabra_DeviceInfo) { p.PID++ }},
+		{"different variant", func(p *modelcatalog.Capabilities, _ *jabra_DeviceInfo) { p.Variant = "02-A3" }},
 		{"new headset firmware", func(p *modelcatalog.Capabilities, _ *jabra_DeviceInfo) {
 			p.Firmware, p.DeviceFirmware = "1.0.2", "1.0.2"
-		}, false},
-		{"fallback profile", func(p *modelcatalog.Capabilities, _ *jabra_DeviceInfo) { p.ExactFirmwareProfile = false }, false},
-		{"firmware unknown", func(p *modelcatalog.Capabilities, _ *jabra_DeviceInfo) { p.DeviceFirmware = "" }, false},
-		{"different dongle", func(_ *modelcatalog.Capabilities, d *jabra_DeviceInfo) { d.productID = 0x2e57 }, false},
-		{"new dongle firmware", func(_ *modelcatalog.Capabilities, d *jabra_DeviceInfo) { d.firmwareVersion = "3.3.0" }, false},
+		}},
+		{"fallback profile", func(p *modelcatalog.Capabilities, _ *jabra_DeviceInfo) { p.ExactFirmwareProfile = false }},
+		{"firmware unknown", func(p *modelcatalog.Capabilities, _ *jabra_DeviceInfo) { p.DeviceFirmware = "" }},
+		{"different dongle", func(_ *modelcatalog.Capabilities, d *jabra_DeviceInfo) { d.productID = 0x2e57 }},
+		{"new dongle firmware", func(_ *modelcatalog.Capabilities, d *jabra_DeviceInfo) { d.firmwareVersion = "3.3.0" }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			profile := cycleProfileForTest()
@@ -54,20 +53,21 @@ func TestNoiseCycleChoicesDependOnExactSetup(t *testing.T) {
 				masks = append(masks, c.Raw)
 			}
 			want := []byte{7, 6, 5, 3}
-			if test.qualified {
-				want = []byte{7, 6, 3}
-			}
 			if !slices.Equal(masks, want) {
 				t.Fatalf("choices %v; want %v", masks, want)
 			}
 			if !definition.Writable {
 				t.Fatal("cycle write unexpectedly blocked")
 			}
+			codec := definition.Codec.(noiseCycleCodec)
+			if !codec.routeBound || codec.route.pid != route.productID || codec.route.firmware != route.firmwareVersion {
+				t.Fatalf("dongle route guard not bound: %+v", codec.route)
+			}
 		})
 	}
 	definition := cycleDefinitionForTest(t, cycleProfileForTest(), nil)
 	if len(definition.Choices) != 4 || definition.Choices[0].Raw != 7 {
-		t.Fatal("direct USB missing multi-mode cycle combinations", definition.Choices)
+		t.Fatal("direct USB missing multi mode cycle combinations", definition.Choices)
 	}
 }
 
@@ -81,7 +81,7 @@ func TestNoiseCycleUnconfirmedChoicesNeverReachDeviceOrLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, mask := range []byte{1, 2, 4, 5} {
+	for _, mask := range []byte{1, 2, 4} {
 		choice := noiseCycleChoice(mask)
 		if _, err := definition.Codec.ParseChoice(choice.CatalogValue); err == nil {
 			t.Fatal("parsed unconfirmed combination", mask)
@@ -144,26 +144,28 @@ func TestNoiseCycleRouteIsResolvedAgainAfterReconnect(t *testing.T) {
 	if !ok {
 		t.Fatal("missing cycle profile")
 	}
-	definition, qualified := constrainNoiseCycle(deviceForID(2), profile, original)
-	if !qualified || len(definition.Choices) != 3 {
-		t.Fatal("attached route not used")
+	definition, _ := constrainNoiseCycle(deviceForID(2), profile, original)
+	firstCodec := definition.Codec.(noiseCycleCodec)
+	if !firstCodec.routeBound || firstCodec.route.instance != "first" || len(definition.Choices) != 4 {
+		t.Fatal("attached route not bound or choices missing", firstCodec.route, len(definition.Choices))
 	}
-	for _, mask := range []byte{7, 6, 3} {
+	for _, mask := range []byte{7, 6, 5, 3} {
 		payload, err := definition.Codec.Encode([]byte{3, 2, 1, 0}, mask)
 		if err != nil {
-			t.Fatal("confirmed combination missing", mask, err)
+			t.Fatal("combination missing", mask, err)
 		}
 		actual, _, err := definition.Codec.Decode(payload)
 		if err != nil || actual != mask || definition.Codec.Verify(payload, payload) != nil {
-			t.Fatal("confirmed combination did not round-trip", mask, err)
+			t.Fatal("combination did not round trip", mask, err)
 		}
 	}
 	deviceStateMu.Lock()
 	deviceManager[1] = &jabra_DeviceInfo{deviceID: 1, instance: "second", isDongle: true, productID: 0x2e56, firmwareVersion: "3.3.0"}
 	deviceStateMu.Unlock()
-	definition, qualified = constrainNoiseCycle(deviceForID(2), profile, original)
-	if qualified || len(definition.Choices) != 4 {
-		t.Fatal("old route qualification survived reconnect", qualified, len(definition.Choices))
+	definition, _ = constrainNoiseCycle(deviceForID(2), profile, original)
+	secondCodec := definition.Codec.(noiseCycleCodec)
+	if !secondCodec.routeBound || secondCodec.route.instance != "second" || secondCodec.route.firmware != "3.3.0" || len(definition.Choices) != 4 {
+		t.Fatal("old route survived reconnect", secondCodec.route, len(definition.Choices))
 	}
 	if len(original.Choices) != 1 {
 		t.Fatal("binding mutated the shared definition")

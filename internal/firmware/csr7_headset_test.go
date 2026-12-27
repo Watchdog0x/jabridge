@@ -117,7 +117,8 @@ func performArchiveFixture(t *testing.T) string {
 	return performArchiveFixtureXML(t, performManifestXML)
 }
 
-func TestCSR7HeadsetArchiveRoutingAndOptIn(t *testing.T) {
+func TestCSR7HeadsetArchiveRoutingAndTargetCheck(t *testing.T) {
+	t.Setenv("JABRIDGE_ENABLE_CSR7_HEADSET_FIRMWARE", "")
 	path := performArchiveFixture(t)
 	manifest, err := parseFirmwareManifest(path)
 	if err != nil {
@@ -138,19 +139,20 @@ func TestCSR7HeadsetArchiveRoutingAndOptIn(t *testing.T) {
 	if err := checkLink390FirmwareTarget(7, manifest, 0x2e58); err != nil {
 		t.Fatal("Link 390 target check rejected a headset package:", err)
 	}
-	old := csr7HeadsetFirmwareEnabled
-	t.Cleanup(func() { csr7HeadsetFirmwareEnabled = old })
-	csr7HeadsetFirmwareEnabled = false
-	wantOptIn := fmt.Sprintf("enabling it requires %s=%s", csr7HeadsetFirmwareEnv, link390FirmwareAck)
-	if err := checkCSR7HeadsetFirmwareOptIn(7, manifest, 0x2e58); err == nil || !strings.Contains(err.Error(), wantOptIn) || strings.Contains(err.Error(), "a test build requires") {
-		t.Fatalf("headset opt in error = %v, want %q without misleading test build wording", err, wantOptIn)
+	for _, pid := range []uint16{0x2e58, 0x2e62, 0x2e68} {
+		if err := checkCSR7HeadsetFirmwareTarget(7, manifest, pid); err != nil {
+			t.Fatalf("Perform PID 0x%04x rejected by default: %v", pid, err)
+		}
 	}
-	csr7HeadsetFirmwareEnabled = true
-	if err := checkCSR7HeadsetFirmwareOptIn(7, manifest, 0x2e58); err != nil {
-		t.Fatal(err)
-	}
-	if err := checkCSR7HeadsetFirmwareOptIn(7, manifest, 0x2e56); err == nil {
+	if err := checkCSR7HeadsetFirmwareTarget(7, manifest, 0x2e56); err == nil {
 		t.Fatal("headset firmware accepted for a Link 390")
+	}
+	// Hardware write confirmation stays mandatory before flashing.
+	t.Setenv(HardwareWriteEnv, "")
+	previous := commandLineRiskAccepted.Swap(false)
+	defer commandLineRiskAccepted.Store(previous)
+	if err := flashBoundCSR7Headset(&firmwareSnapshot{path: path}, USBDevice{VendorID: JabraVendorID, ProductID: 0x2e58}, firmwareTransferPreparation{}, firmwareRecoveryState{}); err == nil || !strings.Contains(err.Error(), HardwareWriteFlag) {
+		t.Fatalf("flashBoundCSR7Headset bypassed requireHardwareWrites: %v", err)
 	}
 	link390 := link390ArchiveFixture(t, nil)
 	l390, err := parseFirmwareManifest(link390)
